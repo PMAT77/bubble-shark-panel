@@ -6,6 +6,8 @@ import { after, before, it, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { eq } from 'drizzle-orm'
 import Fastify from 'fastify'
+import Docker from 'dockerode'
+import { resolveDockerStatus } from '../../infra/docker'
 import { ErrorCode } from '../../../../shared/constants/error-code'
 import { instanceStartupSnapshotSchema, type InstanceStartupSnapshot } from '../../../../shared/contracts/instance-resources'
 import { buildCavesContainerName, getContainerRuntime, type ContainerRef, type LogOpts } from '../../infra/container'
@@ -225,4 +227,31 @@ it('洞穴保护锁在停止主世界之前拒绝计划任务和插件重启', a
   }
   assert.equal(stop.mock.callCount(), 0)
   assert.equal((await getGameInstanceById(id))?.containerId, 'healthy-master')
+})
+
+it('HTTP and plugin starts report the same invalid install path and persist its failure phase', async t => {
+  const previousMode = process.env.BSP_RUNTIME_MODE
+  process.env.BSP_RUNTIME_MODE = 'docker'
+  t.after(() => {
+    if (previousMode === undefined) delete process.env.BSP_RUNTIME_MODE
+    else process.env.BSP_RUNTIME_MODE = previousMode
+  })
+  t.mock.method(Docker.prototype, 'ping', async () => 'OK')
+  t.mock.method(Docker.prototype, 'listContainers', async () => [])
+  t.mock.method(Docker.prototype, 'getImage', () => ({ inspect: async () => ({ Id: 'fixture-image' }) }))
+  t.mock.method(getContainerRuntime(), 'findByName', async () => undefined)
+  await resolveDockerStatus(true)
+  const instance = await createGameInstance({ nodeId: 'local-node', name: 'preflight', gameCode: '343050', status: 'stopped', installPath: 'relative-install' })
+  await addUserInstanceGrants(userId, [instance.id], null)
+  await setPermissions(['instance:lifecycle'])
+  const response = await app.inject({ method: 'POST', url: '/app/instance/start', headers: { token }, payload: { id: instance.id } })
+  const error = JSON.parse(response.body).error
+  assert.equal(error, '安装路径必须为绝对路径')
+  const httpState = await getGameInstanceById(instance.id)
+  assert.deepEqual([httpState?.status, httpState?.lastError, httpState?.lastErrorPhase], ['error', error, 'install'])
+  await updateGameInstanceRuntime(instance.id, { status: 'stopped', lastError: null, lastErrorPhase: null })
+  const plugin = await resolvePluginInstanceOps()!.start(app, instance.id)
+  assert.deepEqual(plugin, { ok: false, message: error })
+  const pluginState = await getGameInstanceById(instance.id)
+  assert.deepEqual([pluginState?.status, pluginState?.lastError, pluginState?.lastErrorPhase], ['error', error, 'install'])
 })

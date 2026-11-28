@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { validateInstallPath } from './install-path-validation'
 import { findDstServerBinary, ensureDstServerBinaryExecutable } from '../../infra/game-adapter/dst/cluster-config'
 import { getServerContainerConfig } from '../../shared/config/container'
 import { resolveSteamcmdContainerUidGid } from '../../infra/container/steamcmd-container-user'
@@ -144,4 +145,18 @@ export function prepareInstallPathForRuntime(installPath: string): string | unde
     return error instanceof Error ? error.message : '创建安装目录失败'
   }
   ensureDstServerBinaryExecutable(installPath)
+}
+
+export function prepareStartDirectory(installPath: string): string | undefined {
+  const invalidPath = validateInstallPath(installPath)
+  if (invalidPath) return invalidPath
+  const creationError = prepareInstallPathForRuntime(installPath)
+  if (creationError) return `安装目录创建失败: ${creationError}`
+  if (!fs.existsSync(installPath)) return '安装路径不存在，请重新执行实例安装'
+  try {
+    if (!fs.statSync(installPath).isDirectory()) return `安装路径不是目录: ${installPath}`
+  }
+  catch {
+    return `安装路径不存在或不可访问: ${installPath}`
+  }
 }

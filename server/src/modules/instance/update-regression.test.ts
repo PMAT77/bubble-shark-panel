@@ -30,6 +30,7 @@ import { resolveDstUgcModDir } from '../../infra/game-adapter/dst/ugc-mod-instal
 import { redactSteamcmdLogLine } from '../../infra/container/steamcmd-errors'
 import { scheduledUpdateOperations } from './scheduled-update'
 import { withInstanceContentOperation } from '../../shared/instance-content/operation'
+import { registerInstanceContentRouteGuards } from '../../shared/instance-content/routes'
 
 const app = Fastify({ logger: false })
 // test-results 不受开发服务监听，安装目录仍需避开系统临时目录黑名单。
@@ -160,6 +161,7 @@ before(async () => {
   await initDatabase(process.env.DB_PATH!, path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../drizzle'), {
     adminUsername: 'superadmin', adminPassword: '123456', seedDevelopmentUsers: false,
   })
+  registerInstanceContentRouteGuards(app)
   registerAuthModule(app)
   registerInstanceModule(app)
   await app.ready()
@@ -651,6 +653,48 @@ describe('installation progress and raw log routes', () => {
       assert.equal(JSON.parse(log.body).data.status, 'cancelled')
     }
     finally { hang = false }
+  })
+
+  async function instanceAwaitingInstallCleanup() {
+    const current = await instance()
+    const taskId = 'cancelled-install'
+    await updateGameInstanceRuntime(current.id, { installTaskId: taskId, installLogStatus: 'cancelled' })
+    const writer = new InstanceInstallLogWriter(getInstallLogsDirPath(), current.id)
+    writer.clear(1, { taskId, kind: 'install', runtimeMode: 'docker', backup: false })
+    writer.progress.cleanupPending = true
+    writer.finish('cancelled', '安装已取消')
+    await reconcileStaleInstallingInstances(app)
+    return current
+  }
+
+  it('HTTP delete verifies pending install cleanup and preserves the instance if Docker cannot confirm it', async t => {
+    const current = await instanceAwaitingInstallCleanup()
+    const payload = { id: current.id }
+    const headers = { token }
+    const start = await app.inject({ method: 'POST', url: '/app/instance/start', headers, payload })
+    assert.match(start.json().error, /安装任务清理未完成/)
+    const list = t.mock.method(Docker.prototype, 'listContainers', async () => { throw new Error('Docker unavailable') })
+    try {
+      const blocked = await app.inject({ method: 'POST', url: '/app/instance/delete', headers, payload })
+      assert.match(blocked.json().error, /无法确认安装任务已停止/)
+      assert.ok(await getGameInstanceById(current.id))
+      assert.ok(fs.existsSync(current.installPath!))
+    }
+    finally { list.mock.restore() }
+    const deleted = await app.inject({ method: 'POST', url: '/app/instance/delete', headers, payload })
+    assert.equal(deleted.json().error, '', deleted.body)
+    assert.ok(!await getGameInstanceById(current.id))
+    assert.ok(!fs.existsSync(current.installPath!))
+  })
+
+  it('HTTP stop clears pending cleanup from an already cancelled install snapshot', async () => {
+    const current = await instanceAwaitingInstallCleanup()
+    const stopped = await app.inject({ method: 'POST', url: '/app/instance/stop', headers: { token }, payload: { id: current.id } })
+    assert.equal(stopped.json().error, '', stopped.body)
+    assert.equal(readInstallProgress(getInstallLogsDirPath(), current.id)?.cleanupPending, false)
+    await reconcileStaleInstallingInstances(app)
+    assert.equal(isInstallJobActive(current.id), false)
+    assert.ok(fs.existsSync(current.installPath!))
   })
 
   it('log initialization failure records a terminal failure and releases the task', async () => {

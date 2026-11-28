@@ -5,13 +5,28 @@ import { listGameInstances } from '../../shared/db'
 import { resolveLocalDstInstance } from '../../shared/dst/local-dst-instance'
 import { success, businessError } from '../../shared/http/response'
 import { authorizeInstance } from '../system/auth'
-import { beginWorldMaintenance, continueWorldMaintenance, recoverWorldMaintenance, recheckWorldMaintenance } from './world-maintenance-service'
+import { beginWorldMaintenance, continueWorldMaintenance, managedMaintenanceOptions, recoverWorldMaintenance, recheckWorldMaintenance } from './world-maintenance-service'
 import { maintenanceRecords, publicMaintenance } from './world-maintenance-store'
 
 export const maintenancePermission: Record<WorldMaintenanceAction, PermissionKey> = {
   save: 'console:command', rollback: 'world:rollback', reset: 'world:reset', regenerate: 'world:reset',
 }
 export function registerWorldMaintenanceRoutes(app: FastifyInstance): void {
+  app.get('/app/instance/world-maintenance/options', async (request) => {
+    const parsed = worldMaintenanceQuerySchema.safeParse(request.query)
+    if (!parsed.success) return businessError('请求参数无效', request)
+    let auth = await authorizeInstance(request, parsed.data.instanceId, 'world:read')
+    if (auth.error) auth = await authorizeInstance(request, parsed.data.instanceId, 'world:reset')
+    if (auth.error) return auth.error
+    const resolved = await resolveLocalDstInstance(parsed.data.instanceId, request, { ensureClusterDirectory: false })
+    if (!resolved.ok) return resolved.error
+    try {
+      const options = managedMaintenanceOptions(resolved.instance)
+      const read = await authorizeInstance(request, parsed.data.instanceId, 'world:read')
+      return success(options && read.error ? { ...options, points: [] } : options, request)
+    }
+    catch (error) { return businessError(error instanceof Error ? error.message : '无法读取维护选项', request) }
+  })
   app.post('/app/instance/world-maintenance', async (request) => {
     const parsed = worldMaintenancePayloadSchema.safeParse(request.body)
     if (!parsed.success) return businessError('世界维护参数无效', request)

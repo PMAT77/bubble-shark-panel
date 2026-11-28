@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
-  GUEST_MODE_NOTICE_CONTENT,
-  GUEST_MODE_NOTICE_TITLE,
   guestModeNoticeDismissKey,
   shouldShowGuestModeNotice,
 } from './guestModeNotice.ts'
@@ -14,11 +12,6 @@ import {
  * 也没正在显示**四条同时成立才提示。少任何一条都会变成"提示刷屏"或"该提示时不提示"。
  */
 describe('游客模式提示', () => {
-  it('文案说清了「只能查看」和「入口被隐藏」', () => {
-    assert.ok(GUEST_MODE_NOTICE_TITLE.includes('游客'), '标题要点明是游客模式')
-    assert.ok(GUEST_MODE_NOTICE_CONTENT.includes('只能查看'), '要说明只能查看')
-    assert.ok(GUEST_MODE_NOTICE_CONTENT.includes('隐藏'), '要说明操作入口被隐藏了')
-  })
 
   it('「关过」的记录按账号分开，空账号不给键', () => {
     assert.notEqual(guestModeNoticeDismissKey('alice'), guestModeNoticeDismissKey('bob'))

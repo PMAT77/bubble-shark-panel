@@ -1,4 +1,5 @@
-import type { PlayerOnlineEntry, PlayerOnlineRosterDto, PlayerShard } from '../../../../../shared/contracts/player'
+import type { PlayerOnlineEntry, PlayerOnlineRosterDto } from '../../../../../shared/contracts/player'
+import type { WorldId, WorldRuntimeView } from '../../../../../shared/contracts/world'
 import type { DstConsoleShard } from '../../../shared/instance/dst-container-command-port'
 import type { DstOnlinePlayer } from './online-players'
 
@@ -7,6 +8,8 @@ export interface PlayerRosterShardPlan {
   shard: DstConsoleShard
   configured: boolean
   running: boolean
+  runtimeUnknown?: boolean
+  world?: WorldRuntimeView
 }
 
 /** 某个分片的查询结果；players 为 null 表示这次没查到（「不知道」） */
@@ -25,7 +28,8 @@ export function flattenShardPlayers(snapshots: PlayerRosterSnapshot[]): PlayerOn
       players.push({
         kuId: player.kuId,
         name: player.name,
-        shard: snapshot.shard,
+        shard: snapshot.shard === 'master' || snapshot.shard === 'caves' ? snapshot.shard : null,
+        ...(snapshot.shard === 'master' || snapshot.shard === 'caves' ? {} : { worldId: snapshot.shard }),
         kleiAccount: player.kleiAccount,
         key: player.key,
       })
@@ -67,25 +71,18 @@ export function buildPlayerRoster(input: {
   maxPlayers: number
 }): PlayerOnlineRosterDto {
   const { instanceId, plans, snapshots, maxPlayers } = input
-  const snapshotOf = (shard: PlayerShard) => snapshots.find(item => item.shard === shard)
-  const planOf = (shard: PlayerShard) => plans.find(item => item.shard === shard)
-  const entriesOf = (shard: PlayerShard): PlayerOnlineEntry[] | null => {
+  const snapshotOf = (shard: WorldId) => snapshots.find(item => item.shard === shard)
+  const planOf = (shard: WorldId) => plans.find(item => item.shard === shard)
+  const entriesOf = (shard: WorldId): PlayerOnlineEntry[] | null => {
+    if (planOf(shard)?.runtimeUnknown) return null
     const list = snapshotOf(shard)?.players
-    return list
-      ? list.map(player => ({
-          kuId: player.kuId,
-          name: player.name,
-          shard,
-          kleiAccount: player.kleiAccount,
-          key: player.key,
-        }))
-      : null
+    return list ? flattenShardPlayers([{ shard, players: list, count: list.length }]) : null
   }
-  const countOf = (shard: PlayerShard): number | null => {
+  const countOf = (shard: WorldId): number | null => {
     const snapshot = snapshotOf(shard)
     return snapshot?.players == null ? null : playerCountOf(snapshot)
   }
-  const unlistedOf = (shard: PlayerShard): number => {
+  const unlistedOf = (shard: WorldId): number => {
     const snapshot = snapshotOf(shard)
     return snapshot?.players == null ? 0 : unlistedCountOf(snapshot)
   }
@@ -94,6 +91,12 @@ export function buildPlayerRoster(input: {
   const answered = runningShards
     .map(plan => snapshotOf(plan.shard))
     .filter((snapshot): snapshot is PlayerRosterSnapshot => (snapshot?.players ?? null) !== null)
+  const primaryId = plans.find(plan => plan.world?.role === 'master')?.shard ?? 'master'
+  const view = (id: string, configured = false) => ({
+    running: planOf(id)?.running ?? false, configured: planOf(id)?.configured ?? configured,
+    players: entriesOf(id), count: countOf(id), unlistedCount: unlistedOf(id),
+    ...(planOf(id)?.runtimeUnknown ? { runtimeUnknown: true } : {}),
+  })
 
   return {
     instanceId,
@@ -103,23 +106,11 @@ export function buildPlayerRoster(input: {
       ? answered.reduce((sum, snapshot) => sum + playerCountOf(snapshot), 0)
       : null,
     shards: {
-      master: {
-        running: planOf('master')?.running ?? false,
-        configured: true,
-        players: entriesOf('master'),
-        count: countOf('master'),
-        unlistedCount: unlistedOf('master'),
-      },
-      caves: {
-        running: planOf('caves')?.running ?? false,
-        configured: planOf('caves')?.configured ?? false,
-        players: entriesOf('caves'),
-        count: countOf('caves'),
-        unlistedCount: unlistedOf('caves'),
-      },
+      master: view(primaryId, true), caves: view('caves'),
     },
+    ...(plans.some(plan => plan.world) ? { worlds: Object.fromEntries(plans.filter(plan => plan.world).map(plan => [plan.shard, { ...view(plan.shard), world: plan.world! }])) } : {}),
     players: flattenShardPlayers(snapshots),
     unlistedPlayerCount: answered.reduce((sum, snapshot) => sum + unlistedCountOf(snapshot), 0),
-    partial: runningShards.some(plan => (snapshotOf(plan.shard)?.players ?? null) === null),
+    partial: plans.some(plan => plan.runtimeUnknown || plan.running && (snapshotOf(plan.shard)?.players ?? null) === null),
   }
 }

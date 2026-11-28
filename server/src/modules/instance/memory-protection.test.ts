@@ -4,9 +4,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { after, before, it, type TestContext } from 'node:test'
+import Docker from 'dockerode'
 import Fastify from 'fastify'
 import { buildMasterContainerName, buildCavesContainerName, getContainerRuntime, type ContainerRuntime, type ContainerRef } from '../../infra/container'
 import { emptyResourceSnapshot } from '../../infra/container/dst-container-resources'
+import { resolveDockerStatus } from '../../infra/docker'
 import { closeDatabase, createGameInstance, deleteGameInstanceById, getGameInstanceById, initDatabase, updateGameInstanceRuntime } from '../../shared/db'
 import { protectInstanceMemory, recoverInstanceStartup, startInstanceContainer, stopInstanceContainer } from './container-lifecycle'
 import { createStartupTask, persistStartupTask, releaseStartupTask } from './startup-state'
@@ -101,6 +103,19 @@ it('old epochs and changed runtime identities cannot stop newer processes or ove
 })
 
 it('panel recovery, reconciliation, plugin operations and implicit restart preserve protection', async t => {
+  const previousMode = process.env.BSP_RUNTIME_MODE
+  process.env.BSP_RUNTIME_MODE = 'docker'
+  t.after(() => {
+    if (previousMode === undefined) delete process.env.BSP_RUNTIME_MODE
+    else process.env.BSP_RUNTIME_MODE = previousMode
+  })
+  t.mock.method(Docker.prototype, 'ping', async () => 'OK')
+  t.mock.method(Docker.prototype, 'listContainers', async () => [])
+  t.mock.method(Docker.prototype, 'getImage', () => ({ inspect: async () => ({ Id: 'fixture-image' }) }))
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await resolveDockerStatus(true)
+  t.mock.timers.reset()
+
   const f = await fixture(t)
   await protectInstanceMemory(f.app, f.instance, f.evidence)
   releaseStartupTask(f.task)
@@ -110,10 +125,13 @@ it('panel recovery, reconciliation, plugin operations and implicit restart prese
   await recoverInstanceStartup(f.app, protectedRow)
   await reconcileInstanceRuntimeState(f.app)
   const plugin = resolvePluginInstanceOps()!
-  assert.equal((await plugin.start(f.app, protectedRow.id)).ok, false)
-  assert.equal((await plugin.restart(f.app, protectedRow.id)).ok, false)
+  for (const operation of [plugin.start, plugin.restart]) {
+    const result = await operation(f.app, protectedRow.id)
+    assert.equal(result.ok, false)
+    assert.match(result.message ?? '', /内存保护停止/)
+  }
   const response = await restartInstanceCore(f.app, { headers: {}, id: 'internal', url: '/internal' } as never, protectedRow.id, { source: 'automatic' })
-  assert.ok('error' in response && response.error)
+  assert.match(response.error, /内存保护停止/)
   assert.equal((await getGameInstanceById(protectedRow.id))?.runtimeFailureKind, 'memory_protection')
 })
 

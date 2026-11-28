@@ -155,7 +155,7 @@ function confirmPushMaintenanceAnnounce() {
   }
   dialog.info({
     title: '推送到游戏房间',
-    content: '将向主世界在线玩家广播此公告。确认推送？',
+    content: '公告将在游戏内显示给在线玩家。',
     positiveText: '确认推送',
     negativeText: '取消',
     onPositiveClick: () => pushMaintenanceAnnounce(message),

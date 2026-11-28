@@ -5,7 +5,8 @@ import { ensureClusterDirectory, resolveClusterPaths } from './cluster-service'
 import { buildLuaConfigurationOptionsInline, parseModInfoDependencies } from './mod-config'
 import { readWorldSeeds } from './panel-config-meta'
 import { resolveDstUgcShardFolders, type DstShardFolder } from './ugc-mod-install'
-import { ensureWorldSeedModLayout, SHARD_ID_BY_FOLDER, toWorldSeedModName } from './world-seed'
+import { ensureWorldSeedModLayout, resolveWorldIdsByFolder, toWorldSeedModName } from './world-seed'
+import { hasInstanceWorldManifest } from './world-registry'
 
 const MOD_SETUP_FILE_NAME = 'dedicated_server_mods_setup.lua'
 const MOD_OVERRIDES_FILE_NAME = 'modoverrides.lua'
@@ -70,12 +71,15 @@ function buildModOverridesContent(mods: DstModEntry[], extraRows: string[] = [])
 }
 
 /**
- * 世界种子由面板内置 Mod 承载，这里只负责按分片注入启用条目。
+ * 种子和多世界入口状态由面板内置 Mod 管理，配置按分片写入。
  * 它不进 dedicated_server_mods_setup.lua：那个文件是给 SteamCMD 拉取创意工坊内容用的，
  * 内置 Mod 的文件由面板自己落位，列进去只会让游戏去工坊找一份并不存在的 Mod。
  */
-function buildWorldSeedModRow(seed: string): string {
-  return `  ["${toWorldSeedModName()}"]={ enabled=true${buildLuaConfigurationOptionsInline({ seed })} },`
+function buildWorldModRow(seed: string | undefined, refreshPortals: boolean): string {
+  const options: Record<string, string | boolean> = {}
+  if (seed !== undefined) options.seed = seed
+  if (refreshPortals) options.refresh_portals = true
+  return `  ["${toWorldSeedModName()}"]={ enabled=true${buildLuaConfigurationOptionsInline(options)} },`
 }
 
 function writeModOverridesByShard(
@@ -84,16 +88,12 @@ function writeModOverridesByShard(
   backup = true,
 ) {
   const { clusterRoot } = resolveClusterPaths(installPath)
-  const masterDir = path.join(clusterRoot, 'Master')
-  const cavesDir = path.join(clusterRoot, 'Caves')
-  fs.mkdirSync(masterDir, { recursive: true })
-  fs.mkdirSync(cavesDir, { recursive: true })
-  const masterModOverridesPath = path.join(masterDir, MOD_OVERRIDES_FILE_NAME)
-  if (backup) backupFile(masterModOverridesPath)
-  writeFileAtomic(masterModOverridesPath, buildContent('Master'))
-  const cavesModOverridesPath = path.join(cavesDir, MOD_OVERRIDES_FILE_NAME)
-  if (backup) backupFile(cavesModOverridesPath)
-  writeFileAtomic(cavesModOverridesPath, buildContent('Caves'))
+  const folders = hasInstanceWorldManifest(installPath) ? resolveDstUgcShardFolders(installPath) : ['Master', 'Caves']
+  for (const folder of folders) {
+    const target = path.join(clusterRoot, folder, MOD_OVERRIDES_FILE_NAME)
+    if (backup) backupFile(target)
+    writeFileAtomic(target, buildContent(folder))
+  }
 }
 
 function writeDedicatedServerModSetup(installPath: string, content: string, backup = true) {
@@ -168,17 +168,19 @@ export function writeInstanceModFiles(installPath: string, mods: DstModEntry[], 
   writeDedicatedServerModSetup(installPath, modSetupContent, options.backup)
   // 兼容已有目录结构，继续同步到 Cluster 根目录，便于历史数据排查。
   writeClusterModSetup(installPath, modSetupContent, options.backup)
-  // 世界种子（面板内置 Mod）：先落位文件、再按分片注入启用条目，两件事必须一起做，
-  // 否则会出现"启用了但文件不在"或"文件在但没启用"的不一致状态。
+  // 额外世界即使停用，也要维护在线世界之间的固定入口。传统实例最多只有两个世界标识。
   const seeds = readWorldSeeds(installPath)
-  const seedFolders = ensureWorldSeedModLayout(
+  const idsByFolder = resolveWorldIdsByFolder(installPath)
+  const refreshPortals = Object.keys(idsByFolder).length > 2
+  const builtinFolders = ensureWorldSeedModLayout(
     installPath,
     resolveDstUgcShardFolders(installPath),
     seeds,
+    refreshPortals,
   )
   writeModOverridesByShard(installPath, shardFolder =>
     buildModOverridesContent(
       mods,
-      seedFolders.includes(shardFolder) ? [buildWorldSeedModRow(seeds[SHARD_ID_BY_FOLDER[shardFolder]]!)] : [],
+      builtinFolders.includes(shardFolder) ? [buildWorldModRow(seeds[idsByFolder[shardFolder]], refreshPortals)] : [],
     ), options.backup)
 }

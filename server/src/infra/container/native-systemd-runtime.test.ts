@@ -17,6 +17,7 @@ import {
 } from './native-systemd-runtime'
 import type { ContainerRef, LogLine, ShardContainerSpec } from './types'
 import type { TestContext } from 'node:test'
+import { cleanupWorldRuntime } from '../../modules/instance/world-runtime-cleanup'
 
 it('native leaf joins only the explicitly verified shared slice, including unlimited leaf memory', () => {
   const spec: ShardContainerSpec = { instanceId: 'budget', shard: 'master', image: '', name: 'bsp-budget-master', hostInstallPath: '/game', cmd: ['/game/server'], workingDir: '/game', memoryParent: 'bspdst.slice', resourceLimits: { memory: 0 } }
@@ -148,6 +149,16 @@ function nativeOperationFixture(t: TestContext) {
   })
   return { runtime, control, commands, spec, paths }
 }
+
+it('world cleanup preserves the Native Adapter reference identity across stop and removal', async (t) => {
+  const { runtime, control, spec, paths } = nativeOperationFixture(t)
+  const created = await runtime.createShardContainer(spec)
+  let running = true
+  t.mock.method(runtime, 'inspect', async (ref: ContainerRef) => ({ ...ref, running, runtimeIdentity: running ? 'invocation-1' : undefined }))
+  t.mock.method(control, 'stopUnit', async () => { running = false })
+  assert.equal(await cleanupWorldRuntime(runtime, { ...created, runtimeIdentity: 'invocation-1' }), true)
+  assert.equal(fs.existsSync(paths(created.name).unit), false)
+})
 
 for (const waitingAt of ['stop', 'disable'] as const) {
   it(`serializes a new create after remove has entered its internal ${waitingAt}`, async (t) => {

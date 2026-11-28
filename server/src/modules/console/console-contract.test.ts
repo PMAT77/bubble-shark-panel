@@ -8,6 +8,14 @@ import {
 } from '../../../../shared/contracts/console'
 
 describe('console API contracts', () => {
+  it('accepts explicit world targets while keeping the legacy selector narrow and rejecting ambiguous input', () => {
+    const common = { instanceId: 'demo-instance', command: 'print(1)' }
+    assert.equal(consoleCommandBodySchema.parse(common).shard, 'master')
+    assert.equal(consoleCommandBodySchema.parse({ ...common, worldId: 'forest-two' }).worldId, 'forest-two')
+    for (const target of [{ worldId: '../Forest' }, { shard: 'forest-two' }, { shard: 'caves', worldId: 'forest-two' }]) {
+      assert.equal(consoleCommandBodySchema.safeParse({ ...common, ...target }).success, false)
+    }
+  })
   it('normalizes console log query defaults', () => {
     const result = consoleLogsQuerySchema.parse({
       instanceId: ' demo-instance ',

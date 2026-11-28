@@ -7,6 +7,14 @@ export const DST_CLUSTER_NAME = 'Cluster_1'
 export const DST_CONF_DIR = 'DoNotStarveTogether'
 export const DST_STORAGE_DIR = 'klei-storage'
 export const DST_DEFAULT_GAME_PORT = 10999
+/** DST forces offline clusters to LAN mode and resets out-of-range game ports to 10999. */
+export const DST_LAN_GAME_PORT_MIN = 10998
+export const DST_LAN_GAME_PORT_MAX = 11018
+export function validateDstNetworkGamePort(networkMode: string, port: number): void {
+  if (networkMode !== 'public' && (port < DST_LAN_GAME_PORT_MIN || port > DST_LAN_GAME_PORT_MAX)) {
+    throw new Error(`离线和局域网模式的游戏端口须在 ${DST_LAN_GAME_PORT_MIN}–${DST_LAN_GAME_PORT_MAX} 之间（当前为 ${port}）`)
+  }
+}
 export const DST_CONTAINER_GAME_ROOT = '/game'
 
 /**

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { instanceIdSchema } from './instance'
+import { worldIdSchema, worldRuntimeViewSchema } from './world'
 
 export { instanceIdSchema }
 
@@ -21,6 +22,7 @@ export const instanceConsoleLogLineSchema = z.object({
   text: z.string(),
   at: z.string(),
   shard: instanceConsoleLogShardSchema.nullable().optional(),
+  worldId: worldIdSchema.optional(),
 })
 export type InstanceConsoleLogLineDto = z.infer<typeof instanceConsoleLogLineSchema>
 
@@ -54,6 +56,7 @@ export const instanceConnectInfoSchema = z.object({
   preferredMode: instanceConnectModeSchema,
   hints: z.array(z.string()),
   consoleShards: instanceConsoleShardStatusSchema,
+  consoleWorlds: z.array(worldRuntimeViewSchema).optional(),
 })
 export type InstanceConnectInfoDto = z.infer<typeof instanceConnectInfoSchema>
 
@@ -74,8 +77,10 @@ export const consoleLogsQuerySchema = consoleInstanceQuerySchema.extend({
 
 export const consoleCommandBodySchema = consoleInstanceQuerySchema.extend({
   command: z.string().trim().min(1).max(4096),
-  shard: instanceConsoleCommandShardSchema.default('master'),
-})
+  shard: instanceConsoleCommandShardSchema.optional(),
+  worldId: worldIdSchema.optional(),
+}).refine(body => !(body.shard && body.worldId), '不能同时指定世界与旧分片目标')
+  .transform(body => ({ ...body, shard: body.worldId ? undefined : body.shard ?? 'master' as const }))
 
 export const consoleStreamTicketRequestSchema = consoleInstanceQuerySchema
 

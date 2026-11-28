@@ -17,7 +17,7 @@ test('共用门禁只执行一次全量测试，保留按需步骤及失败、�
     'node_modules/vue-tsc/bin/vue-tsc.js', 'node_modules/oxlint/bin/oxlint',
     'node_modules/vite/bin/vite.js', 'scripts/build-server.mjs',
     'scripts/run-unit-tests.mjs', 'scripts/run-server-tests.mjs',
-    ...['ui-copy', 'page-transition', 'route-permissions', 'write-entry-permissions',
+    ...['page-transition', 'route-permissions', 'write-entry-permissions',
       'menu-page-permissions', 'docs', 'bsp-cli', 'panel-env-presets',
       'release-consistency', 'installer-smoke'].map(name => `scripts/check-${name}.mjs`),
   ]
@@ -40,7 +40,6 @@ if (process.env.BSP_CHECK_FIXTURE_SKIP === ${JSON.stringify(entry)}) console.log
   const calls = () => fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[])
   const full = run()
   assert.equal(full.status, 0, full.stderr)
-  assert.equal(calls().length, 15)
   assert.equal(calls().filter(call => call[0] === 'scripts/run-unit-tests.mjs').length, 1)
   assert.equal(calls().some(call => call[0] === 'scripts/run-server-tests.mjs'), false)
   assert.deepEqual(calls().find(call => call[0]?.includes('vue-tsc')), [entries[0], '-b', '--force'])

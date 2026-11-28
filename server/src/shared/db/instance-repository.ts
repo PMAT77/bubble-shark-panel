@@ -842,7 +842,7 @@ export async function insertMaintenancePushLog(input: InsertMaintenancePushLogIn
   return row
 }
 /** 内容事务的短数据库提交/回滚：整份 Mod 列表与端口一次提交，不跨 await。 */
-export function replaceInstanceModRecords(instanceId: string, mods: DbInstanceMod[], gamePort?: number | null): void {
+export function replaceInstanceModRecords(instanceId: string, mods: DbInstanceMod[], gamePort?: number | null, lastStartupReport?: DbGameInstance['lastStartupReport']): void {
   const { sqliteDb, drizzleDb } = ensureDb()
   const run = (query: { toSQL(): { sql: string, params: unknown[] } }) => {
     const statement = query.toSQL()
@@ -858,7 +858,10 @@ export function replaceInstanceModRecords(instanceId: string, mods: DbInstanceMo
         contentSource: mod.contentSource ?? 'steam',
       }))
     }
-    if (typeof gamePort !== 'undefined') run(drizzleDb.update(gameInstances).set({ gamePort }).where(eq(gameInstances.id, instanceId)))
+    if (gamePort !== undefined || lastStartupReport !== undefined) run(drizzleDb.update(gameInstances).set({
+      ...(gamePort !== undefined ? { gamePort } : {}),
+      ...(lastStartupReport !== undefined ? { lastStartupReport: lastStartupReport === null ? null : JSON.stringify(instanceStartupSnapshotSchema.parse(lastStartupReport)) } : {}),
+    }).where(eq(gameInstances.id, instanceId)))
     sqliteDb.exec('RELEASE gsh_content_mods')
   }
   catch (error) {

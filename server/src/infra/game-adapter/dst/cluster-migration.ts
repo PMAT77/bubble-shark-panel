@@ -3,7 +3,9 @@ import path from 'node:path'
 import { getDirectorySizeBytes } from '../../backup/archive'
 import { parseClusterIni } from './cluster-ini'
 import { parseModOverridesEntries } from './mod-config'
-import { parseServerIni } from './server-ini'
+import { inspectClusterWorlds, type ClusterWorldInspection } from './world-catalog'
+import { readClusterWorldRegistry, validateClusterWorldManifest } from './world-registry'
+import { worldDefinitionSchema } from '../../../../../shared/contracts/world'
 
 /**
  * 集群迁移的共用逻辑：识别集群目录、体检、生成给人看的迁移报告。
@@ -19,8 +21,7 @@ export function isClusterDirectory(dirPath: string): boolean {
   return fs.existsSync(path.join(dirPath, 'cluster.ini'))
 }
 
-const SHARD_NAMES = ['Master', 'Caves'] as const
-export type ShardName = typeof SHARD_NAMES[number]
+export type ShardName = string
 
 /** 扫描时跳过的目录名：备份、实例根、运行时与日志里不会有「当前正在用的集群」 */
 const SKIPPED_DIR_NAMES = /^(backups?|instances|runtime|logs|ugc_mods|node_modules)$/i
@@ -120,43 +121,27 @@ export interface MigrationClusterReport {
   warnings: string[]
 }
 
-function inspectShard(clusterPath: string, shard: ShardName): MigrationShardReport | null {
-  const dir = path.join(clusterPath, shard)
-  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
-    return null
-  }
+function inspectShard(clusterPath: string, world: ClusterWorldInspection): MigrationShardReport {
+  const dir = path.join(clusterPath, world.directory)
   const saveDir = path.join(dir, 'save')
-  const hasSave = fs.existsSync(saveDir) && fs.statSync(saveDir).isDirectory()
-  let serverPort: number | null = null
-  let steamAuthPort: number | null = null
-  let steamMasterPort: number | null = null
-  const serverIniPath = path.join(dir, 'server.ini')
-  if (fs.existsSync(serverIniPath)) {
-    try {
-      const parsed = parseServerIni(fs.readFileSync(serverIniPath, 'utf8'), shard === 'Master' ? 'master' : 'caves')
-      serverPort = parsed.fields.serverPort
-      steamAuthPort = parsed.fields.steamAuthPort
-      steamMasterPort = parsed.fields.steamMasterPort
-    }
-    catch {
-      // 解析失败按「没读到端口」处理，报告里会提示人工核对
-    }
-  }
+  const hasSave = fs.existsSync(saveDir) && fs.lstatSync(saveDir).isDirectory()
   return {
-    name: shard,
+    name: world.directory,
     dir,
     hasSave,
     saveBytes: hasSave ? getDirectorySizeBytes(saveDir) : 0,
-    serverPort,
-    steamAuthPort,
-    steamMasterPort,
+    serverPort: world.settings.serverPort,
+    steamAuthPort: world.settings.steamAuthPort,
+    steamMasterPort: world.settings.steamMasterPort,
     modOverrideFile: fs.existsSync(path.join(dir, 'modoverrides.lua')),
   }
 }
 
 function collectMods(clusterPath: string): MigrationClusterReport['mods'] {
+  const registry = readClusterWorldRegistry('migration', clusterPath)
   // Master 优先，Master 没有 modoverrides.lua 时退回 Caves（与面板导入的反向解析口径一致）
   const candidates = [
+    ...registry.worlds.filter(world => world.role === 'master').map(world => path.join(clusterPath, world.directory, 'modoverrides.lua')),
     path.join(clusterPath, 'Master', 'modoverrides.lua'),
     path.join(clusterPath, 'Caves', 'modoverrides.lua'),
   ]
@@ -187,14 +172,16 @@ function readClusterName(clusterPath: string): string {
 
 /** 体检一个集群目录：分片、端口、Mod、名单、令牌，以及迁移前必须确认的风险项 */
 export function inspectClusterForMigration(clusterPath: string): MigrationClusterReport {
-  const shards = SHARD_NAMES
-    .map(shard => inspectShard(clusterPath, shard))
-    .filter((item): item is MigrationShardReport => item !== null)
-  const warnings: string[] = []
+  const registry = readClusterWorldRegistry('migration', clusterPath)
+  if (registry.source === 'manifest') validateClusterWorldManifest(clusterPath, { version: 1, worlds: registry.worlds.map(world => worldDefinitionSchema.strip().parse(world)) })
+  const worlds = inspectClusterWorlds(clusterPath)
+  const shards = worlds.map(world => inspectShard(clusterPath, world))
+  const warnings = worlds.flatMap(world => world.warnings.map(warning => `${world.directory}：${warning}`))
 
-  const master = shards.find(shard => shard.name === 'Master')
+  const masterDirectory = registry.worlds.find(world => world.role === 'master')!.directory
+  const master = shards.find(shard => shard.name === masterDirectory)
   if (!master) {
-    warnings.push('没有 Master 分片目录：导入后主世界无法启动')
+    warnings.push(`没有 ${masterDirectory} 分片目录：导入后主世界无法启动`)
   }
   if (master && !master.hasSave) {
     warnings.push('Master 分片没有 save 目录：这是没生成过世界的空档，导入后世界需要重新生成')
@@ -216,7 +203,7 @@ export function inspectClusterForMigration(clusterPath: string): MigrationCluste
     .filter(name => fs.existsSync(path.join(clusterPath, name)))
 
   const extraShardDirs = safeReadDir(clusterPath)
-    .filter(entry => entry.isDirectory() && entry.name !== 'Master' && entry.name !== 'Caves')
+    .filter(entry => entry.isDirectory() && !registry.worlds.some(world => world.directory === entry.name))
     .map(entry => entry.name)
   if (extraShardDirs.length > 0) {
     warnings.push(`存在面板不会启动的分片目录（${extraShardDirs.join('、')}）：会原样打包，但迁移后不会运行`)

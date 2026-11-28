@@ -210,7 +210,7 @@ function collectCandidateLines(
 function listMemoryLinesAfter(instanceId: string, afterId: number, shard: DstConsoleShard): string[] {
   return instanceConsoleLogStore
     .listLogs(instanceId, afterId)
-    .filter(line => line.shard === shard)
+    .filter(line => (line.worldId ?? line.shard) === shard)
     .map(line => line.text)
 }
 
@@ -325,13 +325,14 @@ export interface DstShardOnlineSnapshot {
 export async function sumOnlinePlayerCounts(
   instanceId: string,
   shards: DstConsoleShard[],
-  options?: { timeoutMs?: number },
+  options?: { timeoutMs?: number, requireComplete?: boolean },
 ): Promise<number | null> {
   const counts = await Promise.all(shards.map(async shard => queryDstOnlinePlayerCount(instanceId, {
     shard,
     ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
   }).catch(() => null)))
   const answered = counts.filter((count): count is number => count !== null)
+  if (options?.requireComplete && answered.length !== counts.length) return null
   return answered.length > 0 ? answered.reduce((sum, count) => sum + count, 0) : null
 }
 

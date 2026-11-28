@@ -9,11 +9,11 @@ const { auth: hasPermission } = useAppAuth()
 
 const props = defineProps<{
   shard: 'master' | 'caves'
-  shardFolder: 'Master' | 'Caves'
+  shardFolder: string
   modelValue: MasterWorldgenPreset | CavesWorldgenPreset
   worldgenConfig: Record<string, string>
   /**
-   * 下次生成配置；允许运行中编辑，空串表示随机。
+   * 世界种子输入值，可显示当前存档种子或下次生成种子。
    */
   worldSeed: string
   /** 实例是否正在运行：运行中可以读取真实种子 */
@@ -25,6 +25,8 @@ const props = defineProps<{
   busy?: boolean
   worldGenerated?: boolean
   seedPending?: boolean
+  /** 已接管世界的重新生成须经过多世界维护流程。 */
+  allowRegenerate?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -61,7 +63,9 @@ function updateWorldSeed(value: string) {
 }
 
 const seedHint = computed(() => props.worldGenerated
-  ? '新种子在重新生成时应用。留空使用随机种子，未修改则沿用当前种子。'
+  ? props.allowRegenerate === false
+    ? '修改后保存供下次重新生成使用。留空保存则使用随机种子。'
+    : '新种子在重新生成时应用。留空使用随机种子，未修改则沿用当前种子。'
   : '首次启动按已保存的生成配置创建地图；留空表示随机。')
 </script>
 
@@ -106,10 +110,10 @@ const seedHint = computed(() => props.worldGenerated
     <section class="flex flex-col gap-3">
       <h3 class="text-sm font-medium">世界种子</h3>
       <div class="flex flex-wrap items-center gap-3">
-        <NInput :value="worldSeed" class="w-full! sm:w-80!" :disabled="busy || (worldGenerated ? !hasPermission('world:reset') : !hasPermission('world:write') && !hasPermission('world:reset'))" :input-props="{ inputmode: 'numeric', 'aria-label': '世界种子' }" placeholder="留空使用随机种子" @update:value="updateWorldSeed" />
+        <NInput :value="worldSeed" class="w-full! sm:w-80!" :disabled="busy || (allowRegenerate === false ? !hasPermission('world:write') : (worldGenerated ? !hasPermission('world:reset') : !hasPermission('world:write') && !hasPermission('world:reset')))" :input-props="{ inputmode: 'numeric', 'aria-label': '世界种子' }" placeholder="留空使用随机种子" @update:value="updateWorldSeed" />
         <div class="flex flex-wrap items-center gap-2">
           <NButton v-if="instanceRunning && hasPermission('world:read')" :loading="reading" :disabled="reading || busy" @click="emit('read')">读取当前种子</NButton>
-          <NButton v-if="hasPermission('world:reset')" type="error" secondary :loading="resetting" :disabled="busy" @click="emit('reset')">{{ isMaster ? '重新生成地上' : '重新生成洞穴' }}</NButton>
+          <NButton v-if="allowRegenerate !== false && hasPermission('world:reset')" type="error" secondary :loading="resetting" :disabled="busy" @click="emit('reset')">{{ isMaster ? '重新生成地上' : '重新生成洞穴' }}</NButton>
         </div>
       </div>
       <p class="text-sm leading-relaxed text-muted-foreground">{{ seedHint }}</p>

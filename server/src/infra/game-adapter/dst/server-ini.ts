@@ -43,36 +43,37 @@ function parseIni(content: string): Map<string, Map<string, string>> {
 }
 
 function getSectionValue(sections: Map<string, Map<string, string>>, section: string, key: string): string | undefined {
-  return sections.get(section.toUpperCase())?.get(key)
+  const values = sections.get(section.toUpperCase())
+  return values && [...values].reverse().find(([name]) => name.toLowerCase() === key)?.[1]
 }
 
-function parseBool(value: string | undefined, fallback: boolean): boolean {
-  if (value === undefined) {
-    return fallback
-  }
-  const normalized = value.trim().toLowerCase()
-  if (normalized === 'true') {
-    return true
-  }
-  if (normalized === 'false') {
-    return false
-  }
-  return fallback
-}
-
-function parsePort(value: string | undefined, fallback: number): number {
+function readPort(value: string | undefined): number | null {
   if (!value) {
-    return fallback
+    return null
   }
   const parsed = Number.parseInt(value, 10)
-  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535 ? parsed : fallback
+  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535 ? parsed : null
+}
+
+/** 只读实际配置，不根据目录名推断角色，也不为未配置端口填入默认值。 */
+export function readServerIni(content: string) {
+  const sections = parseIni(content)
+  const role = getSectionValue(sections, 'SHARD', 'is_master')?.toLowerCase()
+  return {
+    isMaster: role === 'true' ? true : role === 'false' ? false : null,
+    shardName: getSectionValue(sections, 'SHARD', 'name') || null,
+    shardId: getSectionValue(sections, 'SHARD', 'id') || null,
+    serverPort: readPort(getSectionValue(sections, 'NETWORK', 'server_port')),
+    steamAuthPort: readPort(getSectionValue(sections, 'STEAM', 'authentication_port')),
+    steamMasterPort: readPort(getSectionValue(sections, 'STEAM', 'master_server_port')),
+  }
 }
 
 export function parseServerIni(content: string, shardId: ShardId): { fields: ServerIniFields, warnings: string[] } {
-  const sections = parseIni(content)
+  const actual = readServerIni(content)
   const warnings: string[] = []
-  const isMaster = parseBool(getSectionValue(sections, 'SHARD', 'is_master'), shardId === 'master')
-  const shardName = getSectionValue(sections, 'SHARD', 'name')?.trim() || (shardId === 'master' ? 'Master' : 'Caves')
+  const isMaster = actual.isMaster ?? shardId === 'master'
+  const shardName = actual.shardName || (shardId === 'master' ? 'Master' : 'Caves')
   const defaultGamePort = shardId === 'master'
     ? DST_DEFAULT_GAME_PORT
     : DST_DEFAULT_GAME_PORT + 1
@@ -82,9 +83,9 @@ export function parseServerIni(content: string, shardId: ShardId): { fields: Ser
   const defaultSteamMaster = shardId === 'master'
     ? DEFAULT_MASTER_STEAM_MASTER
     : DEFAULT_MASTER_STEAM_MASTER + 2
-  const serverPort = parsePort(getSectionValue(sections, 'NETWORK', 'server_port'), defaultGamePort)
-  const steamAuthPort = parsePort(getSectionValue(sections, 'STEAM', 'authentication_port'), defaultSteamAuth)
-  const steamMasterPort = parsePort(getSectionValue(sections, 'STEAM', 'master_server_port'), defaultSteamMaster)
+  const serverPort = actual.serverPort ?? defaultGamePort
+  const steamAuthPort = actual.steamAuthPort ?? defaultSteamAuth
+  const steamMasterPort = actual.steamMasterPort ?? defaultSteamMaster
   if (shardId === 'master' && !isMaster) {
     warnings.push('Master 分片 server.ini 中 is_master 应为 true')
   }
@@ -103,8 +104,9 @@ export function parseServerIni(content: string, shardId: ShardId): { fields: Ser
   }
 }
 
-export function buildServerIni(fields: ServerIniFields): string {
-  return [
+/** 修改托管字段，保留原有 SHARD.id、互联覆盖项及其它扩展配置。 */
+export function buildServerIni(fields: ServerIniFields, originalContent = '', options: { resetShardNetwork?: boolean } = {}): string {
+  const managed = [
     '[SHARD]',
     `is_master = ${fields.isMaster}`,
     `name = ${fields.shardName}`,
@@ -120,6 +122,28 @@ export function buildServerIni(fields: ServerIniFields): string {
     'encode_user_path = true',
     '',
   ].join('\n')
+  const sections = parseIni(originalContent)
+  // 迁入存档的单世界覆盖项不能盖住目标运行时写入 cluster.ini 的互联设置。
+  if (options.resetShardNetwork) {
+    const shard = sections.get('SHARD')
+    for (const key of shard?.keys() ?? []) {
+      if (['bind_ip', 'master_ip', 'master_port', 'cluster_key'].includes(key.toLowerCase())) shard!.delete(key)
+    }
+  }
+  for (const [section, values] of parseIni(managed)) {
+    const merged = sections.get(section) ?? new Map<string, string>()
+    for (const [key, value] of values) {
+      for (const originalKey of merged.keys()) {
+        if (originalKey.toLowerCase() === key) merged.delete(originalKey)
+      }
+      merged.set(key, value)
+    }
+    sections.set(section, merged)
+  }
+  return [...sections].map(([section, values]) => [
+    ...(section ? [`[${section}]`] : []),
+    ...[...values].map(([key, value]) => `${key} = ${value}`),
+  ].join('\n')).join('\n\n') + '\n'
 }
 
 export function defaultMasterServerIniFields(gamePort?: number): ServerIniFields {

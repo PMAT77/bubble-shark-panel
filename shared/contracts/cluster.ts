@@ -50,6 +50,7 @@ export const clusterConfigSchema = z.object({
   whitelistSlots: z.number().int().min(0).max(64),
   maxSnapshots: z.number().int().min(1),
   shardEnabled: z.boolean(),
+  managedWorlds: z.boolean().optional(),
   bindIp: z.string(),
   masterIp: z.string(),
   masterPort: clusterPortSchema,

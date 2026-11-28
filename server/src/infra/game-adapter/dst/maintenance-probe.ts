@@ -22,12 +22,6 @@ export function parseMaintenanceProbe(line: string, token: string): MaintenanceW
   return { loadId: match[8] === 'nil' ? null : match[8]!, ready: match[2] === 'true', sessionId: match[3] === 'nil' ? null : match[3]!, snapshotId: match[4] === 'nil' ? null : Number(match[4]), seed: match[5] === 'nil' ? null : match[5]!, shardId: match[6] === 'nil' ? null : match[6]!, remoteConnected: match[7] === 'true' }
 }
 
-/** 游戏完成 WriteTimeFile 后调用回调；仅观察下一次 SaveCurrent，不额外增加保存次数。 */
-export function buildSaveObserver(token: string, timeoutSec: number): string {
-  if (!/^[a-f0-9-]{36}$/.test(token) || !Number.isInteger(timeoutSec) || timeoutSec < 1) throw new Error('保存观察参数无效')
-  return `do local index=ShardGameIndex; local original=index.SaveCurrent; local wrapper; wrapper=function(self,cb,shutdown) if self.SaveCurrent==wrapper then self.SaveCurrent=original end; return original(self,function(...) print('BSPSAVED:${token}|'..tostring(TheWorld.meta.session_identifier)..'|'..tostring(TheNet:GetCurrentSnapshot()-1)); if cb then cb(...) end end,shutdown) end; index.SaveCurrent=wrapper; TheWorld:DoTaskInTime(${timeoutSec},function() if index.SaveCurrent==wrapper then index.SaveCurrent=original end end); print('BSPSAVEARM:${token}') end`
-}
-
 export type WorldProbeByShard = Partial<Record<ShardId, MaintenanceWorldProbe>>
 
 /** 主世界在原生回档回调中按当前写入编号换算指定目标，绕开 c_rollback 的 30 秒补偿。

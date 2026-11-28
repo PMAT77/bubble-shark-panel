@@ -1,7 +1,7 @@
 {
   "name": "bubblesharkpanel",
   "type": "module",
-  "version": "0.22.5",
+  "version": "0.23.0",
   "private": true,
   "packageManager": "pnpm@10.33.0",
   "engines": {
@@ -33,7 +33,6 @@
     "generate:icons": "tsx ./scripts/generate.icons.ts",
     "lint": "vue-tsc -b",
     "lint:ox": "oxlint --deny-warnings .",
-    "lint:copy": "node scripts/check-ui-copy.mjs",
     "check:gsh": "node scripts/check-bsp-cli.mjs",
     "check:bsp": "node scripts/check-bsp-cli.mjs",
     "check:presets": "node scripts/check-panel-env-presets.mjs",

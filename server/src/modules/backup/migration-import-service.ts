@@ -18,16 +18,27 @@ import { beginContentTransaction, makeModRecord, protectModConfiguration, rollba
 import { markContentRecoveryFailed } from '../../shared/instance-content/operation'
 import { listInstanceMods, replaceInstanceModRecords } from '../../shared/db/index'
 import { createInstanceBackupUnlocked } from './backup-service'
+import type { MigrationMod } from '../../../../shared/contracts/migration'
+import { readArchiveWorlds, readArchiveMods, archiveWorldDefinitions } from '../../infra/game-adapter/dst/world-archive'
+import { rewriteArchiveWorldPorts } from './world-archive'
+import { readInstanceWorldRegistry, hasInstanceWorldManifest } from '../../infra/game-adapter/dst/world-registry'
+import { resolveInstanceMigrationModSource } from '../../infra/game-adapter/dst/migration-bundle'
 
 /** 已持有实例独占锁；全部校验先于旧数据替换，禁止在线补齐。 */
-export async function importMigrationBundle(options: ImportSaveToInstanceOptions, instance: DbGameInstance, installPath: string, bundle: NonNullable<Awaited<ReturnType<typeof readMigrationBundle>>>): Promise<ImportSaveToInstanceResult> {
+export async function importMigrationBundle(options: ImportSaveToInstanceOptions, instance: DbGameInstance, installPath: string, bundle: NonNullable<Awaited<ReturnType<typeof readMigrationBundle>>> | null): Promise<ImportSaveToInstanceResult> {
   const { instanceId } = options
   await assertInstanceRuntimeStopped(instanceId)
   const source = options.sourceClusterPath
+  const registry = readArchiveWorlds(source)
+  const importedWorlds = registry.source === 'manifest' ? archiveWorldDefinitions(source) : undefined
+  const sourceMods = readArchiveMods(source)
+  const manifestMods: MigrationMod[] = bundle?.manifest.mods ?? sourceMods.map((mod, index) => ({ ...mod, name: `workshop-${mod.workshopId}`, loadOrder: index, dependencyIds: [], content: null, version: null, localUpdatedAt: null }))
+  const oldWorlds = readInstanceWorldRegistry(instanceId, installPath).worlds
+  await assertInstanceRuntimeStopped(instanceId, registry.worlds.map(world => world.id))
   const { clusterRoot } = resolveClusterPaths(installPath)
   const warnings: string[] = []
   const world = await inspectContentTree(source)
-  const modBytes = bundle.manifest.mods.reduce((sum, mod) => sum + (mod.content?.sizeBytes ?? 0), 0)
+  const modBytes = manifestMods.reduce((sum, mod) => sum + (mod.content?.sizeBytes ?? 0), 0)
   assertFreeSpace(installPath, world.sizeBytes * 3 + modBytes * 4)
   const provided = options.clusterToken?.trim()
   if (provided && validateClusterToken(provided)) throw new Error(validateClusterToken(provided)!)
@@ -42,10 +53,19 @@ export async function importMigrationBundle(options: ImportSaveToInstanceOptions
     const stagedInstall = path.join(transaction.root, 'world')
     const stagedCluster = path.join(stagedInstall, DST_STORAGE_DIR, DST_CONF_DIR, DST_CLUSTER_NAME)
     await fs.promises.cp(source, stagedCluster, { recursive: true, preserveTimestamps: true })
-    const ports = resolveTargetShardPorts(instance, installPath)
+    if ((await inspectContentTree(stagedCluster)).sha256 !== world.sha256 || (await inspectContentTree(source)).sha256 !== world.sha256) throw new Error('复制期间源存档发生变化，请停止源服务器后重试')
+    let gamePort: number
     const importedShards: Array<'master' | 'caves'> = []
-    if (rewriteStagedServerIni(stagedCluster, 'Master', ports.master)) importedShards.push('master')
-    if (rewriteStagedServerIni(stagedCluster, 'Caves', ports.caves)) importedShards.push('caves')
+    if (registry.source === 'manifest' || hasInstanceWorldManifest(installPath)) {
+      gamePort = await rewriteArchiveWorldPorts(stagedCluster, instance)
+      for (const id of ['master', 'caves'] as const) if (registry.worlds.some(world => world.id === id && world.configured)) importedShards.push(id)
+    }
+    else {
+      const ports = resolveTargetShardPorts(instance, installPath)
+      if (rewriteStagedServerIni(stagedCluster, 'Master', ports.master)) importedShards.push('master')
+      if (rewriteStagedServerIni(stagedCluster, 'Caves', ports.caves)) importedShards.push('caves')
+      gamePort = ports.master.serverPort
+    }
     const token = path.join(stagedCluster, 'cluster_token.txt')
     const existing = readClusterTokenFile(path.join(clusterRoot, 'cluster_token.txt'))
     let tokenSource: 'provided' | 'existing' | 'source' | 'none' = 'none'
@@ -55,34 +75,40 @@ export async function importMigrationBundle(options: ImportSaveToInstanceOptions
     if (tokenSource === 'none') warnings.push('未配置 Klei 集群令牌，公网游玩需在房间设置补填')
     markPanelRoomSaved(stagedInstall)
     markPanelMasterWorldSaved(stagedInstall)
-    const mods = bundle.manifest.mods.map(mod => makeModRecord(instanceId, mod.workshopId, {
+    const sources = new Map<string, string>()
+    for (const mod of manifestMods) {
+      const content = mod.content && bundle ? path.join(bundle.modRoot, mod.workshopId) : !bundle ? await resolveInstanceMigrationModSource(installPath, mod.workshopId) : null
+      if (content) sources.set(mod.workshopId, content)
+    }
+    const mods = manifestMods.map(mod => makeModRecord(instanceId, mod.workshopId, {
       name: mod.name, enabled: mod.enabled, loadOrder: mod.loadOrder, version: mod.version,
-      config: JSON.stringify(mod.configurationOptions), contentSource: 'migration',
+      config: JSON.stringify(mod.configurationOptions), contentSource: bundle ? 'migration' : 'steam',
       localUpdatedAt: mod.content ? mod.localUpdatedAt : null,
-      installStatus: mod.content ? 'ready' : 'pending', installError: mod.content ? null : '迁移包未包含该 Mod 文件，请手动补齐',
+      installStatus: sources.has(mod.workshopId) ? 'ready' : 'pending', installError: sources.has(mod.workshopId) ? null : '存档未包含该 Mod 文件，请手动补齐',
     }))
-    const shards: DstShardFolder[] = fs.existsSync(path.join(stagedCluster, 'Caves', 'server.ini')) ? ['Master', 'Caves'] : ['Master']
-    const included = new Set(bundle.manifest.mods.filter(mod => mod.content).map(mod => mod.workshopId))
+    const shards: DstShardFolder[] = registry.worlds.filter(world => world.enabled && world.configured).map(world => world.directory)
+    const folders = new Set(['Master', 'Caves', ...oldWorlds.map(world => world.directory), ...registry.worlds.map(world => world.directory)])
+    const included = new Set(sources.keys())
     const previous = await listInstanceMods(instanceId)
     for (const id of new Set([...previous.map(mod => mod.workshopId), ...mods.map(mod => mod.workshopId)])) {
       if (included.has(id)) continue
-      for (const target of [resolveDstSteamWorkshopModDir(installPath, id), resolveDstLegacyModDir(installPath, id), resolveDstUgcModDir(installPath, 'Master', id), resolveDstUgcModDir(installPath, 'Caves', id)]) transaction.remove(target)
+      for (const target of [resolveDstSteamWorkshopModDir(installPath, id), resolveDstLegacyModDir(installPath, id), ...[...folders].map(folder => resolveDstUgcModDir(installPath, folder, id))]) transaction.remove(target)
     }
-    for (const mod of bundle.manifest.mods.filter(item => item.content)) {
-      await prepareDstModContent(transaction, installPath, mod.workshopId, path.join(bundle.modRoot, mod.workshopId), { shardFolders: shards })
+    for (const [id, content] of sources) {
+      await prepareDstModContent(transaction, installPath, id, content, { shardFolders: shards })
     }
     await transaction.prepareDirectory(stagedCluster, clusterRoot)
     transaction.apply()
     protectModConfiguration(transaction, installPath)
-    writeModDependencyMap(installPath, Object.fromEntries(bundle.manifest.mods.map(mod => [mod.workshopId, mod.dependencyIds])), false)
+    writeModDependencyMap(installPath, Object.fromEntries(manifestMods.map(mod => [mod.workshopId, mod.dependencyIds])), false)
     writeInstanceModFiles(installPath, mods.filter(mod => mod.installStatus === 'ready').map(mod => ({ workshopId: mod.workshopId, enabled: mod.enabled, loadOrder: mod.loadOrder, configurationOptions: parseStoredModConfig(mod.config) })), { backup: false })
     alignClusterOwnership(clusterRoot)
-    const gamePortSynced = instance.gamePort !== null && instance.gamePort !== ports.master.serverPort
-    replaceInstanceModRecords(instanceId, mods, gamePortSynced ? ports.master.serverPort : undefined)
+    const gamePortSynced = instance.gamePort !== gamePort
+    replaceInstanceModRecords(instanceId, mods, gamePort, null)
     transaction.commit()
     const missingWorkshopContent = mods.filter(mod => mod.installStatus === 'pending').map(mod => mod.workshopId)
     if (missingWorkshopContent.length) warnings.push(`${missingWorkshopContent.length} 个 Mod 只恢复了配置，请在 Mod 页手动补齐文件`)
-    return { ok: true, result: { importedShards, modCount: mods.length, missingWorkshopContent, tokenSource, safetyBackupId, gamePortSynced, warnings } }
+    return { ok: true, result: { importedShards, ...(importedWorlds ? { importedWorlds } : {}), modCount: mods.length, missingWorkshopContent, tokenSource, safetyBackupId, gamePortSynced, warnings } }
   }
   catch (error) {
     try { transaction.rollback(rollbackContentSnapshot) }

@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify'
-import type { DbInstanceMod } from '../db/types'
+import type { DbGameInstance, DbInstanceMod } from '../db/types'
 import { getGameInstanceById, listGameInstances, listInstanceMods, replaceInstanceModRecords } from '../db/index'
 import { ContentTransaction, recoverContentTransaction } from '../../infra/backup/content-transaction'
 import { resolveClusterPaths, resolveInstanceInstallPath } from '../../infra/game-adapter/dst/cluster-service'
@@ -7,17 +7,18 @@ import { markContentRecoveryFailed } from './operation'
 import path from 'node:path'
 import { BSP_WORLD_SEED_MOD_ID, resolveWorldSeedModDir } from '../../infra/game-adapter/dst/world-seed'
 import { resolveDstLegacyModDir } from '../../infra/game-adapter/dst/ugc-mod-install'
+import { readInstanceWorldRegistry } from '../../infra/game-adapter/dst/world-registry'
 
-export interface ContentSnapshot { instanceId: string, mods: DbInstanceMod[], gamePort: number | null }
+export interface ContentSnapshot { instanceId: string, mods: DbInstanceMod[], gamePort: number | null, lastStartupReport?: DbGameInstance['lastStartupReport'] }
 
 export async function beginContentTransaction(instanceId: string, installPath: string): Promise<ContentTransaction<ContentSnapshot>> {
   const instance = await getGameInstanceById(instanceId)
   if (!instance) throw new Error('实例不存在')
-  return new ContentTransaction(installPath, { instanceId, mods: await listInstanceMods(instanceId), gamePort: instance.gamePort })
+  return new ContentTransaction(installPath, { instanceId, mods: await listInstanceMods(instanceId), gamePort: instance.gamePort, lastStartupReport: instance.lastStartupReport })
 }
 
 export function rollbackContentSnapshot(snapshot: ContentSnapshot | null): void {
-  if (snapshot) replaceInstanceModRecords(snapshot.instanceId, snapshot.mods, snapshot.gamePort)
+  if (snapshot) replaceInstanceModRecords(snapshot.instanceId, snapshot.mods, snapshot.gamePort, snapshot.lastStartupReport)
 }
 
 export async function recoverInstanceContentOperations(app?: Pick<FastifyInstance, 'log'>): Promise<void> {
@@ -39,14 +40,14 @@ export async function recoverInstanceContentOperations(app?: Pick<FastifyInstanc
 
 export function protectModConfiguration<T>(transaction: ContentTransaction<T>, installPath: string): void {
   const { clusterRoot } = resolveClusterPaths(installPath)
+  const folders = new Set(['Master', 'Caves', ...readInstanceWorldRegistry('transaction', installPath).worlds.map(world => world.directory)])
   for (const target of [
     path.join(installPath, 'mods', 'dedicated_server_mods_setup.lua'),
     path.join(clusterRoot, 'dedicated_server_mods_setup.lua'),
     path.join(clusterRoot, '.bsp-mod-meta.json'),
-    path.join(clusterRoot, 'Master', 'modoverrides.lua'),
-    path.join(clusterRoot, 'Caves', 'modoverrides.lua'),
+    ...[...folders].map(folder => path.join(clusterRoot, folder, 'modoverrides.lua')),
   ]) transaction.protect(target)
-  for (const target of [resolveWorldSeedModDir(installPath, 'Master'), resolveWorldSeedModDir(installPath, 'Caves'), resolveDstLegacyModDir(installPath, BSP_WORLD_SEED_MOD_ID)]) transaction.protect(target)
+  for (const target of [...[...folders].map(folder => resolveWorldSeedModDir(installPath, folder)), resolveDstLegacyModDir(installPath, BSP_WORLD_SEED_MOD_ID)]) transaction.protect(target)
 }
 
 export function makeModRecord(instanceId: string, workshopId: string, values: Partial<DbInstanceMod> = {}): DbInstanceMod {

@@ -43,6 +43,8 @@ pnpm run release:check
 
 本地、普通 CI 与 tag CI 共用质量门禁，包含前后端构建。后端迭代可单独运行 `pnpm test:server`。
 
+涉及界面展示的改动，打开相关页面核对文案、窄屏布局和普通页签切换。
+
 改动数据库 schema 后运行 `pnpm run db:generate`，将生成的迁移一并提交；CI 另行检查迁移漂移。安装器检查在本地缺少 bash 时显示跳过，在 CI 中必须执行。
 
 ### 3. 变更范围

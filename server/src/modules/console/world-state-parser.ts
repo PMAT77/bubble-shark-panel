@@ -19,8 +19,10 @@ export const WORLD_STATE_LOG_PREFIX = 'GSHWS:'
 const WORLD_STATE_LINE_PATTERN = /GSHWS:(\d+):([A-Za-z_]+):(\d+)/
 
 /** 从单行日志文本解析世界状态；非标记行返回 null */
-export function parseWorldStateLogLine(text: string): ParsedWorldState | null {
-  const match = WORLD_STATE_LINE_PATTERN.exec(text)
+export function parseWorldStateLogLine(text: string, token?: string): ParsedWorldState | null {
+  const source = token ? text.replace(`GSHWS:${token}:`, 'GSHWS:') : text
+  if (token && !text.includes(`GSHWS:${token}:`)) return null
+  const match = WORLD_STATE_LINE_PATTERN.exec(source)
   if (!match) {
     return null
   }
@@ -37,6 +39,7 @@ export function parseWorldStateLogLine(text: string): ParsedWorldState | null {
 }
 
 /** 构造注入到游戏控制台的查询指令 */
-export function buildWorldStateQueryCommand(): string {
-  return `print("${WORLD_STATE_LOG_PREFIX}"..tostring(TheWorld.state.cycles)..":"..tostring(TheWorld.state.season)..":"..tostring(TheWorld.state.elapseddaysinseason))`
+export function buildWorldStateQueryCommand(token?: string): string {
+  if (token && !/^[a-f0-9-]{36}$/.test(token)) throw new Error('世界状态查询标记无效')
+  return `print("${WORLD_STATE_LOG_PREFIX}${token ? `${token}:` : ''}"..tostring(TheWorld.state.cycles)..":"..tostring(TheWorld.state.season)..":"..tostring(TheWorld.state.elapseddaysinseason))`
 }

@@ -11,7 +11,7 @@ import type { FastifyInstance } from 'fastify'
 import { ErrorCode } from '../../../../shared/constants/error-code'
 import { registerAuthModule } from '../auth/index'
 import { registerInstanceModule } from './index'
-import { addUserInstanceGrants, closeDatabase, createGameInstance, findUserByAccount, initDatabase } from '../../shared/db/index'
+import { addUserInstanceGrants, closeDatabase, createGameInstance, deleteGameInstanceById, findUserByAccount, initDatabase, updateGameInstanceRuntime } from '../../shared/db/index'
 import { ensureDb, nowIso } from '../../shared/db/connection'
 import { userPermissions } from '../../shared/db/schema/index'
 import { getContainerRuntime } from '../../infra/container'
@@ -195,9 +195,7 @@ describe('DST 投影接口与实例标识选项', () => {
     assert.equal(anonymous.status, 0, '未登录是 status:0')
     assert.ok(anonymous.error.length > 0)
   })
-  it('并行列表、统计和模块请求只执行一轮探测，生命周期写入后重新探测', async (t) => {
-    const { getContainerRuntime } = await import('../../infra/container')
-    const { updateGameInstanceRuntime } = await import('../../shared/db/index')
+  it('并行请求共用一轮探测，实例状态写入及删除后重新探测', async (t) => {
     const runtime = getContainerRuntime()
     t.mock.method(runtime, 'findByName', async (name: string) => ({ id: name, name }))
     const probe = t.mock.method(runtime, 'inspect', async (ref: { id: string, name: string }) => ({ ...ref, running: false }))
@@ -213,9 +211,18 @@ describe('DST 投影接口与实例标识选项', () => {
     assert.equal(results[1].data.total, 1)
     assert.deepEqual(results[2].data.items.map(item => item.instance.id), [GRANTED_INSTANCE_ID])
     assert.equal(probe.mock.callCount(), 2, '两个实例各探测一次，共用一轮对账')
+    await post('/app/instance/list')
+    assert.equal(probe.mock.callCount(), 2)
+
     await updateGameInstanceRuntime(GRANTED_INSTANCE_ID, { status: 'error' })
     await post('/app/instance/list')
     assert.equal(probe.mock.callCount(), 4)
+
+    assert.equal(await deleteGameInstanceById(GRANTED_INSTANCE_ID), true)
+    const remaining = await post<Array<{ id: string }>>('/app/instance/list')
+    assert.equal(isOk(remaining), true)
+    assert.deepEqual(remaining.data, [])
+    assert.equal(probe.mock.callCount(), 5, '删除后只重新探测剩余实例')
   })
 
 })

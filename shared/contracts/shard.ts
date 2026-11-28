@@ -35,7 +35,7 @@ const overrideKeySchema = z.string().regex(/^[a-z][a-z0-9_]*$/).max(64)
 // 允许空格：DST 官方档位值存在 'highly random'（prefabswaps_start），写入 Lua 时带引号安全
 /** 世界规则档位值的公共校验（允许空格：DST 官方值存在 'highly random'） */
 export const overrideValueSchema = z.string().regex(/^[a-zA-Z0-9_.+ -]+$/).max(64)
-const worldOverridesSchema = z.record(overrideKeySchema, overrideValueSchema).refine(
+export const worldOverridesSchema = z.record(overrideKeySchema, overrideValueSchema).refine(
   value => Object.keys(value).length <= 128,
   '世界规则项不能超过 128 条',
 )
@@ -223,7 +223,7 @@ export const shardWorldSeedProbeSchema = z.object({
   available: z.boolean(),
   /** 游戏记录的真实种子（游戏内的 TheWorld.meta.seed）；读不到时为 null */
   seed: worldSeedSchema.nullable(),
-  /** 读取时间（ISO）；读不到时为 null，此时沿用面板此前记录的值 */
+  /** 面板记录时间（ISO）；未写入记录时为 null */
   recordedAt: z.string().nullable(),
   /** 读不到时的说明（实例未运行、世界尚未加载完等） */
   message: z.string().nullable(),

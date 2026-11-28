@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { assertLegacyWorldLayout } from './world-registry'
 import type {
   CavesWorldgenPreset,
   ShardContainerStatus,
@@ -187,6 +188,7 @@ function buildShardSummary(
 }
 
 export async function getShardList(instance: DbGameInstance): Promise<ShardListDto> {
+  assertLegacyWorldLayout(resolveInstanceInstallPath(instance))
   const installPath = resolveInstanceInstallPath(instance)
   const { clusterIniPath } = resolveClusterPaths(installPath)
   const clusterShardEnabled = readClusterShardEnabled(clusterIniPath)
@@ -213,6 +215,7 @@ export async function getShardList(instance: DbGameInstance): Promise<ShardListD
 }
 
 export function initCavesShard(instance: DbGameInstance, masterGamePort?: number | null): ShardInitCavesResult {
+  assertLegacyWorldLayout(resolveInstanceInstallPath(instance))
   const installPath = resolveInstanceInstallPath(instance)
   const gamePort = masterGamePort ?? instance.gamePort ?? undefined
   const result = ensureDstCavesShardConfig(installPath, gamePort ?? undefined)
@@ -228,6 +231,7 @@ export function initCavesShard(instance: DbGameInstance, masterGamePort?: number
 
 export function saveShardConfig(instance: DbGameInstance, payload: ShardSavePayload): ShardSaveResult {
   const installPath = resolveInstanceInstallPath(instance)
+  assertLegacyWorldLayout(installPath)
   const shardId = payload.shard
   const { clusterIniPath } = resolveClusterPaths(installPath)
   const clusterShardEnabled = readClusterShardEnabled(clusterIniPath)
@@ -245,7 +249,7 @@ export function saveShardConfig(instance: DbGameInstance, payload: ShardSavePayl
   }
   const fields: ServerIniFields = {
     isMaster: shardId === 'master',
-    shardName: shardId === 'master' ? 'Master' : 'Caves',
+    shardName: readShardIniFields(installPath, shardId)?.shardName ?? (shardId === 'master' ? 'Master' : 'Caves'),
     serverPort: payload.serverPort,
     steamAuthPort: payload.steamAuthPort,
     steamMasterPort: payload.steamMasterPort,
@@ -293,8 +297,9 @@ export function saveShardConfig(instance: DbGameInstance, payload: ShardSavePayl
   }
   const iniPath = resolveShardServerIniPath(installPath, shardId)
   const worldgenPath = resolveShardWorldgenPath(installPath, shardId)
+  const originalIni = fs.existsSync(iniPath) ? fs.readFileSync(iniPath, 'utf8') : ''
   backupFile(iniPath)
-  writeFileAtomic(iniPath, buildServerIni(fields))
+  writeFileAtomic(iniPath, buildServerIni(fields, originalIni))
   // 历史版本把覆盖项写在 leveldataoverride.lua，DST 侧会被本文件的预设整份覆盖：
   // 先把旧文件迁移进 worldgenoverride.lua，再在其上叠加本次改动（单一真源）。
   migrateLegacyLeveldataOverride(installPath, shardId)

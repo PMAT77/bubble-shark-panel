@@ -21,6 +21,8 @@ export function buildMapImageUrl(imagePath: string, token: string): string {
 }
 
 export default {
+  getWorldMap: (instanceId: string, worldId: string) => api.get('app/instance/map', { params: { instanceId, worldId } }) as Promise<{ data: MapDto }>,
+  refreshWorldMap: (payload: { instanceId: string, worldId: string, force?: boolean }) => api.post('app/instance/map/refresh', payload) as Promise<{ data: MapDto }>,
   getMap: (instanceId: string, shard: ShardId) => api.get('app/instance/map', {
     params: { instanceId, shard },
   }) as Promise<{ data: MapDto }>,

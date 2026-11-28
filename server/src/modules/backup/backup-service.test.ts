@@ -3,7 +3,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { after, before, describe, it } from 'node:test'
+import { after, before, describe, it, mock } from 'node:test'
+import { getContainerRuntime } from '../../infra/container'
 import { fileURLToPath } from 'node:url'
 import {
   closeDatabase,
@@ -39,6 +40,7 @@ function sleep(ms: number) {
 }
 
 before(async () => {
+  mock.method(getContainerRuntime(), 'findByName', async () => undefined)
   workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bsp-backup-service-test-'))
   process.env.BSP_BACKUPS_ROOT = path.join(workDir, 'backups')
   // 无 installPath 的实例回退到 instancesRoot/{id}，fake 存档目录必须与之对齐
@@ -57,6 +59,7 @@ before(async () => {
 })
 
 after(() => {
+  mock.restoreAll()
   closeDatabase()
   fs.rmSync(workDir, { recursive: true, force: true })
 })

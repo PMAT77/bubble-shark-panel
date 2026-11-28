@@ -1,4 +1,4 @@
-import type { InstanceInstallLogPayload, InstanceInstallLogSource, InstanceItem, InstanceStatus } from '@/api/modules/instance'
+import type { InstanceInstallLogPayload, InstanceInstallLogSource, InstanceItem, InstanceStartupSnapshot, InstanceStatus } from '@/api/modules/instance'
 
 import { INSTANCE_START_FAILED, INSTANCE_STARTING, INSTANCE_STATE, INSTANCE_STATUS, statusBadgeClass, type StatusDescriptor } from '@/constants/statusDictionary'
 import { isInstanceWorldReady, isStartupActive, startupPhaseLabel } from './startupPresentation'
@@ -57,6 +57,11 @@ export function getInstanceState(
   return { ...INSTANCE_STATE[instance.status], key: instance.status }
 }
 
+function formatStartupWait(snapshot: InstanceStartupSnapshot): string {
+  const remaining = snapshot.remainingSeconds === null ? '' : `，本阶段剩余 ${snapshot.remainingSeconds} 秒`
+  return `已等待 ${snapshot.elapsedSeconds} 秒${remaining}`
+}
+
 /**
  * 「运行中」之外还要说清世界有没有就绪。
  *
@@ -75,8 +80,7 @@ export function resolveRuntimeReadinessView(
     const snapshot = instance.startup
     if (snapshot.status === 'success') return { label: startupPhaseLabel(snapshot), tone: snapshot.caves.state === 'failed' ? 'warn' : 'ok' }
     if (snapshot.status === 'failed' && snapshot.master.state === 'ready') return { label: startupPhaseLabel(snapshot), tone: 'warn' }
-    const remaining = snapshot.remainingSeconds === null ? '' : `，本阶段剩余 ${snapshot.remainingSeconds} 秒`
-    return { label: `${startupPhaseLabel(snapshot)}（已等待 ${snapshot.elapsedSeconds} 秒${remaining}）`, tone: snapshot.diagnosis || snapshot.status === 'failed' ? 'warn' : 'ok' }
+    return { label: `${startupPhaseLabel(snapshot)}（${formatStartupWait(snapshot)}）`, tone: snapshot.diagnosis || snapshot.status === 'failed' ? 'warn' : 'ok' }
   }
   if (instance.status !== 'running') {
     return null
@@ -91,6 +95,18 @@ export function resolveRuntimeReadinessView(
   }
   const minutes = Math.floor(Math.max(0, nowMs - startedMs) / 60_000)
   return { label: `世界尚未就绪（已加载 ${minutes} 分钟）`, tone }
+}
+
+/** 实例列表的状态标签和补充说明。桌面与移动端共用，避免重复呈现同一启动状态。 */
+export function getInstanceListStatus(instance: InstanceItem, nowMs = Date.now()) {
+  const state = getInstanceState(instance)
+  const startup = instance.startup
+  const diagnosis = startup?.diagnosis?.message?.trim() || undefined
+  if (startup && isStartupActive(startup) && !isInstanceInstallingStatus(instance.status)) {
+    return { label: startupPhaseLabel(startup), tone: state.tone, readinessDetail: formatStartupWait(startup), diagnosis }
+  }
+  const readiness = isInstanceWorldReady(instance) ? null : resolveRuntimeReadinessView(instance, nowMs)
+  return { label: state.label, tone: state.tone, readinessDetail: readiness?.label !== state.label ? readiness?.label : undefined, diagnosis }
 }
 
 /** 判断 lastCommand 是否为运行时启动命令（非安装日志） */

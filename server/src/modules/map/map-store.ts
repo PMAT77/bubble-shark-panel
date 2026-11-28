@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { mapLegendEntrySchema, type MapLegendEntryDto } from '../../../../shared/contracts/map'
-import type { ShardId } from '../../../../shared/contracts/shard'
+import { worldIdSchema, type WorldId } from '../../../../shared/contracts/world'
 
 /**
  * 地图产物的落盘布局。
@@ -22,7 +22,7 @@ import type { ShardId } from '../../../../shared/contracts/shard'
 /** 地图产物元信息；与前端 DTO 一一对应 */
 export interface MapArtifacts {
   instanceId: string
-  shard: ShardId
+  shard: WorldId
   /** 导出完成时间（ISO） */
   exportedAt: string
   /** 地形网格尺寸（格） */
@@ -58,20 +58,20 @@ export function resolveInstanceMapDir(dbPath: string, instanceId: string): strin
   return path.join(resolveMapRoot(dbPath), safeSegment(instanceId))
 }
 
-/** 分片目录：分片名由契约约束为 master / caves，不可能是路径片段 */
-export function resolveShardMapDir(dbPath: string, instanceId: string, shard: ShardId): string {
-  return path.join(resolveInstanceMapDir(dbPath, instanceId), shard)
+/** 缓存按稳定世界标识隔离；每次解析均校验，禁止将路径片段用作标识。 */
+export function resolveShardMapDir(dbPath: string, instanceId: string, shard: WorldId): string {
+  return path.join(resolveInstanceMapDir(dbPath, instanceId), worldIdSchema.parse(shard))
 }
 
-export function resolveMapImagePath(dbPath: string, instanceId: string, shard: ShardId): string {
+export function resolveMapImagePath(dbPath: string, instanceId: string, shard: WorldId): string {
   return path.join(resolveShardMapDir(dbPath, instanceId, shard), 'map.png')
 }
 
-export function resolveMapResultPath(dbPath: string, instanceId: string, shard: ShardId): string {
+export function resolveMapResultPath(dbPath: string, instanceId: string, shard: WorldId): string {
   return path.join(resolveShardMapDir(dbPath, instanceId, shard), 'result.json')
 }
 
-export function ensureShardMapDir(dbPath: string, instanceId: string, shard: ShardId): string {
+export function ensureShardMapDir(dbPath: string, instanceId: string, shard: WorldId): string {
   const dir = resolveShardMapDir(dbPath, instanceId, shard)
   fs.mkdirSync(dir, { recursive: true })
   return dir
@@ -83,7 +83,7 @@ export function ensureShardMapDir(dbPath: string, instanceId: string, shard: Sha
  * 与元信息分开写、**元信息最后写**：读的一侧只要看到 `result.json`，就说明这次渲染已经完成，
  * 不会出现"图是新的、元信息还是旧的"这种错配。
  */
-export function writeMapImage(dbPath: string, instanceId: string, shard: ShardId, bytes: Buffer): void {
+export function writeMapImage(dbPath: string, instanceId: string, shard: WorldId, bytes: Buffer): void {
   ensureShardMapDir(dbPath, instanceId, shard)
   const target = resolveMapImagePath(dbPath, instanceId, shard)
   const temporary = `${target}.tmp`
@@ -117,7 +117,7 @@ function normalizeLegend(value: unknown): MapLegendEntryDto[] {
  * 坏数据按"没有地图"处理，让用户重新生成一次，而不是抛错——缓存是我们自己写的，
  * 读到坏数据说明它被外部动过，报错给用户没有意义。
  */
-export function readMapArtifacts(dbPath: string, instanceId: string, shard: ShardId): MapArtifacts | null {
+export function readMapArtifacts(dbPath: string, instanceId: string, shard: WorldId): MapArtifacts | null {
   let raw: string
   try {
     raw = fs.readFileSync(resolveMapResultPath(dbPath, instanceId, shard), 'utf8')
@@ -127,7 +127,7 @@ export function readMapArtifacts(dbPath: string, instanceId: string, shard: Shar
   }
   try {
     const parsed = JSON.parse(raw) as MapArtifacts
-    if (!parsed || typeof parsed !== 'object') {
+    if (!parsed || typeof parsed !== 'object' || parsed.instanceId !== instanceId || parsed.shard !== shard) {
       return null
     }
     if (typeof parsed.exportedAt !== 'string' || !Number.isInteger(parsed.width) || !Number.isInteger(parsed.height)) {
@@ -151,7 +151,7 @@ export function readMapArtifacts(dbPath: string, instanceId: string, shard: Shar
   }
 }
 
-export function hasMapImage(dbPath: string, instanceId: string, shard: ShardId): boolean {
+export function hasMapImage(dbPath: string, instanceId: string, shard: WorldId): boolean {
   try {
     return fs.statSync(resolveMapImagePath(dbPath, instanceId, shard)).size > 0
   }

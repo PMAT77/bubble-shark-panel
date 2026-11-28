@@ -89,14 +89,18 @@ it('enforces the total archive cap and does not extract links', async () => {
   assert.match(lines.join('\n'), /8 MiB/)
 })
 
-it('bounds a stalled Docker archive request and destroys a late response', async () => {
+it('bounds a stalled Docker archive request and destroys a late response', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   let finish!: (stream: Readable) => void
   const late = new Readable({ read() {} })
   const lines: string[] = []
   const container = { getArchive: () => new Promise<Readable>(resolve => { finish = resolve }) } as unknown as Docker.Container
-  const start = Date.now()
-  await collectDockerSteamcmdDiagnostics(container, '/logs', line => lines.push(line))
-  assert.ok(Date.now() - start < 6500)
+  const collection = collectDockerSteamcmdDiagnostics(container, '/logs', line => lines.push(line))
+  t.mock.timers.tick(4_999)
+  await Promise.resolve()
+  assert.deepEqual(lines, [])
+  t.mock.timers.tick(1)
+  await collection
   assert.match(lines.join('\n'), /5 秒采集上限/)
   finish(late)
   await new Promise(resolve => setImmediate(resolve))

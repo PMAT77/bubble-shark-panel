@@ -281,7 +281,7 @@ watch(() => props.show, (visible) => {
               </div>
               <div class="importer-candidate-row">
                 <span class="importer-label">包含世界</span>
-                <span>{{ selectedCandidate.shards.map(shardLabel).join('、') || '无' }}</span>
+                <span>{{ selectedCandidate.worlds?.map(world => `${world.displayName}${world.enabled ? '' : '（已停用）'}`).join('、') || selectedCandidate.shards.map(shardLabel).join('、') || '无' }}</span>
                 <span class="importer-label">存档大小</span>
                 <span>
                   {{ formatSize(selectedCandidate.sizeBytes) }}{{ selectedCandidate.sizeIncomplete ? '（存档过大，未完全统计）' : '' }}
@@ -341,7 +341,7 @@ watch(() => props.show, (visible) => {
             <h3 class="importer-section-title">导入结果</h3>
             <dl class="importer-result-summary">
               <dt>导入世界</dt>
-              <dd>{{ importResult.importedShards.map(shardLabel).join('、') || '无' }}</dd>
+              <dd>{{ importResult.importedWorlds?.map(world => `${world.displayName}${world.enabled ? '' : '（已停用）'}`).join('、') || importResult.importedShards.map(shardLabel).join('、') || '无' }}</dd>
               <dt>Mod 配置</dt>
               <dd>{{ importResult.modCount }} 个</dd>
               <dt>安全备份</dt>

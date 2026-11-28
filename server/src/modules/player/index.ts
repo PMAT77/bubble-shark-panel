@@ -17,8 +17,9 @@ import type {
   PlayerOnlineRosterDto,
   PlayerProfileSearchResult,
   PlayerProfileSyncResult,
-  PlayerShard,
 } from '../../../../shared/contracts/player'
+import type { WorldId } from '../../../../shared/contracts/world'
+import { queryInstanceWorldRuntime } from '../../shared/instance/world-query-plan'
 import { resolveLocalDstInstance, type ResolvedLocalDstInstance } from '../../shared/dst/local-dst-instance'
 import { getPlayerList, savePlayerListForInstance } from '../../infra/game-adapter/dst/player-service'
 import {
@@ -51,7 +52,6 @@ import {
   parsePlayerNameHints,
 } from '../../infra/game-adapter/dst/player-name-hints'
 import { buildPlayerRoster, type PlayerRosterShardPlan } from '../../infra/game-adapter/dst/player-roster'
-import { isCavesShardConfigured } from '../../infra/game-adapter/dst/shard-layout'
 import { getClusterConfig } from '../../infra/game-adapter/dst/cluster-service'
 import { getActiveConsoleLogFile } from '../../shared/instance-runtime/console-log-file'
 import { instanceConsoleLogStore } from '../../shared/instance-runtime/console-log-store'
@@ -64,7 +64,6 @@ import {
 import { businessError, success } from '../../shared/http/response'
 import { authorizeInstance } from '../system/auth'
 import {
-  isInstanceContainerRunning,
   sendInstanceContainerCommand,
 } from '../instance/container-lifecycle'
 
@@ -364,6 +363,8 @@ export function registerPlayerModule(app: FastifyInstance) {
     }
     try {
       const plans = await planShardQueries(resolved.instance)
+      const requestedWorld = body.data.worldId ?? body.data.shard
+      if (requestedWorld && !plans.some(plan => plan.shard === requestedWorld)) return businessError('该实例不存在指定世界', request)
       const before = await queryOnlineSnapshots(instanceId, plans, PROBE_TIMEOUT_MS)
       await rememberOnlineNames(instanceId, before)
       const location = resolvePlayerLocation(before, kuId)
@@ -375,7 +376,9 @@ export function registerPlayerModule(app: FastifyInstance) {
         }, request)
       }
 
-      let targetShard: PlayerShard = body.data.shard ?? location.shard ?? 'master'
+      // 当前查询定位优先于客户端旧位置；跨世界迁移后不能把动作发到旧世界。
+      let targetShard: WorldId = location.shard ?? requestedWorld ?? plans.find(plan => plan.world?.role === 'master')?.shard ?? 'master'
+      if (location.status === 'unknown' && !requestedWorld) return businessError('暂时无法确定玩家所在世界，请刷新在线名单后重试', request)
 
       // 先确认面板写得进游戏、游戏也真的执行了，再谈踢不踢得掉
       const probe = await probeConsole(instanceId, targetShard)
@@ -478,8 +481,11 @@ export function registerPlayerModule(app: FastifyInstance) {
       return resolved.error
     }
 
+    let blocklistWritten = false
     try {
       const plans = await planShardQueries(resolved.instance)
+      if ((body.data.worldId ?? body.data.shard) && !plans.some(plan => plan.shard === (body.data.worldId ?? body.data.shard))) return businessError('该实例不存在指定世界', request)
+      const primaryId = plans.find(plan => plan.world?.role === 'master')?.shard ?? 'master'
       const before = await queryOnlineSnapshots(instanceId, plans, PROBE_TIMEOUT_MS)
       await rememberOnlineNames(instanceId, before)
       const location = resolvePlayerLocation(before, kuId)
@@ -491,7 +497,7 @@ export function registerPlayerModule(app: FastifyInstance) {
        * userid——把那个 ID 写进黑名单，等于把房间主人自己关在门外，重启后就进不来了。
        * 房间没运行（自检没有回声）时拿不到这个信息，只能按管理员的指令照写。
        */
-      const probe = await probeConsole(instanceId, 'master')
+      const probe = await probeConsole(instanceId, primaryId)
       if (probe.alive && isRoomOwner(probe.hostUserId, kuId)) {
         request.log.info({ instanceId, kuId }, '目标账号同时是房间主人，已拒绝封禁')
         return businessError('该玩家就是房间主人，无法封禁', request)
@@ -513,6 +519,7 @@ export function registerPlayerModule(app: FastifyInstance) {
         const message = error instanceof Error ? error.message : '写入黑名单失败'
         return businessError(message, request)
       }
+      blocklistWritten = true
 
       // 房间没运行（或面板写不进命令）：名单已生效，重启后才会拦住他
       if (!probe.alive) {
@@ -526,8 +533,9 @@ export function registerPlayerModule(app: FastifyInstance) {
 
       const cursor = currentLogCursor(instanceId)
 
-      // 即时封禁固定发给地上世界：封禁名单由主世界管理，发到洞穴分片没有意义
-      await sendInstanceContainerCommand(instanceId, buildBanCommand(kuId), 'master')
+      // 即时封禁发给清单中声明的主世界，地图类型和面板世界标识不决定主从关系。
+      const banned = await sendInstanceContainerCommand(instanceId, buildBanCommand(kuId), primaryId)
+      if (!banned.ok) return success({ isSuccess: true, verified: false, message: '已加入黑名单，即时封禁未确认，请重启房间后生效', entries: await attachProfileNames(instanceId, entries) }, request)
 
       /**
        * 踢出这一步要把人在的分片都覆盖到。
@@ -550,7 +558,7 @@ export function registerPlayerModule(app: FastifyInstance) {
       logPlayerAction(request, instanceId, {
         action: 'ban',
         kuId,
-        shard: 'master',
+        shard: primaryId,
         sinceId: cursor,
         outcome: current.status,
       })
@@ -568,21 +576,15 @@ export function registerPlayerModule(app: FastifyInstance) {
     catch (error) {
       const message = error instanceof Error ? error.message : '封禁失败'
       // 黑名单已经写好：如实说明「名单已生效、踢出这一步没成」，不让管理员以为整个操作白做
-      return businessError(`已写入黑名单，但踢出房间失败：${message}`, request)
+      return businessError(blocklistWritten ? `已写入黑名单，但踢出房间失败：${message}` : message, request)
     }
   })
 }
 
 /** 这次要查哪些分片、各自是否在运行 */
 async function planShardQueries(instance: ResolvedLocalDstInstance): Promise<PlayerRosterShardPlan[]> {
-  const cavesConfigured = isCavesShardConfigured(instance.installPath)
-  const shards: PlayerShard[] = cavesConfigured ? ['master', 'caves'] : ['master']
-  return Promise.all(shards.map(async shard => ({
-    shard,
-    configured: shard === 'master' ? true : cavesConfigured,
-    // 容器状态问不出来时按「没运行」处理：踢人前的探测不该因为一次容器查询失败就整单报错
-    running: await isInstanceContainerRunning(instance.id, shard).catch(() => false),
-  })))
+  return (await queryInstanceWorldRuntime(instance)).map(world => ({ shard: world.id, world,
+    configured: world.configured, running: world.state === 'running', runtimeUnknown: world.state === 'unknown' }))
 }
 
 /**
@@ -603,7 +605,7 @@ async function queryOnlineSnapshots(
   return plans.map((plan) => {
     const found = queried.find(item => item.shard === plan.shard)
     // 未运行的分片按「确实没人在线」处理（进程都没了）；count 也用 0 与之对齐
-    return found ?? { shard: plan.shard, players: [], count: 0 }
+    return found ?? { shard: plan.shard, players: plan.runtimeUnknown ? null : [], count: plan.runtimeUnknown ? null : 0 }
   })
 }
 
@@ -705,7 +707,7 @@ interface ConsoleProbe {
  * 服务器那条 [Host] 占位连接会与那个玩家撞上同一个 userid，
  * 踢他会踢到假连接，封他更会把房间主人自己写进黑名单——动手前必须知道这件事。
  */
-async function probeConsole(instanceId: string, shard: PlayerShard): Promise<ConsoleProbe> {
+async function probeConsole(instanceId: string, shard: WorldId): Promise<ConsoleProbe> {
   const cursor = currentLogCursor(instanceId)
   const token = createConsoleToken()
   // 静默下发：这是面板自己的探针，不该在管理员的控制台里留一行回显
@@ -731,7 +733,7 @@ async function probeConsole(instanceId: string, shard: PlayerShard): Promise<Con
  * （例如专用服务器自己那条 [Host]）。表格留在日志里，下一次排查不必再让管理员
  * 手敲诊断命令。
  */
-async function dumpClientTable(request: FastifyRequest, instanceId: string, shard: PlayerShard): Promise<void> {
+async function dumpClientTable(request: FastifyRequest, instanceId: string, shard: WorldId): Promise<void> {
   const cursor = currentLogCursor(instanceId)
   const token = createConsoleToken()
   const sent = await sendInstanceContainerCommand(instanceId, buildClientTableCommand(token), shard, { silent: true })
@@ -747,10 +749,10 @@ async function dumpClientTable(request: FastifyRequest, instanceId: string, shar
   request.log.warn({ instanceId, shard, clients: rows }, '踢出未生效，游戏当前的连接表')
 }
 
-function readActionLogLines(instanceId: string, shard: PlayerShard, afterId: number): string[] {
+function readActionLogLines(instanceId: string, shard: WorldId, afterId: number): string[] {
   return instanceConsoleLogStore
     .listLogs(instanceId, afterId)
-    .filter(line => line.shard === shard)
+    .filter(line => (line.worldId ?? line.shard) === shard)
     .map(line => line.text)
 }
 
@@ -763,7 +765,7 @@ function readActionLogLines(instanceId: string, shard: PlayerShard, afterId: num
 function logPlayerAction(
   request: FastifyRequest,
   instanceId: string,
-  detail: { action: PlayerActionKind, kuId: string, shard: PlayerShard, sinceId: number, outcome: string },
+  detail: { action: PlayerActionKind, kuId: string, shard: WorldId, sinceId: number, outcome: string },
 ): void {
   const gameError = findPlayerActionError(readActionLogLines(instanceId, detail.shard, detail.sinceId))
   request.log.info({

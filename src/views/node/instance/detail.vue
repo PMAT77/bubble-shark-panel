@@ -2,11 +2,11 @@
 import type { InstanceConnectInfo, InstanceItem } from '@/api/modules/instance'
 import type { ClusterConfigDto, ClusterOnlinePlayersDto } from '@/api/modules/cluster'
 import type { ModListDto } from '@/api/modules/mod'
-import type { ShardListDto } from '@/api/modules/shard'
 import apiCluster from '@/api/modules/cluster'
 import apiInstance from '@/api/modules/instance'
 import apiMod from '@/api/modules/mod'
-import apiShard from '@/api/modules/shard'
+import apiWorld, { type InstanceWorldOverview } from '@/api/modules/world-config'
+import { apiErrorMessage } from '@/utils/apiErrorMessage'
 import { NButton, NSpin, NTabPane, NTabs } from 'naive-ui'
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { routeToNodeInstance } from '@/navigation/game-routes'
@@ -47,7 +47,8 @@ const { syncStartupPolling, stopStartupPolling } = useInstanceStartup(computed((
   if (instance.value?.id === id) instance.value = { ...instance.value, startup }
 }, () => { if (ownsCurrentPage()) void loadDetail({ silent: true }) }, { notifyFailure: false })
 const cluster = ref<ClusterConfigDto | null>(null)
-const shardList = ref<ShardListDto | null>(null)
+const worldOverview = ref<InstanceWorldOverview | null>(null)
+const worldOverviewError = ref('')
 const onlinePlayers = ref<ClusterOnlinePlayersDto | null>(null)
 const modList = ref<ModListDto | null>(null)
 const connectInfo = ref<InstanceConnectInfo | null>(null)
@@ -83,7 +84,15 @@ async function fetchSection<T>(allowed: boolean, request: () => Promise<{ data: 
   }
 }
 
-/** 房间概览卡片自己按权限显示提示与快捷入口，这里不再重复计算 */
+async function loadWorldOverview(target: InstanceItem, allowed: boolean) {
+  if (!allowed || !instanceSupportsDstRoom(target)) return { overview: null, error: '' }
+  try {
+    return { overview: (await apiWorld.overview(target.id)).data, error: '' }
+  }
+  catch (error) {
+    return { overview: null, error: apiErrorMessage(error, '世界配置读取失败，请重试') }
+  }
+}
 
 /** 运行中的实例每 30 秒静默刷新概览数据 */
 const DETAIL_POLL_MS = 30_000
@@ -136,9 +145,9 @@ async function loadDetail(options?: { silent?: boolean }) {
     const plan = planInstanceDetailRequests(hasPermission, appAccountStore.isGuestRole)
 
     // 概览数据并行拉取，单项失败不阻塞页面（对应卡片展示空态）
-    const [clusterData, shardData, onlineData, modData, connectData] = await Promise.all([
+    const [clusterData, worldData, onlineData, modData, connectData] = await Promise.all([
       fetchSection(plan.cluster, () => apiCluster.getClusterConfig(targetId)),
-      fetchSection(plan.shardList, () => apiShard.getShardList(targetId)),
+      loadWorldOverview(target, plan.shardList),
       fetchSection(plan.onlinePlayers, () => apiCluster.getOnlinePlayers(targetId)),
       fetchSection(plan.modList, () => apiMod.getModList(targetId)),
       fetchSection(plan.connectInfo, () => apiInstance.getInstanceConnectInfo(targetId)),
@@ -147,7 +156,8 @@ async function loadDetail(options?: { silent?: boolean }) {
       return
     }
     cluster.value = clusterData
-    shardList.value = shardData
+    worldOverview.value = worldData.overview
+    worldOverviewError.value = worldData.error
     onlinePlayers.value = onlineData
     modList.value = modData
     connectInfo.value = connectData
@@ -161,9 +171,16 @@ async function loadDetail(options?: { silent?: boolean }) {
      * 刷新时**不清空**旧读数：清空会让「世界进程」那行在每次手动刷新与 30 秒轮询时消失一瞬，
      * 卡片高度塌一下再弹回来。只有实例停止（读数已无意义）或切实例时才真正清掉。
      */
-    if (plan.worldState && isInstanceWorldReady(target)) {
+    const overview = worldData.overview
+    const primary = overview?.source === 'manifest' ? overview.data.worlds.find(world => world.role === 'master') : undefined
+    const primaryReady = primary
+      ? primary.containerStatus === 'running' && (target.startup?.worlds?.[primary.id]?.state === 'ready' || isInstanceWorldReady(target))
+      : overview?.source === 'legacy' && isInstanceWorldReady(target)
+    if (plan.worldState && primaryReady) {
       try {
-        const res = await apiInstance.getInstanceWorldState(targetId, 'master')
+        const res = primary
+          ? await apiInstance.getManagedWorldState(targetId, primary.id, true)
+          : await apiInstance.getInstanceWorldState(targetId, 'master', true)
         if (targetId === instanceId.value) {
           worldState.value = res.data
         }
@@ -222,7 +239,8 @@ watch(instanceId, () => {
   }
   instance.value = null
   cluster.value = null
-  shardList.value = null
+  worldOverview.value = null
+  worldOverviewError.value = ''
   onlinePlayers.value = null
   modList.value = null
   connectInfo.value = null
@@ -290,7 +308,7 @@ onBeforeUnmount(() => {
             <RoomOverviewCard v-if="instanceSupportsDstRoom(instance)" :instance="instance" :cluster="cluster"
               :online-players="onlinePlayers" :mod-list="modList" :connect-info="connectInfo" :loading="loading" />
             <WorldOverviewCard v-if="instanceSupportsDstRoom(instance) && hasPermission('world:read')" :instance="instance"
-              :shard-list="shardList" :world-state="worldState" :loading="loading" @refreshed="() => loadDetail({ silent: true })" />
+              :overview="worldOverview" :error="worldOverviewError" :world-state="worldState" :loading="loading" @refreshed="() => loadDetail({ silent: true })" />
             <dl class="text-xs text-muted-foreground"><dt class="inline">实例 ID：</dt><dd class="inline break-all font-mono">{{ instance.id }}</dd></dl>
           </div>
         </NTabPane>

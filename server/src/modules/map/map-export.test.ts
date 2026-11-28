@@ -146,11 +146,9 @@ describe('触发命令', () => {
     assert.match(command, new RegExp(`${MAP_EXPORT_DONE_MARKER}abcd1234:end`))
   })
 
-  it('长度在控制台上限（4096）以内——去掉写文件后更短了', () => {
+  it('给控制台的 4096 字符上限留出余量', () => {
     const command = buildMapExportTriggerCommand(script(), 'abcd1234')
-    assert.equal(command.length < 4096, true, `命令长度 ${command.length} 超限`)
-    // 地形段 + 地标段 + 白名单都在这一条语句里，留出余量而不是贴着 4096
-    assert.equal(command.length < 3000, true, `命令偏长，实际 ${command.length}`)
+    assert.ok(command.length < 3000, `命令偏长，实际 ${command.length}`)
   })
 
   it('不含裸换行，脚本里的换行被转义', () => {

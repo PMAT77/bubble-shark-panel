@@ -7,6 +7,7 @@ import { isInstallJobActive } from './install-service'
 import { inspectInstanceShardRuntime, isInstanceStopping, resolveInstanceContainerRef, protectExitedShardOom, stopInstanceContainer, runtimeMemoryEpoch } from './container-lifecycle'
 import { getStartupSnapshot, startupIsActive } from './startup-state'
 import { reconcileCavesRuntime } from './runtime-reconciliation'
+import { reconcileManagedWorldRuntime } from './world-runtime-reconciliation'
 
 const WATCH_INTERVAL_MS = 60_000
 /** 刚启动的实例不参与异常退出判定（容器注册/DB 同步存在短暂窗口） */
@@ -45,6 +46,10 @@ export async function reconcileUnexpectedExits(app: FastifyInstance): Promise<nu
       continue
     }
     let actuallyRunning: boolean
+    if (instance.lastStartupReport?.worlds) {
+      if (await reconcileManagedWorldRuntime(app, instance)) detected++
+      continue
+    }
     try {
       const probe = await inspectInstanceShardRuntime(instance.id)
       if (probe.unitExists && !probe.snapshot) continue

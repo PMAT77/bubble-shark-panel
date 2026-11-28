@@ -181,6 +181,31 @@ export function normalizeSteamGroupId(value: string | undefined): string {
   return raw || '0'
 }
 
+/** Apply only the supplied keys. Keep other sections, comments and extension settings in imported saves. */
+export function mergeClusterIni(original: string, changes: string): string {
+  const updates = parseIni(changes)
+  let section = ''
+  const lines = original.split(/\r?\n/).map(line => {
+    const header = /^\s*\[([^\]]+)\]\s*$/.exec(line)
+    if (header) section = header[1]!.trim().toUpperCase()
+    const match = /^\s*([^;#=\s]+)\s*=/.exec(line)
+    const key = match?.[1]?.toLowerCase()
+    const value = key && updates.get(section)?.get(key)
+    return key && value !== undefined ? `${key} = ${value}` : line
+  })
+  const present = parseIni(original)
+  for (const [name, fields] of updates) {
+    const known = new Set(Array.from(present.get(name)?.keys() ?? [], key => key.toLowerCase()))
+    const missing = [...fields].filter(([key]) => !known.has(key))
+    if (!missing.length) continue
+    const header = lines.findIndex(line => line.trim().toUpperCase() === `[${name}]`)
+    const entries = missing.map(([key, value]) => `${key} = ${value}`)
+    if (header < 0) lines.push(`[${name}]`, ...entries)
+    else lines.splice(header + 1, 0, ...entries)
+  }
+  return lines.join('\n').trimEnd() + '\n'
+}
+
 function isValidSteamGroupId(value: string): boolean {
   return /^\d+$/.test(value)
 }

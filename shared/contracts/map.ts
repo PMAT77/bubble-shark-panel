@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { instanceIdSchema } from './instance'
 import { shardIdSchema } from './shard'
+import { worldIdSchema } from './world'
 
 /**
  * 地形地图接口的契约。
@@ -38,25 +39,22 @@ export const mapLegendEntrySchema = z.object({
 })
 export type MapLegendEntryDto = z.infer<typeof mapLegendEntrySchema>
 
-/** 地图查询：首期只支持地上分片 */
+/** 使用旧双世界 shard 或当前实例清单中的 worldId，两者互斥。 */
 export const mapQuerySchema = z.object({
   instanceId: instanceIdSchema,
-  shard: shardIdSchema,
-})
+  shard: shardIdSchema.optional(), worldId: worldIdSchema.optional(),
+}).refine(body => !!body.shard !== !!body.worldId, '请选择一个世界目标')
 export type MapQuery = z.infer<typeof mapQuerySchema>
 
 export const mapRefreshPayloadSchema = z.object({
   instanceId: instanceIdSchema,
-  shard: shardIdSchema,
+  shard: shardIdSchema.optional(), worldId: worldIdSchema.optional(),
   /** 跳过新鲜度判断，强制重新导出 */
   force: z.boolean().optional(),
-})
+}).refine(body => !!body.shard !== !!body.worldId, '请选择一个世界目标')
 export type MapRefreshPayload = z.infer<typeof mapRefreshPayloadSchema>
 
-export const mapImageQuerySchema = z.object({
-  instanceId: instanceIdSchema,
-  shard: shardIdSchema,
-})
+export const mapImageQuerySchema = mapQuerySchema
 export type MapImageQuery = z.infer<typeof mapImageQuerySchema>
 
 /**
@@ -67,7 +65,7 @@ export type MapImageQuery = z.infer<typeof mapImageQuerySchema>
  */
 export const mapDtoSchema = z.object({
   instanceId: instanceIdSchema,
-  shard: shardIdSchema,
+  shard: shardIdSchema.nullable(), worldId: worldIdSchema.optional(),
   status: mapStatusSchema,
   /** 出图时间（ISO）；没有图时为 null */
   exportedAt: z.string().nullable(),

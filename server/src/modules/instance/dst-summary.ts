@@ -10,11 +10,13 @@ import type {
 import type { InstanceSummaryItem } from '../../../../shared/contracts/instance'
 import type { DbGameInstance } from '../../shared/db/index'
 import type { DstConsoleShard } from '../../shared/instance/dst-container-command-port'
+import { hasInstanceWorldManifest, readInstanceWorldRegistry } from '../../infra/game-adapter/dst/world-registry'
 import { DST_APP_ID } from '../../infra/game-adapter/dst/constants'
 import { getClusterConfig, resolveInstanceInstallPath } from '../../infra/game-adapter/dst/cluster-service'
 import { sumOnlinePlayerCounts } from '../../infra/game-adapter/dst/online-players'
 import { isCavesShardConfigured } from '../../infra/game-adapter/dst/shard-layout'
 import { getShardList } from '../../infra/game-adapter/dst/shard-service'
+import { queryInstanceWorldRuntime } from '../../shared/instance/world-query-plan'
 
 /**
  * DST 列表页的**按模块投影**。
@@ -56,6 +58,7 @@ function isInstalled(instance: DbGameInstance): boolean {
 
 /** 在线人数按分片合计：玩家走进洞穴后，只查地上世界会少算一个人 */
 function resolveCountShards(installPath: string): DstConsoleShard[] {
+  if (hasInstanceWorldManifest(installPath)) return readInstanceWorldRegistry('summary', installPath).worlds.filter(world => world.enabled).map(world => world.id)
   return isCavesShardConfigured(installPath) ? ['master', 'caves'] : ['master']
 }
 
@@ -63,7 +66,8 @@ async function readOnlinePlayerCount(instance: DbGameInstance, installPath: stri
   if (instance.status !== 'running') {
     return null
   }
-  return sumOnlinePlayerCounts(instance.id, resolveCountShards(installPath)).catch(() => null)
+  if (instance.lastStartupReport?.worlds && !hasInstanceWorldManifest(installPath)) return null
+  return sumOnlinePlayerCounts(instance.id, resolveCountShards(installPath), { requireComplete: hasInstanceWorldManifest(installPath) }).catch(() => null)
 }
 
 async function buildRoomSummary(
@@ -90,14 +94,15 @@ async function buildRoomSummary(
   try {
     const installPath = resolveInstanceInstallPath(instance)
     const cluster = getClusterConfig(instance)
+    const managed = cluster.managedWorlds ? readInstanceWorldRegistry(instance.id, installPath).worlds : null
     return {
       instance: identity,
       room: {
         clusterName: cluster.clusterName,
         networkMode: cluster.networkMode,
         shardEnabled: cluster.shardEnabled,
-        // 列表里那一列（未开启 / 已开启 / 配置异常）要的就是它，不需要读世界投影
-        cavesConfigured: isCavesShardConfigured(installPath),
+        cavesConfigured: managed ? managed.some(world => world.kind === 'caves' && world.enabled && world.configured) : isCavesShardConfigured(installPath),
+        ...(managed ? { enabledWorldCount: managed.filter(world => world.enabled).length } : {}),
         onlinePlayerCount: await readOnlinePlayerCount(instance, installPath),
         maxPlayers: cluster.maxPlayers,
         error: null,
@@ -123,6 +128,16 @@ async function buildWorldSummary(
   }
 
   try {
+    const installPath = resolveInstanceInstallPath(instance)
+    if (hasInstanceWorldManifest(installPath) || instance.lastStartupReport?.worlds) {
+      const worlds = await queryInstanceWorldRuntime({ ...instance, installPath })
+      const legacy = (id: string) => {
+        const world = worlds.find(item => item.id === id)
+        return world ? { configured: world.configured, containerStatus: world.state } : null
+      }
+      return { instance: identity, world: { worlds, master: legacy('master'), caves: legacy('caves'),
+        clusterShardEnabled: worlds.some(world => world.role === 'secondary' && world.enabled), error: null } }
+    }
     const shardList = await getShardList(instance)
     const master = shardList.shards.find(shard => shard.id === 'master')
     const caves = shardList.shards.find(shard => shard.id === 'caves')

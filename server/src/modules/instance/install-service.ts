@@ -3,6 +3,7 @@ import { withInstallPathLock } from '../../shared/instance-content/install-lock'
 import type { FastifyInstance } from 'fastify'
 import process from 'node:process'
 import fs from 'node:fs'
+import { withDstPortOperation } from '../../shared/instance/dst-port-operation'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -345,10 +346,10 @@ async function finalizeSuccessfulInstall(
   logWriter.appendLine('正在准备启动文件')
   await updateGameInstanceRuntime(input.instanceId, { lastCommand: '准备启动文件', whereStatus: 'installing' })
   const startScriptResult = input.appId.trim() === DST_APP_ID
-    ? ensureDstLayout(input.installPath, {
+    ? await withDstPortOperation(LOCAL_NODE_ID, async () => ensureDstLayout(input.installPath, {
         instanceName: input.instanceName,
         gamePort: input.gamePort,
-      })
+      }))
     : { ok: false, message: '当前仅支持饥荒（343050）' }
   if (startScriptResult.ok) {
     logWriter.appendLine('启动脚本已生成')
@@ -839,7 +840,13 @@ export async function cancelInstallJob(instanceId: string): Promise<void> {
   else {
     let logWriter: InstanceInstallLogWriter | undefined
     try { logWriter = new InstanceInstallLogWriter(getInstallLogsDirPath(), instanceId) } catch { /* 数据库仍可保存取消。 */ }
-    try { await markInstallInterrupted(instanceId, logWriter) } finally { logWriter?.dispose() }
+    try {
+      await markInstallInterrupted(instanceId, logWriter)
+      if (logWriter?.progress.cleanupPending) {
+        logWriter.progress.cleanupPending = false
+        try { logWriter.flush() } catch { /* 取消不依赖日志可写。 */ }
+      }
+    } finally { logWriter?.dispose() }
   }
 }
 

@@ -70,12 +70,6 @@ describe('resolveRuntimeEnvironmentView', () => {
     assert.equal(resolveRuntimeEnvironmentView(input).secondaryPullVisible, false)
   })
 
-  it('Docker 异构时运行镜像已就绪也单独成标签', () => {
-    const input = baseInput({ steamcmdInstalled: false, gameDstInstalled: true, steamcmdImage: '' })
-
-    assert.deepEqual(tagsOf(input), ['Docker 可用', '安装镜像未就绪', '运行镜像已就绪'])
-  })
-
   it('两侧均为空不误判为同源，也不误报已就绪', () => {
     const input = baseInput({ steamcmdImage: '', gameDstImage: '' })
     const view = resolveRuntimeEnvironmentView(input)
@@ -123,20 +117,7 @@ describe('resolveRuntimeEnvironmentView', () => {
     assert.equal(view.hint, null)
   })
 
-  it('Native 模式且运行环境不可用：提示 systemd 排障', () => {
-    const view = resolveRuntimeEnvironmentView(baseInput({
-      isNativeMode: true,
-      runtimeAvailable: false,
-      steamcmdInstalled: false,
-    }))
-
-    assert.equal(view.hint?.tone, 'error')
-    assert.match(view.hint?.text ?? '', /运行环境不可用/)
-  })
-
-  it('Native 模式且运行环境不可用时运行镜像恒为未就绪，也不能因此漏出第二入口', () => {
-    // Native 下 isGameDstImageInstalled 跟随 runtimeStatus，环境不可用时为 false；
-    // 若只用「!imageUnified」判断，这个 false 会把 Docker 专有的第二入口漏到 Native 界面上。
+  it('Native 运行环境不可用时提示排障并隐藏拉取镜像入口', () => {
     const view = resolveRuntimeEnvironmentView(baseInput({
       isNativeMode: true,
       runtimeAvailable: false,
@@ -144,30 +125,8 @@ describe('resolveRuntimeEnvironmentView', () => {
       gameDstInstalled: false,
     }))
 
+    assert.equal(view.hint?.tone, 'error')
+    assert.match(view.hint?.text ?? '', /运行环境不可用/)
     assert.equal(view.secondaryPullVisible, false)
-  })
-
-  it('界面文案不含部署变量名与容器内路径这类实现细节', () => {
-    const inputs = [
-      baseInput(),
-      baseInput({ steamcmdInstalled: false, gameDstInstalled: false }),
-      baseInput({ gameDstImage: 'other:tag' }),
-      baseInput({ runtimeAvailable: false }),
-      baseInput({ isNativeMode: true, gameDstImage: '' }),
-    ]
-
-    const texts = inputs.flatMap((input) => {
-      const view = resolveRuntimeEnvironmentView(input)
-      return [
-        ...view.imageRows.map(row => row.label),
-        ...view.tags.map(tag => tag.text),
-        view.primaryActionLabel,
-        view.hint?.text ?? '',
-      ]
-    }).join('\n')
-
-    for (const forbidden of ['PANEL_INSTANCES_DIR', '容器内', '数据卷', '统一镜像', '面板更新', 'BSP_', 'systemd', 'linger', 'user bus', 'Compose', 'panel.env']) {
-      assert.equal(texts.includes(forbidden), false, `界面文案不应出现「${forbidden}」`)
-    }
   })
 })

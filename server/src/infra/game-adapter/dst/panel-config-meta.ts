@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type { ShardId } from '../../../../../shared/contracts/shard'
+import { worldIdSchema, type WorldId } from '../../../../../shared/contracts/world'
 import { worldSeedPattern } from '../../../../../shared/contracts/shard'
 import { DST_CLUSTER_NAME, DST_CONF_DIR, DST_STORAGE_DIR } from './constants'
 import { writeFileAtomic } from './atomic-write'
@@ -20,12 +20,12 @@ export interface PanelConfigMeta {
   roomSavedAt?: string
   masterWorldSavedAt?: string
   /** 世界种子：按分片记录；缺省或空串表示留空（由游戏自己随机） */
-  worldSeeds?: Partial<Record<ShardId, string>>
+  worldSeeds?: Partial<Record<WorldId, string>>
   /**
    * 从运行中的世界读到的真实种子，按分片保存。
    * 读取必须发生在实例运行期间，所以记录下来后即使实例停服也还能显示。
    */
-  observedWorldSeeds?: Partial<Record<ShardId, ObservedWorldSeed>>
+  observedWorldSeeds?: Partial<Record<WorldId, ObservedWorldSeed>>
 }
 
 function resolveMetaPath(installPath: string): string {
@@ -79,13 +79,14 @@ export function isPanelMasterWorldSaved(meta: PanelConfigMeta): boolean {
  * 元数据文件可能被手工改过，因此逐项校验形状：非字符串或不符合种子格式的值一律忽略，
  * 界面与落位逻辑都按"留空"处理，不会把脏值写进游戏文件。
  */
-export function readWorldSeeds(installPath: string): Partial<Record<ShardId, string>> {
+export function readWorldSeeds(installPath: string): Partial<Record<WorldId, string>> {
   const raw = readPanelConfigMeta(installPath).worldSeeds
   if (!raw || typeof raw !== 'object') {
     return {}
   }
-  const seeds: Partial<Record<ShardId, string>> = {}
-  for (const shardId of ['master', 'caves'] as const) {
+  const seeds: Partial<Record<WorldId, string>> = {}
+  for (const shardId of Object.keys(raw)) {
+    if (!worldIdSchema.safeParse(shardId).success) continue
     const value = (raw as Record<string, unknown>)[shardId]
     if (typeof value === 'string' && worldSeedPattern.test(value)) {
       seeds[shardId] = value
@@ -95,8 +96,8 @@ export function readWorldSeeds(installPath: string): Partial<Record<ShardId, str
 }
 
 /** 写入或清除某个分片的世界种子（`null` = 清除）；其余分片与字段保持不变 */
-export function writeWorldSeed(installPath: string, shardId: ShardId, seed: string | null): void {
-  const next: Partial<Record<ShardId, string>> = { ...readWorldSeeds(installPath) }
+export function writeWorldSeed(installPath: string, shardId: WorldId, seed: string | null): void {
+  const next: Partial<Record<WorldId, string>> = { ...readWorldSeeds(installPath) }
   if (seed === null) {
     delete next[shardId]
   }
@@ -110,13 +111,14 @@ export function writeWorldSeed(installPath: string, shardId: ShardId, seed: stri
  * 读回已记录的真实世界种子（按分片）。元数据可能被手工改过，逐项校验形状，
  * 不合规的条目一律忽略——界面按"没读到"处理，不会显示脏值。
  */
-export function readObservedWorldSeeds(installPath: string): Partial<Record<ShardId, ObservedWorldSeed>> {
+export function readObservedWorldSeeds(installPath: string): Partial<Record<WorldId, ObservedWorldSeed>> {
   const raw = readPanelConfigMeta(installPath).observedWorldSeeds
   if (!raw || typeof raw !== 'object') {
     return {}
   }
-  const seeds: Partial<Record<ShardId, ObservedWorldSeed>> = {}
-  for (const shardId of ['master', 'caves'] as const) {
+  const seeds: Partial<Record<WorldId, ObservedWorldSeed>> = {}
+  for (const shardId of Object.keys(raw)) {
+    if (!worldIdSchema.safeParse(shardId).success) continue
     const entry = (raw as Record<string, unknown>)[shardId]
     if (!entry || typeof entry !== 'object') {
       continue
@@ -135,14 +137,14 @@ export function readObservedWorldSeeds(installPath: string): Partial<Record<Shar
   return seeds
 }
 
-export function readObservedWorldSeed(installPath: string, shardId: ShardId): ObservedWorldSeed | null {
+export function readObservedWorldSeed(installPath: string, shardId: WorldId): ObservedWorldSeed | null {
   return readObservedWorldSeeds(installPath)[shardId] ?? null
 }
 
 /** 记录某个分片当前世界的真实种子（读取时间由调用方给出）；写入即视为记录重新可信 */
 export function writeObservedWorldSeed(
   installPath: string,
-  shardId: ShardId,
+  shardId: WorldId,
   observed: { seed: string, at: string, sessionId: string | null },
 ): void {
   writePanelConfigMeta(installPath, {
@@ -156,7 +158,7 @@ export function writeObservedWorldSeed(
  * 此刻游戏里的世界可能还在重建，马上重读有可能又读到旧世界的种子，所以这里只作废记录：
  * 界面暂时显示"尚未读到"，等读到属于新世界的会话（sessionId 变了）再写回。
  */
-export function markObservedWorldSeedStale(installPath: string, shardId: ShardId): void {
+export function markObservedWorldSeedStale(installPath: string, shardId: WorldId): void {
   const existing = readObservedWorldSeed(installPath, shardId)
   if (!existing) {
     return

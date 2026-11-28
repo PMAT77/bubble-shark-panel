@@ -1,5 +1,6 @@
-/** DST 的地上 / 洞穴分片标识 */
-export type DstConsoleShard = 'master' | 'caves'
+import type { WorldId } from '../../../../shared/contracts/world'
+/** 内部命令目标是经过实例清单解析的世界标识；旧 HTTP 分片枚举仍只接受两种。 */
+export type DstConsoleShard = WorldId
 
 /** DST 在线人数等能力所需的容器控制台端口（由 instance 模块在启动时注册） */
 export interface DstContainerCommandPort {

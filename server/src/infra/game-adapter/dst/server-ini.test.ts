@@ -6,10 +6,34 @@ import {
   defaultMasterServerIniFields,
   findPortConflictsBetweenShards,
   parseServerIni,
+  readServerIni,
   validateServerIniFields,
 } from './server-ini'
 
 describe('server-ini', () => {
+  it('reads actual identity without inferring a role or inventing ports', () => {
+    assert.deepEqual(readServerIni('[SHARD]\nname = Forest Two\nid = 9234567890123456789\nis_master = false\n[NETWORK]\nserver_port = invalid\n'), {
+      isMaster: false, shardName: 'Forest Two', shardId: '9234567890123456789',
+      serverPort: null, steamAuthPort: null, steamMasterPort: null,
+    })
+    assert.equal(readServerIni('').isMaster, null)
+  })
+
+  it('preserves game identity and unmanaged values when editing managed fields', () => {
+    const original = '[SHARD]\nID = 9234567890123456789\nis_master = false\nmaster_ip = internal-host\n'
+      + '[NETWORK]\nSERVER_PORT = 11000\ntick_rate = 30\n[Custom]\nCaseSensitiveKey = keep-me\n'
+    const fields = defaultCavesServerIniFields(defaultMasterServerIniFields())
+    fields.serverPort = 12000
+    const updated = buildServerIni(fields, original)
+    assert.equal(readServerIni(updated).shardId, '9234567890123456789')
+    assert.equal(readServerIni(updated).serverPort, 12000)
+    assert.match(updated, /master_ip = internal-host/)
+    assert.match(updated, /tick_rate = 30/)
+    assert.match(updated, /CaseSensitiveKey = keep-me/)
+    assert.equal((updated.match(/server_port\s*=/gi) ?? []).length, 2) // NETWORK 与 STEAM 各一项
+    assert.equal(buildServerIni(fields, updated), updated)
+  })
+
   it('parses and rebuilds master server.ini', () => {
     const fields = defaultMasterServerIniFields(10999)
     const content = buildServerIni(fields)

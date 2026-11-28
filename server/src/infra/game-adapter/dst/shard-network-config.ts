@@ -1,18 +1,18 @@
 import fs from 'node:fs'
-import { buildMasterContainerName } from '../../container/naming'
+import { buildShardContainerName } from '../../container/naming'
 import { backupFile, writeFileAtomic } from './atomic-write'
-import { buildClusterIni, parseClusterIni } from './cluster-ini'
+import { mergeClusterIni, parseClusterIni } from './cluster-ini'
 import { resolveClusterPaths } from './cluster-service'
 
 /** Docker 双容器分片：主世界 bind 全接口，洞穴通过主世界容器名互联。 */
 export const DOCKER_SHARD_BIND_IP = '0.0.0.0'
 export const NATIVE_SHARD_LOOPBACK_IP = '127.0.0.1'
 
-export function resolveDockerShardMasterIp(instanceId: string): string {
-  return buildMasterContainerName(instanceId)
+export function resolveDockerShardMasterIp(instanceId: string, primaryId = 'master'): string {
+  return buildShardContainerName(instanceId, primaryId)
 }
 
-export function ensureDockerShardInterconnectConfig(installPath: string, instanceId: string): boolean {
+export function ensureDockerShardInterconnectConfig(installPath: string, instanceId: string, primaryId = 'master'): boolean {
   const { clusterIniPath } = resolveClusterPaths(installPath)
   if (!fs.existsSync(clusterIniPath)) {
     return false
@@ -22,16 +22,14 @@ export function ensureDockerShardInterconnectConfig(installPath: string, instanc
   if (!fields.shardEnabled) {
     return false
   }
-  const canonicalName = resolveDockerShardMasterIp(instanceId)
+  const canonicalName = resolveDockerShardMasterIp(instanceId, primaryId)
   const legacyName = canonicalName.replace(/^bsp-/, 'gsh-')
   const masterIp = fields.masterIp === legacyName ? legacyName : canonicalName
   if (fields.bindIp === DOCKER_SHARD_BIND_IP && fields.masterIp === masterIp) {
     return false
   }
-  fields.bindIp = DOCKER_SHARD_BIND_IP
-  fields.masterIp = masterIp
   backupFile(clusterIniPath)
-  writeFileAtomic(clusterIniPath, buildClusterIni(fields))
+  writeFileAtomic(clusterIniPath, mergeClusterIni(content, `[SHARD]\nbind_ip = ${DOCKER_SHARD_BIND_IP}\nmaster_ip = ${masterIp}`))
   return true
 }
 
@@ -49,9 +47,7 @@ export function ensureNativeShardInterconnectConfig(installPath: string): boolea
   if (fields.bindIp === NATIVE_SHARD_LOOPBACK_IP && fields.masterIp === NATIVE_SHARD_LOOPBACK_IP) {
     return false
   }
-  fields.bindIp = NATIVE_SHARD_LOOPBACK_IP
-  fields.masterIp = NATIVE_SHARD_LOOPBACK_IP
   backupFile(clusterIniPath)
-  writeFileAtomic(clusterIniPath, buildClusterIni(fields))
+  writeFileAtomic(clusterIniPath, mergeClusterIni(content, `[SHARD]\nbind_ip = ${NATIVE_SHARD_LOOPBACK_IP}\nmaster_ip = ${NATIVE_SHARD_LOOPBACK_IP}`))
   return true
 }

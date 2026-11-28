@@ -72,14 +72,19 @@ it('已过期查询不发送命令，写入失败后也释放订阅', async (t) 
 
 it('未收到响应时沿用查询编号重试，仍接受首次命令的迟到响应', async (t) => {
   const f = fixture(t)
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
   const tokens: string[] = []
   t.mock.method(f.runtime, 'execStdin', async (_ref: ContainerRef, command: string) => {
     tokens.push(/BSPSTART:([a-f0-9-]{36})\|/.exec(command)![1]!)
     if (tokens.length === 2) logs.appendDockerLine(f.id, `BSPSTART:${tokens[0]}|1|1|x`, 'master')
     return { exitCode: 0, output: '' }
   })
-  const probe = await queryStartupShard(ref, f.id, 'master', f.controller.signal, undefined, Date.now() + 8000)
-  assert.equal(probe?.worldReady, true)
+  const probe = queryStartupShard(ref, f.id, 'master', f.controller.signal, undefined, Date.now() + 8_000)
+  await Promise.resolve()
+  t.mock.timers.tick(4_999)
+  assert.equal(tokens.length, 1)
+  t.mock.timers.tick(1)
+  assert.equal((await probe)?.worldReady, true)
   assert.equal(tokens.length, 2)
   assert.equal(tokens[0], tokens[1])
 })

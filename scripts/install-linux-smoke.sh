@@ -18,22 +18,21 @@ SMOKE_INSTALLED_TAG='v0.6.0'
 # 摘要用例用的假版本：只用于拼装显示字符串，不参与任何版本比较。
 SMOKE_FAKE_TAG='v9.9.9'
 
-# v0.22.5 统一镜像：三键同值（占位 registry 待 resolve_image_registry 替换）
-[[ "${BSP_RELEASE_TAG}" == "v0.22.5" ]]
+# 统一镜像：三键同值（占位 registry 待 resolve_image_registry 替换）
 [[ "${PANEL_IMAGE}" == "" ]]
 [[ "${BSP_GAME_DST_IMAGE}" == "" ]]
 [[ "${BSP_STEAMCMD_IMAGE}" == "" ]]
 # 默认镜像池为空（由 init_installer_repo_pool 按代理清单生成）
 [[ "${INSTALLER_REPO_MIRRORS}" == "" ]]
 init_installer_repo_pool
-[[ "${INSTALLER_REPO_MIRRORS}" == *"@v0.22.5"* ]]
+[[ "${INSTALLER_REPO_MIRRORS}" == *"@${SMOKE_RELEASE_TAG}"* ]]
 [[ "${INSTALLER_REPO_MIRRORS}" == *gh-proxy.com* ]]
 [[ "${PANEL_HEALTHCHECK_TIMEOUT_SECONDS}" =~ ^[0-9]+$ ]]
 [[ "${PANEL_HEALTHCHECK_INTERVAL_SECONDS}" =~ ^[0-9]+$ ]]
 
 # 统一镜像引用直接生成（GHCR 官方源；PANEL_IMAGE 可覆盖）
 finalize_image_refs
-[[ "${PANEL_IMAGE}" == "ghcr.io/pmat77/bubblesharkpanel:v0.22.5" ]]
+[[ "${PANEL_IMAGE}" == "ghcr.io/pmat77/bubblesharkpanel:${SMOKE_RELEASE_TAG}" ]]
 [[ "${BSP_GAME_DST_IMAGE}" == "${PANEL_IMAGE}" ]]
 [[ "${BSP_STEAMCMD_IMAGE}" == "${PANEL_IMAGE}" ]]
 
@@ -675,7 +674,7 @@ fi
 [[ "${CURL_CALLS}" -gt 0 ]]
 rm -rf "${OFFLINE_TEST_DIR}"
 
-# ---- 安装收尾：必须给出「创建第一个实例」，并真的算出耗时 ----
+# ---- 安装收尾：耗时与初始密码展示 ----
 PANEL_LOG_DIR="${SMOKE_TMP_DIR}"
 STATUS_FILE="${PANEL_LOG_DIR}/install-summary.status"
 mkdir -p "${PANEL_LOG_DIR}"
@@ -692,16 +691,13 @@ PANEL_ENV_FILE="${SMOKE_TMP_DIR}/panel.env"
 # 用变量拼出镜像引用：release:verify 会扫描脚本里所有 ghcr.io/pmat77/bubblesharkpanel:<版本>
 # 形式的字面量并要求它等于当前发布版本，这里写死一个假版本会让发布门禁误判。
 PANEL_IMAGE="ghcr.io/pmat77/bubblesharkpanel:${SMOKE_FAKE_TAG}"
-[[ -n "${PANEL_IMAGE}" ]]
 PANEL_INSTALL_DIR="${SMOKE_TMP_DIR}"
 NATIVE_CURRENT_LINK="${SMOKE_TMP_DIR}/current"
 NATIVE_STEAMCMD_PATH="${SMOKE_TMP_DIR}/steamcmd.sh"
 RELEASE_OFFLINE_IMAGE_PATH=''
-# SECONDS 是 bash 特殊变量、赋值无效，而且在 source 过其它脚本后读数不可靠；
-# 这里让时间自然流过 1 秒以上，并只断言「含非零耗时」而不是具体数字。
+# 将开始时间回拨，校验摘要中的耗时，无需实际等待。
 INSTALL_STARTED_AT="$(( $(date +%s) - 2 ))"
 SUMMARY_OUT="$(print_summary)"
-[[ "${SUMMARY_OUT}" == *'创建第一个实例'* ]]
 [[ "${SUMMARY_OUT}" == *'安装耗时'* ]]
 [[ "${SUMMARY_OUT}" != *'安装耗时   0 分 0 秒'* ]]
 # 默认必须打印初始密码；置 HIDE_ADMIN_PASSWORD=1 时只给读取命令
@@ -711,11 +707,6 @@ HIDDEN_OUT="$(print_summary)"
 [[ "${HIDDEN_OUT}" != *'Smoke-Test-Password1'* ]]
 [[ "${HIDDEN_OUT}" == *'ADMIN_PASSWORD'* ]]
 HIDE_ADMIN_PASSWORD=0
-
-# 失败收尾的「下一步」必须排在诊断文件之前：用户需要的是动作，不是路径
-NEXT_STEP_LINE="$(grep -n 'log_error "下一步' "${SCRIPT_DIR}/install.linux.sh" | head -1 | cut -d: -f1)"
-DIAGNOSTICS_LINE="$(grep -n 'Diagnostics:' "${SCRIPT_DIR}/install.linux.sh" | tail -1 | cut -d: -f1)"
-[[ "${NEXT_STEP_LINE}" -lt "${DIAGNOSTICS_LINE}" ]]
 
 # ---- 文档承诺与安装器实现一致：README / 安装手册提到 --check 时，脚本必须支持它 ----
 if grep -Fq -- '--check' "${SCRIPT_DIR}/../README.md" || grep -Fq -- '--check' "${SCRIPT_DIR}/../docs/install-docker.md"; then

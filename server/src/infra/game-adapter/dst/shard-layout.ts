@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { ShardId } from '../../../../../shared/contracts/shard'
+import { shardIdSchema } from '../../../../../shared/contracts/shard'
 import { DST_CLUSTER_NAME, DST_CONF_DIR, DST_STORAGE_DIR } from './constants'
 
 export function resolveClusterRoot(installPath: string): string {
@@ -8,6 +9,7 @@ export function resolveClusterRoot(installPath: string): string {
 }
 
 export function resolveShardRoot(installPath: string, shardId: ShardId): string {
+  shardIdSchema.parse(shardId)
   const folder = shardId === 'master' ? 'Master' : 'Caves'
   return path.join(resolveClusterRoot(installPath), folder)
 }
@@ -34,6 +36,14 @@ export function resolveShardLeveldataPath(installPath: string, shardId: ShardId)
 
 export function resolveShardSaveDir(installPath: string, shardId: ShardId): string {
   return path.join(resolveShardRoot(installPath, shardId), 'save')
+}
+
+export function hasGeneratedWorld(worldRoot: string): boolean {
+  const save = path.join(worldRoot, 'save')
+  const stat = fs.lstatSync(save, { throwIfNoEntry: false })
+  if (!stat) return false
+  if (!stat.isDirectory()) throw new Error('世界存档路径不是普通目录')
+  return fs.readdirSync(save).length > 0
 }
 
 /** 分片 save 目录已有内容时视为世界已生成（地图生成参数此后不可通过面板修改） */

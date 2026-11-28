@@ -6,8 +6,10 @@ import { after, before, it } from 'node:test'
 import Fastify from 'fastify'
 import { registerAuthModule } from '../auth/index'
 import { registerModModule } from './index'
-import { closeDatabase, initDatabase, createGameInstance, createUserRecord, replaceUserPermissions, addUserInstanceGrants } from '../../shared/db/index'
+import { closeDatabase, initDatabase, createGameInstance, createUserRecord, replaceUserPermissions, addUserInstanceGrants, getInstanceModByWorkshopId, upsertInstanceMod } from '../../shared/db/index'
 import { hashPassword } from '../../shared/db/connection'
+import { withInstanceContentOperation } from '../../shared/instance-content/operation'
+import { registerInstanceContentRouteGuards } from '../../shared/instance-content/routes'
 import { getModAccessStatus } from './mod-access-service'
 import { observeSteamAccess } from '../../infra/game-adapter/dst/steam-access-observation'
 
@@ -26,9 +28,37 @@ before(async () => {
   await addUserInstanceGrants('access-reader', ['access-instance'], null)
   globalThis.fetch = async () => { networkRequests += 1; throw new Error('offline fixture') }
   registerAuthModule(app)
+  registerInstanceContentRouteGuards(app)
   registerModModule(app)
   const login = await app.inject({ method: 'POST', url: '/app/account/login', payload: { account: 'reader', password: '123456' } })
   token = JSON.parse(login.body).data.token
+})
+
+it('returns the subscribed Mod list during a competing content operation and calibrates it after release', async () => {
+  const instanceId = 'access-instance'
+  const workshopId = '1234'
+  await upsertInstanceMod({ instanceId, workshopId, name: 'Existing Mod', enabled: false, loadOrder: 0 })
+  let release!: () => void
+  const operation = withInstanceContentOperation(instanceId, () => new Promise<void>(resolve => { release = resolve }))
+  const url = `/app/instances/${instanceId}/mods`
+  try {
+    const beforeRequests = networkRequests
+    const response = await app.inject({ url: url + '?enrich=previews,ratings', headers: { token } })
+    const body = response.json()
+    assert.equal(body.error, '')
+    assert.deepEqual(body.data.mods.map((mod: { workshopId: string }) => mod.workshopId), [workshopId])
+    assert.equal(networkRequests, beforeRequests)
+    assert.equal((await getInstanceModByWorkshopId(instanceId, workshopId))?.installStatus, 'ready')
+    assert.ok((await app.inject({ url })).json().error)
+    const write = await app.inject({ method: 'POST', url: url + '/download-queue/start', headers: { token }, payload: { retryFailed: false } })
+    assert.match(write.json().error, /正在执行文件操作/)
+  } finally {
+    release()
+    await operation
+  }
+  const body = (await app.inject({ url, headers: { token } })).json()
+  assert.equal(body.error, '')
+  assert.equal(body.data.mods[0].installStatus, 'pending')
 })
 after(async () => {
   await app.close()

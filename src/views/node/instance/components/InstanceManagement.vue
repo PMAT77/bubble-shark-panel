@@ -26,9 +26,8 @@ import {
   computeUptimeSecondsFromStartedAt,
   formatMemoryMb,
   formatUptime,
-  getInstanceState,
+  getInstanceListStatus,
   isInstanceInstallingStatus,
-  resolveRuntimeReadinessView,
 } from '../instanceDisplay'
 import {
   collectInstallResultNotifications,
@@ -42,7 +41,7 @@ import {
 } from '../composables/useInstanceLifecycleActions'
 import { useInstanceRuntimeObservability } from '../composables/useInstanceRuntimeObservability'
 import { useInstanceStartup } from '../composables/useInstanceStartup'
-import { isInstanceWorldReady, isStartupActive, startupPhaseLabel } from '../startupPresentation'
+import { isStartupActive } from '../startupPresentation'
 import { formatDateTime } from '../utils'
 import { buildInstanceUpdateCheckNotice, canRetryInstanceInstall, resolveInstanceUpdateState, INSTANCE_VERSION_UNKNOWN_NOTICE } from '../instanceUpdatePresentation'
 import { waitForInstanceUpdateCheckJob } from '../composables/instanceUpdateCheckJob'
@@ -73,6 +72,7 @@ const instanceLoading = ref(false)
 const updateCheckLoading = ref(false)
 const createLoading = ref(false)
 const instances = ref<InstanceItem[]>([])
+const mobileInstanceRows = computed(() => instances.value.map(instance => ({ instance, state: getInstanceListStatus(instance) })))
 const { syncStartupPolling, stopStartupPolling } = useInstanceStartup(instances, (id, startup) => {
   instances.value = instances.value.map(item => item.id === id ? { ...item, startup } : item)
 }, () => { void fetchInstances({ silent: true }) })
@@ -600,47 +600,27 @@ function createTextActionButton(options: {
 
 /** 状态列：词典化标签 + 异常退出徽标 + 失败原因摘要（tooltip） */
 function renderInstanceStateColumn(row: InstanceItem) {
-  const state = getInstanceState(row)
+  const state = getInstanceListStatus(row)
+  const installing = isInstanceInstallingStatus(row.status)
+  const detail = installing ? undefined : state.diagnosis ?? (row.lastError?.trim() || state.readinessDetail)
   const tag = h(
     'span',
     {
       class: `text-xs px-2 py-0.5 rounded-full ${statusBadgeClass(state.tone)}`,
       title: installProgressHint(row),
-      tabindex: isInstanceInstallingStatus(row.status) ? 0 : undefined,
-      role: isInstanceInstallingStatus(row.status) ? 'progressbar' : undefined,
-      'aria-label': isInstanceInstallingStatus(row.status) ? installProgressHint(row) : undefined,
-      'aria-valuemin': isInstanceInstallingStatus(row.status) ? 0 : undefined,
-      'aria-valuemax': isInstanceInstallingStatus(row.status) ? 100 : undefined,
-      'aria-valuenow': isInstanceInstallingStatus(row.status) ? row.installTask?.overallPercent ?? row.installPercent ?? undefined : undefined,
+      tabindex: installing || detail ? 0 : undefined,
+      role: installing ? 'progressbar' : undefined,
+      'aria-label': installing ? installProgressHint(row) : undefined,
+      'aria-valuemin': installing ? 0 : undefined,
+      'aria-valuemax': installing ? 100 : undefined,
+      'aria-valuenow': installing ? row.installTask?.overallPercent ?? row.installPercent ?? undefined : undefined,
     },
     state.label,
   )
-  const badges: ReturnType<typeof h>[] = [tag]
-  /**
-   * 运行中但世界还没就绪：大厅里搜不到这个房间，列表上必须能一眼看出，
-   * 否则服主会以为「已经在跑」而去查别的地方。
-   */
-  const readiness = resolveRuntimeReadinessView(row)
-  if (readiness && !isInstanceWorldReady(row)) {
-    badges.push(
-      h(
-        NTooltip,
-        { trigger: 'hover' },
-        {
-          trigger: () => h(
-            'span',
-            {
-              class: readiness.tone === 'warn'
-                ? 'text-xs px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                : 'text-xs px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground',
-            },
-            row.startup ? startupPhaseLabel(row.startup) : readiness.tone === 'warn' ? '未就绪' : '加载中',
-          ),
-          default: () => row.startup?.diagnosis?.message ?? readiness.label,
-        },
-      ),
-    )
-  }
+  const badges = [detail ? h(NTooltip, { trigger: 'hover' }, {
+    trigger: () => tag,
+    default: () => h('span', { class: 'block max-w-[min(30rem,80vw)] break-words' }, detail),
+  }) : tag]
   const unexpectedExitAt = row.unexpectedExitAt?.trim()
   if (unexpectedExitAt) {
     badges.push(
@@ -654,19 +634,7 @@ function renderInstanceStateColumn(row: InstanceItem) {
       ),
     )
   }
-  const badgeGroup = h('span', { class: 'inline-flex flex-wrap items-center gap-1' }, badges)
-  const errorText = row.lastError?.trim()
-  if (!errorText || isInstanceInstallingStatus(row.status)) {
-    return badgeGroup
-  }
-  return h(
-    NTooltip,
-    { trigger: 'hover' },
-    {
-      trigger: () => badgeGroup,
-      default: () => errorText.length > 160 ? `${errorText.slice(0, 160)}…` : errorText,
-    },
-  )
+  return h('span', { class: 'inline-flex flex-wrap items-center gap-1' }, badges)
 }
 
 function installProgressHint(row: InstanceItem) {
@@ -1277,7 +1245,7 @@ onBeforeUnmount(() => {
           </AppAuth>
         </div>
         <article
-          v-for="instance in instances"
+          v-for="{ instance, state } in mobileInstanceRows"
           :key="instance.id"
           class="rounded-lg border border-border bg-card p-4 space-y-3"
           v-bind="installRowProps(instance)"
@@ -1299,17 +1267,17 @@ onBeforeUnmount(() => {
                 {{ getNodeName(instance.nodeId) }} · {{ instance.gameCode }}
               </p>
             </div>
-            <NTag size="small" :bordered="false" :class="statusBadgeClass(getInstanceState(instance).tone)" :title="installProgressHint(instance)" tabindex="0"
+            <NTag size="small" :bordered="false" :class="statusBadgeClass(state.tone)" :title="installProgressHint(instance)" tabindex="0"
               :role="isInstanceInstallingStatus(instance.status) ? 'progressbar' : undefined"
               :aria-label="isInstanceInstallingStatus(instance.status) ? installProgressHint(instance) : undefined"
               :aria-valuemin="isInstanceInstallingStatus(instance.status) ? 0 : undefined"
               :aria-valuemax="isInstanceInstallingStatus(instance.status) ? 100 : undefined"
               :aria-valuenow="isInstanceInstallingStatus(instance.status) ? instance.installTask?.overallPercent ?? instance.installPercent ?? undefined : undefined">
-              {{ getInstanceState(instance).label }}
+              {{ state.label }}
             </NTag>
           </div>
-          <p v-if="resolveRuntimeReadinessView(instance)" class="text-xs text-muted-foreground">{{ resolveRuntimeReadinessView(instance)?.label }}</p>
-          <p v-if="instance.startup?.diagnosis" class="text-xs text-amber-600 dark:text-amber-400">{{ instance.startup.diagnosis.message }}</p>
+          <p v-if="state.readinessDetail" class="text-xs text-muted-foreground">{{ state.readinessDetail }}</p>
+          <p v-if="state.diagnosis" class="break-words text-xs text-amber-600 dark:text-amber-400">{{ state.diagnosis }}</p>
           <dl class="grid grid-cols-2 gap-x-3 gap-y-2 text-sm">
             <div>
               <dt class="text-muted-foreground">CPU（单核基准）</dt>

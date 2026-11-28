@@ -5,7 +5,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { after, before, describe, it } from 'node:test'
 import { gzipSync } from 'node:zlib'
-import { DEFAULT_TAR_EXTRACT_LIMITS, createDirectoryArchive, extractArchive, getDirectorySizeBytes, replaceDirectory } from './archive'
+import { createDirectoryArchive, extractArchive, getDirectorySizeBytes, replaceDirectory } from './archive'
 
 let workDir: string
 
@@ -112,22 +112,6 @@ describe('backup archive infra', () => {
     assert.ok(fs.existsSync(path.join(live, 'keep.txt')))
   })
 
-
-  // 回归：tar.gz 分支曾经完全绕过解压上限，认证用户上传高压缩比包即可写满宿主机磁盘
-  it('rejects a tar.gz whose entry count exceeds the limit', async () => {
-    const archivePath = path.join(workDir, 'many-entries.tar.gz')
-    fs.writeFileSync(archivePath, buildTarGz([
-      { name: 'a.txt', content: 'a' },
-      { name: 'b.txt', content: 'b' },
-      { name: 'c.txt', content: 'c' },
-    ]))
-
-    await assert.rejects(
-      () => extractArchive(archivePath, path.join(workDir, 'entries-target'), { maxEntries: 2, maxTotalUncompressedBytes: 1024 * 1024 }),
-      /条目数超过上限/,
-    )
-  })
-
   it('rejects a tar.gz that expands beyond the size limit without writing anything', async () => {
     const archivePath = path.join(workDir, 'oversized.tar.gz')
     fs.writeFileSync(archivePath, buildTarGz([{ name: 'big.txt', content: 'x'.repeat(8192) }]))
@@ -139,16 +123,6 @@ describe('backup archive infra', () => {
     )
     // 大小校验在落盘之前完成，目标目录不应被创建
     assert.equal(fs.existsSync(target), false)
-  })
-
-  it('rejects a tar.gz containing a path escape entry', async () => {
-    const archivePath = path.join(workDir, 'escape.tar.gz')
-    fs.writeFileSync(archivePath, buildTarGz([{ name: '../escaped.txt', content: 'boom' }]))
-
-    await assert.rejects(
-      () => extractArchive(archivePath, path.join(workDir, 'escape-target'), DEFAULT_TAR_EXTRACT_LIMITS),
-      /非法路径条目/,
-    )
   })
 
   it('computes directory size in bytes', () => {

@@ -13,7 +13,7 @@ import { emitPanelEvent } from '../notify/events'
 import type { MemoryProtectionStop } from '../../../../shared/contracts/instance-resources'
 import { resolveInstanceResourceSettings } from './resource-settings'
 import { runStartupMonitor } from './startup-monitor'
-import { cancelStartupTask, changeStartupPhase, createStartupTask, currentStartupTask, enqueueStartupTask, getStartupSnapshot, isCurrentStartupTask, persistStartupTask, recordStartupSwapAdvice, releaseStartupTask, startupIsActive, type StartupTask } from './startup-state'
+import { cancelStartupTask, changeStartupPhase, createStartupTask, currentStartupTask, enqueueStartupTask, getStartupSnapshot, initializeStartupWorlds, isCurrentStartupTask, persistStartupTask, recordStartupSwapAdvice, releaseStartupTask, startupIsActive, type StartupTask } from './startup-state'
 import { isSteamcmdAppUpdateBusy } from '../../infra/container/steamcmd-app-update-queue'
 import { resolveDockerStatus } from '../../infra/docker'
 import { createDockerClient } from '../../infra/docker-connect'
@@ -39,6 +39,8 @@ import {
   buildDstMasterShardContainerSpec,
 } from '../../infra/game-adapter/dst/runtime-spec'
 import { ensureDstCavesShardConfig } from '../../infra/game-adapter/dst/cluster-config'
+import { scheduleWorldSeedProbes } from '../console/world-seed-probe'
+import { withDstPortOperation } from '../../shared/instance/dst-port-operation'
 import { syncInstanceModFilesFromDb } from '../mod/mod-file-sync-service'
 import { collectReservedDstPortsOnNode } from './dst-port-service'
 import { LOCAL_NODE_ID } from '../../shared/dst/local-dst-instance'
@@ -60,6 +62,13 @@ import type { DbGameInstance } from '../../shared/db'
 import type { HostResourceSnapshot, InstanceStartupSnapshot } from '../../../../shared/contracts/instance-resources'
 import { resolveClusterPaths } from '../../infra/game-adapter/dst/cluster-service'
 import { resolveShardRoot } from '../../infra/game-adapter/dst/shard-layout'
+import { assertLegacyWorldLayout, hasInstanceWorldManifest } from '../../infra/game-adapter/dst/world-registry'
+import { checkWorldStart, readStartupWorlds, runPreparedWorldStart } from './world-start-service'
+import { protectManagedWorldMemory } from './world-memory-protection'
+import { hasManagedWorldState, stopManagedInstanceWorlds } from './world-stop'
+import { worldIdSchema, type WorldDefinition, type WorldId } from '../../../../shared/contracts/world'
+import { findRecordedWorldRef, recordedInstanceWorlds } from './world-runtime-state'
+import { resolveInstanceWorld, resolveWorldDirectory } from '../../infra/game-adapter/dst/world-registry'
 import { parseClusterIni } from '../../infra/game-adapter/dst/cluster-ini'
 import { describeSystemdExitReason, readHostMemorySnapshot, readRuntimeMemoryCapMb } from '../../infra/container/exit-reason'
 
@@ -82,7 +91,7 @@ function measuredStartupDemand(report: InstanceStartupSnapshot | null | undefine
 
 /** 先写保护锁与现场，再取消旧任务。清理失败保留引用，手动重试前不能新建分片。 */
 export async function protectInstanceMemory(app: FastifyInstance, observed: DbGameInstance,
-  evidence: Omit<MemoryProtectionStop, 'at' | 'cleanupCompleted'>, observedRefs?: ContainerRef[], scope: 'instance' | 'caves' = 'instance'): Promise<void> {
+  evidence: Omit<MemoryProtectionStop, 'at' | 'cleanupCompleted'>, observedRefs?: ContainerRef[], scope: 'instance' | 'caves' | { worldId: string } = 'instance'): Promise<void> {
   const id = observed.id
   if (memoryProtectionInFlight.has(id)) return
   memoryProtectionInFlight.add(id)
@@ -90,6 +99,17 @@ export async function protectInstanceMemory(app: FastifyInstance, observed: DbGa
     const current = await getGameInstanceById(id)
     if (!current || current.runtimeFailureKind === 'memory_protection' || (scope === 'caves' && current.lastStartupReport?.caves.protectionStop) || runtimeMemoryEpoch(current) !== runtimeMemoryEpoch(observed)) return
     const runtime = getContainerRuntime()
+    if (getStartupSnapshot(id, current.lastStartupReport)?.worlds) {
+      const observedGeneration = instanceRuntimeGeneration(id)
+      await protectManagedWorldMemory(app, current, runtime, evidence, observedRefs, typeof scope === 'object' ? scope.worldId : scope === 'caves' ? 'caves' : undefined, worldId => {
+        const generation = bumpCavesStartGeneration(id)
+        if (worldId) stopShardLogFollow(id, worldId)
+        else stopLogFollow(id)
+        return () => !isCurrentCavesStartGeneration(id, generation)
+      }, () => !isCurrentCavesStartGeneration(id, observedGeneration) || isInstanceStopping(id))
+      return
+    }
+    if (scope !== 'instance' && scope !== 'caves') return
     const refs = (await Promise.all((scope === 'caves' ? [buildCavesContainerName(id)] : [buildMasterContainerName(id), buildCavesContainerName(id)]).map(name => runtime.findByName(name)))).filter((r): r is ContainerRef => !!r)
     if (observedRefs?.some(ref => !refs.some(actual => actual.id === ref.id))) return
     for (const ref of refs) {
@@ -168,6 +188,16 @@ export async function protectExitedShardOom(app: FastifyInstance, instance: DbGa
   if (state.probeFailed || (state.running && !state.restarting) || (state.oomKilled !== true && state.exitResult !== 'oom-kill')) return false
   const resources = await sampleRuntimeResources(runtime, ref)
   if (resources?.oomKilled !== true || (state.runtimeIdentity && state.runtimeIdentity !== resources.runtimeIdentity)) return false
+  const worlds = recordedInstanceWorlds(instance)
+  if (worlds.length) {
+    const target = worlds.find(world => world.checkpoint.runtimeRef?.id === ref.id || world.checkpoint.runtimeRef?.name === ref.name)
+    if (!target) return false
+    await protectInstanceMemory(app, instance, { code: 'oom', message: `${target.checkpoint.displayName}因 OOM 退出，已保护停止${target.checkpoint.role === 'master' ? '全部世界' : '该世界'}`,
+      master: target.checkpoint.role === 'master' ? resources : null, caves: target.id === 'caves' ? resources : null,
+      worlds: { [target.id]: resources }, host: await sampleHostResources(runtime) }, [ref], target.checkpoint.role === 'master' ? 'instance' : { worldId: target.id })
+    const saved = await getGameInstanceById(instance.id)
+    return !!saved?.lastStartupReport?.worlds?.[target.id]?.protectionStop
+  }
   const isCaves = ref.name.endsWith('-caves')
   const other = await runtime.findByName(isCaves ? buildMasterContainerName(instance.id) : buildCavesContainerName(instance.id))
   const peer = other ? await sampleRuntimeResources(runtime, other) : null
@@ -449,16 +479,16 @@ async function reportLoadedModsAfterStart(input: { instanceId: string, installPa
   }
 }
 
-export type ConsoleCommandShard = 'master' | 'caves'
+export type ConsoleCommandShard = WorldId
 
-const CONSOLE_SHARD_LABEL: Record<ConsoleCommandShard, string> = {
+const CONSOLE_SHARD_LABEL: Record<'master' | 'caves', string> = {
   master: '地上',
   caves: '洞穴',
 }
 
 const logFollowAbortControllers = new Map<string, AbortController>()
 
-function logFollowKey(instanceId: string, shard: ConsoleCommandShard) {
+function logFollowKey(instanceId: string, shard: string) {
   return `${instanceId}:${shard}`
 }
 
@@ -493,6 +523,8 @@ export function resolveDefaultInstanceInstallPath(instanceId: string): string {
 
 export async function resolveInstanceContainerRef(instanceId: string): Promise<ContainerRef | undefined> {
   const instance = await getGameInstanceById(instanceId)
+  const primary = instance && recordedInstanceWorlds(instance).find(world => world.checkpoint.role === 'master')
+  if (primary) return findRecordedWorldRef(getContainerRuntime(), instanceId, primary.id, primary.checkpoint)
   const existing = await getContainerRuntime().findByName(buildMasterContainerName(instanceId))
   if (existing) return existing
   if (instance?.containerId) {
@@ -512,9 +544,9 @@ export async function resolveCavesContainerRef(instanceId: string): Promise<Cont
 
 export async function isInstanceContainerRunning(
   instanceId: string,
-  shard: ConsoleCommandShard = 'master',
+  shard?: ConsoleCommandShard,
 ): Promise<boolean> {
-  const ref = await resolveConsoleCommandContainerRef(instanceId, shard)
+  const ref = shard === undefined ? await resolveInstanceContainerRef(instanceId) : await resolveConsoleCommandContainerRef(instanceId, shard)
   if (!ref) {
     return false
   }
@@ -560,7 +592,7 @@ function stopLogFollow(instanceId: string) {
   }
 }
 
-function stopShardLogFollow(instanceId: string, shard: ConsoleCommandShard) {
+function stopShardLogFollow(instanceId: string, shard: string) {
   const key = logFollowKey(instanceId, shard)
   logFollowAbortControllers.get(key)?.abort()
   logFollowAbortControllers.delete(key)
@@ -579,13 +611,14 @@ function resolveShardGameLogHint(shard: ConsoleCommandShard): string {
   return `${DST_STORAGE_DIR}/${DST_CONF_DIR}/${DST_CLUSTER_NAME}/${shardDir}/server_log.txt`
 }
 
-function startShardLogFollow(instanceId: string, ref: ContainerRef, shard: ConsoleCommandShard) {
+function startShardLogFollow(instanceId: string, ref: ContainerRef, shard: string, world?: Pick<WorldDefinition, 'displayName' | 'directory'>) {
   stopShardLogFollow(instanceId, shard)
   const key = logFollowKey(instanceId, shard)
   const controller = new AbortController()
   logFollowAbortControllers.set(key, controller)
-  const label = CONSOLE_SHARD_LABEL[shard]
-  instanceConsoleLogStore.appendSystem(instanceId, `已连接${label}运行时，开始采集控制台输出`, shard)
+  const legacyShard = shard === 'master' || shard === 'caves' ? shard : null
+  const label = world?.displayName ?? (legacyShard ? CONSOLE_SHARD_LABEL[legacyShard] : shard)
+  instanceConsoleLogStore.appendSystem(instanceId, `已连接${label}运行时，开始采集控制台输出`, legacyShard, legacyShard ? undefined : shard)
   void (async () => {
     const runtime = getContainerRuntime()
     let permissionHintShown = false
@@ -601,19 +634,20 @@ function startShardLogFollow(instanceId: string, ref: ContainerRef, shard: Conso
             permissionHintShown = true
             instanceConsoleLogStore.appendSystem(
               instanceId,
-              `${label}分片日志暂时取不到。请查看实例目录的 ${resolveShardGameLogHint(shard)}，或服务器上的 systemctl --user status 输出`,
-              shard,
+              `${label}分片日志暂时取不到。请查看实例目录的 ${world ? `${DST_STORAGE_DIR}/${DST_CONF_DIR}/${DST_CLUSTER_NAME}/${world.directory}/server_log.txt` : resolveShardGameLogHint(legacyShard ?? 'master')}，或服务器上的 systemctl --user status 输出`,
+              legacyShard, legacyShard ? undefined : shard,
             )
           }
           continue
         }
-        instanceConsoleLogStore.appendDockerLine(instanceId, line.text, shard)
+        if (legacyShard) instanceConsoleLogStore.appendDockerLine(instanceId, line.text, legacyShard)
+        else instanceConsoleLogStore.appendWorldLine(instanceId, line.text, shard)
       }
     }
     catch (error) {
       if (!controller.signal.aborted) {
         const message = error instanceof Error ? error.message : String(error)
-        instanceConsoleLogStore.appendSystem(instanceId, `${label}日志流中断: ${message}`, shard)
+        instanceConsoleLogStore.appendSystem(instanceId, `${label}日志流中断: ${message}`, legacyShard, legacyShard ? undefined : shard)
       }
     }
   })()
@@ -621,6 +655,23 @@ function startShardLogFollow(instanceId: string, ref: ContainerRef, shard: Conso
 
 export function startContainerLogFollow(instanceId: string, ref: ContainerRef) {
   startShardLogFollow(instanceId, ref, 'master')
+}
+
+export function startManagedWorldLogFollow(instanceId: string, ref: ContainerRef, world: WorldDefinition) {
+  startShardLogFollow(instanceId, ref, world.id, world)
+}
+
+export function findManagedWorldLuaFailure(instanceId: string, installPath: string, world: Pick<WorldDefinition, 'id' | 'directory' | 'displayName'>, startedAt?: string | null): string | null {
+  const since = startedAt ? Date.parse(startedAt) : 0
+  const live = instanceConsoleLogStore.listLogs(instanceId).filter(line => line.stream === 'stdout'
+    && (line.worldId ?? line.shard) === world.id && (!since || Date.parse(line.at) >= since)).map(line => line.text).join('\n')
+  let text = live
+  try {
+    const file = path.join(resolveWorldDirectory(installPath, world), 'server_log.txt')
+    if (!since || fs.statSync(file).mtimeMs >= since) text += `\n${readTailText(file, 64 * 1024) ?? ''}`
+  }
+  catch { /* 日志文件缺失时仍使用本轮已采集输出。 */ }
+  return /LUA ERROR stack traceback:/.test(text) ? `${world.displayName}发生 Lua 致命错误，请查看控制台并检查 Mod 与存档` : null
 }
 
 async function readRecentContainerLogLines(runtime: ContainerRuntime, ref: ContainerRef, tail = 20): Promise<string[]> {
@@ -661,6 +712,17 @@ export async function readRecentInstanceContainerLogLines(
 /** 面板重启后，为仍在运行的实例重新挂载 Docker 日志流 */
 export async function ensureInstanceContainerLogFollow(instanceId: string): Promise<void> {
   const runtime = getContainerRuntime()
+  const instance = await getGameInstanceById(instanceId)
+  if (instance?.lastStartupReport?.worlds) {
+    for (const { id, checkpoint } of recordedInstanceWorlds(instance)) {
+      if (!checkpoint.enabled || checkpoint.protectionStop) continue
+      const ref = await findRecordedWorldRef(runtime, instance.id, id, checkpoint)
+      if (ref && (await runtime.inspect(ref)).running && !logFollowAbortControllers.has(logFollowKey(instance.id, id))) {
+        startShardLogFollow(instance.id, ref, id, { displayName: checkpoint.displayName, directory: checkpoint.directory ?? (id === 'master' ? 'Master' : id === 'caves' ? 'Caves' : id) })
+      }
+    }
+    return
+  }
   const masterRef = await resolveInstanceContainerRef(instanceId)
   if (masterRef) {
     const inspect = await runtime.inspect(masterRef)
@@ -1058,7 +1120,7 @@ async function startInstanceContainerUnlocked(
   }
   const shardEnabled = task.snapshot.target !== 'master' && readClusterShardEnabledFromInstall(input.installPath)
   if (shardEnabled && !isCavesShardConfigured(input.installPath)) {
-    ensureDstCavesShardConfig(input.installPath, input.gamePort ?? undefined)
+    await withDstPortOperation(LOCAL_NODE_ID, async () => ensureDstCavesShardConfig(input.installPath, input.gamePort ?? undefined))
     try {
       // 洞穴目录新建后需重写 Caves modoverrides（与启动前全量 sync 条件不同）
       await syncInstanceModFilesFromDb(input.instanceId, input.installPath)
@@ -1254,6 +1316,7 @@ async function startInstanceContainerUnlocked(
  * 一个再也停不掉的日志跟随。代号变了就静默退出，并把已经起来的残留分片收掉。
  */
 const cavesStartGenerations = new Map<string, number>()
+export const instanceRuntimeGeneration = (instanceId: string) => cavesStartGenerations.get(instanceId) ?? 0
 
 export function bumpCavesStartGeneration(instanceId: string, target: 'all' | 'master' | 'caves' = 'all'): number {
   cancelStartupTask(instanceId)
@@ -1271,7 +1334,7 @@ export function isCurrentCavesStartGeneration(instanceId: string, generation: nu
 /**
  * 用本次随机标记读取世界和分片连接状态，命令回显与旧轮响应不能作为证据。
  */
-export async function queryStartupShard(ref: ContainerRef, instanceId: string, shard: 'master' | 'caves', signal: AbortSignal, remoteShardId?: string, deadline = Date.now() + 5000) {
+export async function queryStartupShard(ref: ContainerRef, instanceId: string, shard: string, signal: AbortSignal, remoteShardId?: string, deadline = Date.now() + 5000) {
   if (signal.aborted) return null
   const token = randomUUID()
   const command = buildDstStartupProbe(token, remoteShardId)
@@ -1290,7 +1353,7 @@ export async function queryStartupShard(ref: ContainerRef, instanceId: string, s
     const abort = () => finish(null)
     // 先订阅再发命令，避免同步回包或大量日志挤出环形缓冲造成漏判。
     const unsubscribe = instanceConsoleLogStore.subscribe(instanceId, (line) => {
-      if (line.stream !== 'stdout' || line.shard !== shard || Date.now() >= deadline) return
+      if (line.stream !== 'stdout' || (line.worldId ?? line.shard) !== shard || Date.now() >= deadline) return
       const parsed = parseDstStartupProbe(line.text, token)
       if (parsed) finish(parsed)
     })
@@ -1329,8 +1392,14 @@ export async function startCavesAfterMasterReady(
   task.snapshot.settings ??= resolveInstanceResourceSettings()
   if (!input.task) await persistStartupTask(task)
   const runtime = getContainerRuntime()
+  let publicLobby = false
+  try {
+    const { clusterIniPath } = resolveClusterPaths(input.installPath)
+    publicLobby = parseClusterIni(fs.readFileSync(clusterIniPath, 'utf8')).fields.networkMode === 'public'
+  }
+  catch { /* 启动按原配置继续，缺少可靠的联网模式时不判定大厅注册。 */ }
   await runStartupMonitor(app, {
-    ...input, task, runtime, waitSec: task.snapshot.settings.shardReadyWaitSec,
+    ...input, task, runtime, publicLobby, waitSec: task.snapshot.settings.shardReadyWaitSec,
     isCancelled: stale,
     luaFailure: shard => findShardLuaFailure(input.instanceId, input.installPath, task.snapshot[shard ?? 'master'].startedAt ?? input.startedAt, shard),
     probe: (ref, shard, remoteShardId, context) => queryStartupShard(ref, input.instanceId, shard, context.signal, remoteShardId, context.deadline),
@@ -1422,6 +1491,7 @@ export async function stopInstanceContainer(instanceId: string, expectedEpoch?: 
       if (stale()) return false
     }
     const runtime = getContainerRuntime()
+    if (instance && hasManagedWorldState(instance)) return await stopManagedInstanceWorlds(instance, runtime, stale)
     const cavesRef = await resolveCavesContainerRef(instanceId)
     if (stale()) return false
     const masterRef = await resolveInstanceContainerRef(instanceId)
@@ -1492,6 +1562,11 @@ export async function stopInstanceContainer(instanceId: string, expectedEpoch?: 
 }
 
 export async function removeInstanceContainer(instanceId: string): Promise<void> {
+  const instance = await getGameInstanceById(instanceId)
+  if (instance && hasManagedWorldState(instance)) {
+    if (!await stopInstanceContainer(instanceId)) throw new Error('世界清理被新操作替换，实例删除已中止')
+    return
+  }
   // 删除实例同样要作废等待中的洞穴启动任务，否则它会把分片又拉回来
   bumpCavesStartGeneration(instanceId)
   stopLogFollow(instanceId)
@@ -1520,10 +1595,21 @@ async function resolveConsoleCommandContainerRef(
   instanceId: string,
   shard: ConsoleCommandShard,
 ): Promise<ContainerRef | undefined> {
+  worldIdSchema.parse(shard)
+  const instance = await getGameInstanceById(instanceId)
+  const hasManifest = !!instance?.installPath && hasInstanceWorldManifest(instance.installPath)
+  if (hasManifest || instance?.lastStartupReport?.worlds) {
+    if (!instance?.installPath) throw new Error('实例安装目录不存在')
+    if (!hasManifest) throw new Error('世界清单缺失，无法确认命令目标')
+    const world = resolveInstanceWorld(instanceId, instance.installPath, shard)
+    if (!world.enabled) return undefined
+    return findRecordedWorldRef(getContainerRuntime(), instanceId, world.id, instance.lastStartupReport?.worlds?.[world.id])
+  }
   if (shard === 'caves') {
     return resolveCavesContainerRef(instanceId)
   }
-  return resolveInstanceContainerRef(instanceId)
+  if (shard === 'master') return resolveInstanceContainerRef(instanceId)
+  throw new Error('该实例不存在指定世界')
 }
 
 export async function sendInstanceContainerCommand(
@@ -1536,7 +1622,9 @@ export async function sendInstanceContainerCommand(
   if (!trimmed) {
     return { ok: false, message: '命令不能为空' }
   }
-  const ref = await resolveConsoleCommandContainerRef(instanceId, shard)
+  let ref: ContainerRef | undefined
+  try { ref = await resolveConsoleCommandContainerRef(instanceId, shard) }
+  catch (error) { return { ok: false, message: error instanceof Error ? error.message : '无法解析世界目标' } }
   if (!ref) {
     return {
       ok: false,
@@ -1545,7 +1633,7 @@ export async function sendInstanceContainerCommand(
   }
   const runtime = getContainerRuntime()
   const inspect = await runtime.inspect(ref)
-  if (!inspect.running) {
+  if (!inspect.running || inspect.probeFailed || inspect.restarting) {
     return {
       ok: false,
       message: shard === 'caves' ? '洞穴分片未运行，无法发送命令' : '实例未运行，无法发送命令',
@@ -1555,7 +1643,7 @@ export async function sendInstanceContainerCommand(
   // 面板自己的周期查询（在线人数 / 名单）传 silent：它们不是用户发的命令，
   // 不该每隔几十秒就往控制台里塞一条命令行回显
   if (!options?.silent) {
-    instanceConsoleLogStore.appendSystem(instanceId, `> ${trimmed}`, shard)
+    instanceConsoleLogStore.appendSystem(instanceId, `> ${trimmed}`, shard === 'master' || shard === 'caves' ? shard : null, shard)
   }
   if (result.exitCode !== 0) {
     return { ok: false, message: result.output || '命令发送失败' }
@@ -1615,6 +1703,29 @@ async function acceptInstanceStart(app: FastifyInstance, input: Parameters<typeo
     if (input.source !== 'manual') return { ok: false, message: '内存保护停止后只能由用户手动启动或重启' }
     if (!instance.lastStartupReport?.protectionStop?.cleanupCompleted) return { ok: false, message: '保护停机清理未完成，请先再次停止实例' }
   }
+  if (hasInstanceWorldManifest(input.installPath) || instance.lastStartupReport?.worlds) {
+    if (input.target && input.target !== 'all') return { ok: false, message: '多世界实例请使用启动全部世界' }
+    try {
+      const worlds = readStartupWorlds(instance)
+      const blocked = await checkWorldStart(instance, worlds, input.source === 'manual')
+      if (blocked) return { ok: false, message: blocked }
+      if (cancelled()) return { ok: false, message: '启动请求已取消' }
+      const generation = bumpCavesStartGeneration(instance.id)
+      const task = createStartupTask(instance.id)
+      task.snapshot.target = 'all'
+      task.snapshot.settings = resolveInstanceResourceSettings(instance.resourceConfig)
+      initializeStartupWorlds(task, worlds)
+      await persistStartupTask(task)
+      if (instance.runtimeFailureKind === 'memory_protection') await updateGameInstanceRuntime(instance.id, {
+        runtimeFailureKind: null, runtimeWarning: null, whereStartupTaskId: task.snapshot.taskId,
+      })
+      queueManagedWorldStart(app, instance, task, generation)
+      return { ok: true, accepted: true, taskId: task.snapshot.taskId }
+    }
+    catch (error) { return { ok: false, message: error instanceof Error ? error.message : '无法核对世界清单' } }
+  }
+  try { assertLegacyWorldLayout(input.installPath) }
+  catch (error) { return { ok: false, message: error instanceof Error ? error.message : '无法核对世界清单' } }
   const target = input.target ?? 'all'
   const runtime = getContainerRuntime()
   const masterRef = await runtime.findByName(buildMasterContainerName(instance.id))
@@ -1684,6 +1795,31 @@ async function acceptInstanceStart(app: FastifyInstance, input: Parameters<typeo
   return { ok: true, accepted: true, taskId: task.snapshot.taskId }
 }
 
+function queueManagedWorldStart(app: FastifyInstance, instance: DbGameInstance, task: StartupTask, generation: number) {
+  enqueueStartupTask(task, async () => {
+    await withInstanceContentActivity(instance.id, () => runPreparedWorldStart(app, instance, task, {
+      cancelled: () => !isCurrentCavesStartGeneration(instance.id, generation) || memoryProtectionInFlight.has(instance.id),
+      probe: (ref, id, remote, context) => queryStartupShard(ref, instance.id, id, context.signal, remote, context.deadline),
+      luaFailure: world => findManagedWorldLuaFailure(instance.id, instance.installPath!, world, task.snapshot.worlds?.[world.id]?.startedAt),
+      protectOom: async id => {
+        const current = await getGameInstanceById(instance.id)
+        if (!current || !isCurrentCavesStartGeneration(instance.id, generation)) return
+        const worlds = task.snapshot.worlds!
+        await protectInstanceMemory(app, current, { code: 'oom', message: `${worlds[id]!.displayName}发生 OOM，已保护停止${worlds[id]!.role === 'master' ? '全部世界' : '该世界'}`,
+          master: task.snapshot.master.resources ?? null, caves: task.snapshot.caves.resources ?? null,
+          worlds: Object.fromEntries(Object.entries(worlds).map(([key, world]) => [key, world.resources ?? null])), host: await sampleHostResources(getContainerRuntime()) },
+        undefined, worlds[id]!.role === 'master' ? 'instance' : { worldId: id })
+      },
+      onStarted: (world, ref) => startManagedWorldLogFollow(instance.id, ref, world),
+    }))
+    if (isCurrentCavesStartGeneration(instance.id, generation)) {
+      const ready = Object.entries(task.snapshot.worlds ?? {}).filter(([, world]) => world.enabled && world.state === 'ready').map(([id]) => id)
+      const current = await getGameInstanceById(instance.id)
+      if (current?.lastStartupReport?.taskId === task.snapshot.taskId) void scheduleWorldSeedProbes(current, ready)
+    }
+  })
+}
+
 /** 面板重启后继续原来的等待预算，不能再给卡住的世界一个完整的新超时。 */
 export async function recoverInstanceStartup(app: FastifyInstance, instance: NonNullable<Awaited<ReturnType<typeof getGameInstanceById>>>) {
   if (instance.runtimeFailureKind === 'memory_protection' || (instance.lastStartupReport?.caves.protectionStop && instance.lastStartupReport.target !== 'master')) return
@@ -1692,6 +1828,10 @@ export async function recoverInstanceStartup(app: FastifyInstance, instance: Non
   const generation = bumpCavesStartGeneration(instance.id, report.target ?? 'all')
   const task = createStartupTask(instance.id, report)
   task.snapshot.settings ??= resolveInstanceResourceSettings(instance.resourceConfig)
+  if (report.worlds) {
+    queueManagedWorldStart(app, instance, task, generation)
+    return
+  }
   if (report.phase === 'queued') {
     queuePreparedStart(app, { instanceId: instance.id, gameCode: instance.gameCode, installPath: instance.installPath, instanceName: instance.name, gamePort: instance.gamePort }, task, generation)
     return

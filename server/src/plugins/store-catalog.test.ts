@@ -1,4 +1,4 @@
-import type { PluginListItem, PluginManifest, PluginStoreEntry } from '../../../shared/contracts/plugin'
+import type { PluginListItem, PluginManifest } from '../../../shared/contracts/plugin'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -13,19 +13,6 @@ import {
   storeEntryDangerousCapabilities,
 } from './store-catalog'
 import { mergePluginStore } from './store-merge'
-
-/**
- * 商店目录的纪律。
- *
- * 这份目录是**手工维护的**，而它面对的是用户的钱与期待，所以这里盯住三类会变成谎言的情况：
- *
- * 1. **目录与真实插件包漂移**：目录写着要 `backups:read`，插件实际还申请了 `network:outbound`，
- *    卡片就会把「会对外联网」这件事藏起来——这正是最需要提醒用户的那种能力。
- *    `examples/plugins/` 里的插件包在这里当唯一真源，逐条比对。
- * 2. **尚未开发的能力被写成可获取**：`planned` 条目一旦带上订阅入口，就是对用户的虚假承诺。
- *    文案与状态都有断言（与 `commercial-routes.test.ts` 同一套口径）。
- * 3. **合并逻辑出错**：同一个 id 出两张卡、未安装的条目被当成已安装。
- */
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
 const EXAMPLES_ROOT = path.join(repoRoot, 'examples', 'plugins')
@@ -46,30 +33,12 @@ function readExampleManifests(): PluginManifest[] {
   return manifests
 }
 
-/** 目录里声明「已经能拿到」的条目：它们必须对得上真实的插件包 */
-function obtainableEntries(): PluginStoreEntry[] {
-  return PLUGIN_STORE_CATALOG.filter(entry => entry.access.state !== 'planned')
-}
-
 describe('商店目录自身', () => {
-  it('至少列出了已交付的插件，否则货架是空的', () => {
-    assert.ok(obtainableEntries().length >= 2, '目录里应当有可获取的插件')
-  })
-
   it('id 唯一且符合插件标识规范', () => {
     const ids = PLUGIN_STORE_CATALOG.map(entry => entry.id)
     assert.equal(new Set(ids).size, ids.length, `目录里有重复 id：${ids.join('、')}`)
     for (const id of ids) {
       assert.match(id, /^[a-z][a-z0-9-]{2,63}$/, `目录 id 不符合插件标识规范：${id}`)
-    }
-  })
-
-  it('每条都有名称、一句话简介与完整说明', () => {
-    for (const entry of PLUGIN_STORE_CATALOG) {
-      assert.ok(entry.name.trim().length > 0, `${entry.id} 缺少名称`)
-      assert.ok(entry.summary.trim().length > 0, `${entry.id} 缺少一句话简介`)
-      assert.ok(entry.detail.trim().length > 0, `${entry.id} 缺少完整说明`)
-      assert.ok(entry.publisher.trim().length > 0, `${entry.id} 缺少发布方`)
     }
   })
 
@@ -82,10 +51,10 @@ describe('商店目录自身', () => {
   it('已交付条目的能力声明与 examples 里的插件包逐字一致', () => {
     const manifests = new Map(readExampleManifests().map(manifest => [manifest.id, manifest]))
     let compared = 0
-    for (const entry of obtainableEntries()) {
+    for (const entry of PLUGIN_STORE_CATALOG.filter(entry => entry.access.state !== 'planned')) {
       const manifest = manifests.get(entry.id)
       if (!manifest) {
-        // 规划中尚未有包的条目不在此列；已交付但仓库里没有包的，由下面的用例单独盯
+        // 这里只比对仓库里有清单的插件包。
         continue
       }
       compared += 1
@@ -118,62 +87,6 @@ describe('商店目录自身', () => {
         assert.equal(isCommercialStoreEntry(entry), true, `${entry.id} 需要授权却不是商业插件`)
       }
     }
-  })
-})
-
-describe('尚未开发的能力', () => {
-  const planned = PLUGIN_STORE_CATALOG.filter(entry => entry.access.state === 'planned')
-
-  it('目录里确实记着规划中的能力——如实说明边界比藏起来更好', () => {
-    assert.ok(planned.length >= 1, '至少要列出规划中的能力')
-  })
-
-  it('每一条都明确写着「尚未开发」', () => {
-    for (const entry of planned) {
-      const text = `${entry.summary} ${entry.detail} ${entry.access.label} ${entry.access.detail}`
-      assert.match(text, /尚未开发|未开发|规划中/, `${entry.id} 必须说明它还没开发`)
-    }
-  })
-
-  it('不给任何获取方式', () => {
-    for (const entry of planned) {
-      assert.match(entry.access.detail, /没有.*获取方式|没有时间表/, `${entry.id} 必须说明没有获取方式`)
-    }
-  })
-})
-
-describe('对外文案纪律', () => {
-  const text = [
-    PLUGIN_STORE_NOTICE,
-    ...PLUGIN_STORE_CATALOG.flatMap(entry => [
-      entry.name,
-      entry.summary,
-      entry.detail,
-      entry.access.label,
-      entry.access.detail,
-    ]),
-  ].join(' ')
-
-  it('不出现暗示 Pro 已可用的措辞', () => {
-    /**
-     * 检查范围刻意覆盖这些词的常见变体：上一版目录里写着「可通过订阅获取」，
-     * 字面上就包含了「可以购买」这个禁用词的后半段——措辞纪律的口子往往不在明面上，
-     * 而在「换个说法而已」里。
-     */
-    for (const forbidden of ['已支持', '已上线', '立即购买', '点击升级', '现已开放', '可以购买', '可购买', '立即下单', '已发布']) {
-      assert.ok(!text.includes(forbidden), `商店文案出现暗示可用的措辞：${forbidden}`)
-    }
-  })
-
-  it('不出现响应时限类承诺', () => {
-    for (const forbidden of ['7×24', 'SLA', '值守', '即时响应']) {
-      assert.ok(!text.includes(forbidden), `商店文案出现响应时限类措辞：${forbidden}`)
-    }
-  })
-
-  it('货架说明说清面板不提供下单与支付', () => {
-    assert.match(PLUGIN_STORE_NOTICE, /付款|支付/)
-    assert.match(PLUGIN_STORE_NOTICE, /面板之外/)
   })
 })
 

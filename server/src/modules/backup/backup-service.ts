@@ -3,7 +3,16 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { DST_CLUSTER_NAME, DST_CONF_DIR, DST_STORAGE_DIR } from '../../infra/game-adapter/dst/constants'
 import { loadServerConfig } from '../../shared/config'
-import { createDirectoryArchive, extractArchive, replaceDirectory } from '../../infra/backup/archive'
+import { createDirectoryArchive, extractArchive } from '../../infra/backup/archive'
+import { assertInstanceRuntimeStopped } from '../../infra/container/instance-stopped'
+import { archiveWorldDefinitions, readArchiveWorlds, readArchiveMods } from '../../infra/game-adapter/dst/world-archive'
+import { assertArchivePortsAvailable } from './world-archive'
+import { beginContentTransaction, rollbackContentSnapshot, makeModRecord } from '../../shared/instance-content/state'
+import { isDstWorkshopModPresent } from '../../infra/game-adapter/dst/mod-download'
+import { markContentRecoveryFailed } from '../../shared/instance-content/operation'
+import { withDstPortOperation } from '../../shared/instance/dst-port-operation'
+import { listInstanceMods, replaceInstanceModRecords } from '../../shared/db'
+import { readServerIni } from '../../infra/game-adapter/dst/server-ini'
 import {
   getGameInstanceById,
   getSystemBackupSettings,
@@ -45,6 +54,8 @@ function formatTimestampForFile(date: Date): string {
 /** 打包时点的分片结构快照（恢复前用于提示结构差异） */
 function snapshotShards(storageRoot: string): string | null {
   const clusterRoot = path.join(storageRoot, DST_CONF_DIR, DST_CLUSTER_NAME)
+  const registry = readArchiveWorlds(clusterRoot)
+  if (registry.source === 'manifest') return JSON.stringify({ version: 1, worlds: archiveWorldDefinitions(clusterRoot), unmanaged: registry.unmanaged.map(world => world.directory) })
   const shards: string[] = []
   if (fs.existsSync(path.join(clusterRoot, 'Master'))) {
     shards.push('master')
@@ -84,7 +95,7 @@ export interface CreateInstanceBackupResult {
  */
 export async function createInstanceBackup(options: CreateInstanceBackupOptions): Promise<CreateInstanceBackupResult> {
   try {
-    return await withInstanceArchiveOperationLock(options.instanceId, () => createInstanceBackupUnlocked(options))
+    return await withInstanceArchiveOperationLock(options.instanceId, () => createInstanceBackupUnlocked(options), { description: '备份存档' })
   }
   catch (error) {
     if (error instanceof InstanceArchiveBusyError) {
@@ -117,6 +128,9 @@ export async function createInstanceBackupUnlocked(options: CreateInstanceBackup
     return { ok: false, message: '实例尚未生成存档目录，无法备份（首次启动实例后即可备份）' }
   }
 
+  let structure: string | null
+  try { structure = snapshotShards(storageRoot) }
+  catch (error) { return { ok: false, message: error instanceof Error ? error.message : '读取世界结构失败' } }
   if (saveBeforeArchive && instance.status === 'running') {
     try {
       await saveRoomConfirmed(instanceId, path.dirname(storageRoot), resolveInstanceResourceSettings(instance.resourceConfig).shardReadyWaitSec)
@@ -159,7 +173,7 @@ export async function createInstanceBackupUnlocked(options: CreateInstanceBackup
     note,
     kind,
     status: 'completed',
-    shards: snapshotShards(storageRoot),
+    shards: structure,
     createdBy,
   })
 
@@ -239,13 +253,14 @@ export async function restoreInstanceBackup(options: RestoreInstanceBackupOption
 
   const instanceId = record.instanceId
   try {
-    return await withInstanceArchiveOperationLock(instanceId, () => restoreInstanceBackupLocked(app, record, instanceId))
+    const instance = await getGameInstanceById(instanceId)
+    return await withDstPortOperation(instance?.nodeId ?? 'local-node', () => withInstanceArchiveOperationLock(instanceId, () => restoreInstanceBackupLocked(app, record, instanceId)))
   }
   catch (error) {
     if (error instanceof InstanceArchiveBusyError) {
       return { ok: false, message: error.message }
     }
-    throw error
+    return { ok: false, message: error instanceof Error ? error.message : '恢复存档失败' }
   }
 }
 
@@ -263,6 +278,7 @@ async function restoreInstanceBackupLocked(
   if (instance.status === 'running') {
     return { ok: false, message: '实例运行中，必须先停止实例再恢复存档' }
   }
+  await assertInstanceRuntimeStopped(instanceId)
 
   const storageRoot = resolveInstanceStorageRoot(instanceId, instance.installPath)
   const installPath = path.dirname(storageRoot)
@@ -304,7 +320,32 @@ async function restoreInstanceBackupLocked(
   }
 
   try {
-    replaceDirectory(storageRoot, prepared)
+    const cluster = path.join(prepared, DST_CONF_DIR, DST_CLUSTER_NAME)
+    const worlds = readArchiveWorlds(cluster)
+    await assertInstanceRuntimeStopped(instanceId, worlds.worlds.map(world => world.id))
+    await assertArchivePortsAvailable(cluster, instance)
+    const primary = worlds.worlds.find(world => world.role === 'master')
+    const ini = primary && path.join(cluster, primary.directory, 'server.ini')
+    const gamePort = ini && fs.existsSync(ini) ? readServerIni(fs.readFileSync(ini, 'utf8')).serverPort : instance.gamePort
+    const transaction = await beginContentTransaction(instanceId, installPath)
+    try {
+      const previous = new Map((await listInstanceMods(instanceId)).map(mod => [mod.workshopId, mod]))
+      const mods = readArchiveMods(cluster).map((mod, index) => {
+        const present = isDstWorkshopModPresent(installPath, mod.workshopId)
+        return makeModRecord(instanceId, mod.workshopId, { ...previous.get(mod.workshopId), enabled: mod.enabled, loadOrder: index,
+          config: JSON.stringify(mod.configurationOptions), installStatus: present ? 'ready' : 'pending', downloadIntent: null,
+          installError: present ? null : '备份不包含 Mod 文件，请在 Mod 页面补齐' })
+      })
+      await transaction.prepareDirectory(prepared, storageRoot)
+      transaction.apply()
+      replaceInstanceModRecords(instanceId, mods, gamePort ?? instance.gamePort, null)
+      transaction.commit()
+    }
+    catch (error) {
+      try { transaction.rollback(rollbackContentSnapshot) }
+      catch { markContentRecoveryFailed(instanceId, true) }
+      throw error
+    }
   }
   catch (error) {
     fs.rmSync(stagingRoot, { recursive: true, force: true })

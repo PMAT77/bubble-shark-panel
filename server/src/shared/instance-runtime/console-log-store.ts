@@ -9,6 +9,7 @@ export interface ConsoleLogLine {
   at: string
   /** 游戏容器日志来源分片；系统消息在可识别时也会标注 */
   shard?: ConsoleLogShard | null
+  worldId?: string
 }
 
 type LogListener = (line: ConsoleLogLine) => void
@@ -71,12 +72,16 @@ class InstanceConsoleLogStore {
     }
   }
 
-  appendSystem(instanceId: string, text: string, shard?: ConsoleLogShard | null) {
-    this.pushLine(instanceId, 'system', text, shard ?? null)
+  appendSystem(instanceId: string, text: string, shard?: ConsoleLogShard | null, worldId?: string) {
+    this.pushLine(instanceId, 'system', text, shard ?? null, worldId)
   }
 
   appendDockerLine(instanceId: string, text: string, shard: ConsoleLogShard) {
     this.pushLine(instanceId, 'stdout', text, shard)
+  }
+
+  appendWorldLine(instanceId: string, text: string, worldId: string) {
+    this.pushLine(instanceId, 'stdout', text, worldId === 'master' || worldId === 'caves' ? worldId : null, worldId)
   }
 
   private pushLine(
@@ -84,6 +89,7 @@ class InstanceConsoleLogStore {
     stream: ConsoleLogStream,
     text: string,
     shard: ConsoleLogShard | null,
+    worldId?: string,
   ) {
     const line: ConsoleLogLine = {
       id: ++this.seq,
@@ -91,6 +97,7 @@ class InstanceConsoleLogStore {
       text,
       at: new Date().toISOString(),
       shard,
+      ...(worldId ? { worldId } : {}),
     }
     let rows = this.logs.get(instanceId)
     if (!rows) {

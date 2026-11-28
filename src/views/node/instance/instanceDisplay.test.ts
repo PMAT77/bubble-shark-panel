@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { InstanceItem } from '@/api/modules/instance'
-import { getInstanceState, resolveRuntimeReadinessView } from './instanceDisplay.ts'
+import { getInstanceListStatus, getInstanceState, resolveRuntimeReadinessView } from './instanceDisplay.ts'
 import type { InstanceStartupSnapshot } from '@/api/modules/instance'
 
 const NOW = Date.parse('2026-10-02T12:00:00.000Z')
@@ -38,6 +38,22 @@ describe('resolveRuntimeReadinessView', () => {
     const instance = makeInstance({ runtimeReadyAt: '2026-10-02T11:58:00.000Z', startup })
     assert.equal(getInstanceState(instance).label, '启动中')
     assert.equal(resolveRuntimeReadinessView(instance, NOW)?.label, '洞穴加载中（已等待 150 秒，本阶段剩余 250 秒）')
+    assert.equal(getInstanceListStatus(instance, NOW).label, '洞穴加载中')
+    assert.match(getInstanceListStatus(instance, NOW).readinessDetail ?? '', /本阶段剩余 250 秒/)
+  })
+  it('实例列表对同一部分启动失败只生成一个标签，并保留诊断详情', () => {
+    const diagnosis = { code: 'world_start_failed', message: '地上2启动失败：UDP 20000 已占用' }
+    const startup = {
+      status: 'failed', phase: 'failed', diagnosis,
+      master: { state: 'ready', memoryPeakMb: null }, caves: { state: 'disabled', memoryPeakMb: null },
+      worlds: {
+        master: { displayName: '主世界', enabled: true, state: 'ready', role: 'master', kind: 'surface', memoryPeakMb: null },
+        'world-two': { displayName: '地上2', enabled: true, state: 'failed', role: 'secondary', kind: 'surface', memoryPeakMb: null, diagnosis },
+      },
+    } as InstanceStartupSnapshot
+    assert.deepEqual(getInstanceListStatus(makeInstance({ startup })), {
+      label: '主世界运行中 · 部分世界启动失败', tone: 'warning', readinessDetail: undefined, diagnosis: diagnosis.message,
+    })
   })
   it('历史启动失败不会覆盖停止状态或后来的安装失败', () => {
     const startup = { status: 'failed' } as InstanceStartupSnapshot

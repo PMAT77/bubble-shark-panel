@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { worldDirectorySchema } from '../../../../../shared/contracts/world'
 import {
   DST_CLUSTER_NAME,
   DST_CONF_DIR,
@@ -166,7 +167,8 @@ export function ensureDstLayout(installPath: string, input: EnsureDstClusterInpu
   return { ok: true }
 }
 
-export function buildDstLaunchArgs(storageRoot: string, shardFolder: 'Master' | 'Caves' = 'Master'): string[] {
+export function buildDstLaunchArgs(storageRoot: string, shardFolder = 'Master'): string[] {
+  worldDirectorySchema.parse(shardFolder)
   return [
     '-persistent_storage_root',
     storageRoot,

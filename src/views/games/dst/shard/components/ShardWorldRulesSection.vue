@@ -15,7 +15,7 @@ import {
 const props = defineProps<{
   shard: 'master' | 'caves'
   /** 分片目录名（Master/Caves），预留展示用 */
-  shardFolder?: 'Master' | 'Caves'
+  shardFolder?: string
   configTab?: DstWorldConfigTab
   disabled?: boolean
 }>()

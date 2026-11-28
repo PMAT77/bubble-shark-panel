@@ -34,15 +34,22 @@ const groups = computed(() => {
   if (!roster) {
     return []
   }
+  if (roster.worlds) return Object.entries(roster.worlds).map(([id, snapshot]) => ({
+    shard: id, label: snapshot.world.displayName, running: snapshot.running, runtimeUnknown: !!snapshot.runtimeUnknown,
+    queried: snapshot.players !== null, players: roster.players.filter(player => (player.worldId ?? player.shard) === id),
+    count: snapshot.count, unlistedCount: snapshot.unlistedCount,
+  }))
   const shards: PlayerShard[] = roster.shards.caves.configured ? ['master', 'caves'] : ['master']
   return shards.map(shard => ({
     shard,
     label: SHARD_LABELS[shard],
     running: roster.shards[shard].running,
+    runtimeUnknown: !!roster.shards[shard].runtimeUnknown,
     queried: roster.shards[shard].players !== null,
     players: roster.players.filter(player => player.shard === shard),
     /** 有人却列不出来的数量：游戏没给出可用 ID */
     unlistedCount: roster.shards[shard].unlistedCount,
+    count: roster.shards[shard].count,
   }))
 })
 
@@ -53,11 +60,11 @@ const emptyDescription = computed(() => {
   if (!roster) {
     return '正在获取在线玩家…'
   }
-  if (!roster.running) {
-    return '房间未运行，启动后即可在这里看到在线玩家'
-  }
   if (roster.partial) {
     return '这次没能取到完整的在线玩家，稍后会自动重试'
+  }
+  if (!roster.running) {
+    return '房间未运行，启动后即可在这里看到在线玩家'
   }
   if (roster.unlistedPlayerCount > 0) {
     // 人数与实例详情页同源（游戏侧读数）：这里确实有人，只是拿不到可列的 ID
@@ -90,18 +97,15 @@ function displayId(player: PlayerOnlineEntry): string {
             <h3 class="text-sm font-medium">
               {{ group.label }}
             </h3>
-            <NTag size="tiny" :bordered="false" :type="group.running ? 'success' : 'default'">
-              {{ group.running ? '运行中' : '未运行' }}
+            <NTag size="tiny" :bordered="false" :type="group.runtimeUnknown ? 'warning' : group.running ? 'success' : 'default'">
+              {{ group.runtimeUnknown ? '状态未知' : group.running ? '运行中' : '未运行' }}
             </NTag>
             <span class="text-xs text-muted-foreground">
-              {{ group.players.length }} 人在线
+              {{ group.queried ? `${group.count ?? group.players.length} 人在线` : '人数未知' }}
             </span>
           </header>
 
-          <p v-if="!group.running" class="text-xs text-muted-foreground">
-            {{ group.label }}的分片没有运行，这个世界的玩家列表暂时看不到。
-          </p>
-          <p v-else-if="!group.queried" class="text-xs text-muted-foreground">
+          <p v-if="group.runtimeUnknown || group.running && !group.queried" class="text-sm text-muted-foreground">
             这次没取到{{ group.label }}的玩家列表，稍后会自动重试。
           </p>
           <p v-else-if="group.players.length === 0 && group.unlistedCount > 0" class="text-xs text-muted-foreground">
@@ -114,7 +118,7 @@ function displayId(player: PlayerOnlineEntry): string {
           <ul v-else class="flex flex-col gap-2">
             <li
               v-for="player in group.players"
-              :key="player.kuId"
+              :key="player.key"
               class="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2"
             >
               <div class="min-w-0">
@@ -132,7 +136,7 @@ function displayId(player: PlayerOnlineEntry): string {
                 </p>
               </div>
               <NSpace :size="8" class="flex-wrap">
-                <NButton size="small" :disabled="acting" @click="emit('kick', player)" v-if="hasPermission('player:kick')">
+                <NButton size="small" :disabled="acting || !player.kuId" @click="emit('kick', player)" v-if="hasPermission('player:kick')">
                   踢出
                 </NButton>
                 <NButton size="small" type="error" secondary :disabled="acting || !player.kleiAccount" @click="emit('ban', player)" v-if="hasPermission('player:ban')">

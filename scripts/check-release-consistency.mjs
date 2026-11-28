@@ -18,7 +18,6 @@ const requiredReferences = new Map([
   ['panel.env.example', [unifiedImage]],
   ['server/src/shared/config/index.ts', [unifiedImage]],
   ['scripts/dev-compose.ts', [`:${tag}'`]],
-  ['scripts/install-linux-smoke.sh', [tag]],
   // 开发栈准备脚本的镜像兜底默认值：曾停在 v0.2.0 却不在本清单里，无人发现
   ['server/scripts/ensure-steamcmd-image.ts', [unifiedImage]],
   ['README.md', [tag]],

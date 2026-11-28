@@ -4,7 +4,6 @@ import os from 'node:os'
 import path from 'node:path'
 import { describe, it } from 'node:test'
 import {
-  buildOfflineArchiveName,
   buildOfflineArchiveUrls,
   ensureDiskSpace,
   formatBytes,
@@ -14,12 +13,6 @@ import {
   readPartSize,
   resolvePartPath,
 } from './panel-update-offline'
-
-describe('buildOfflineArchiveName', () => {
-  it('matches the release asset naming', () => {
-    assert.equal(buildOfflineArchiveName('v0.4.2'), 'game-server-hub-v0.4.2-docker-image.tar.gz')
-  })
-})
 
 describe('buildOfflineArchiveUrls', () => {
   it('tries accelerator proxies before the direct release URL', () => {

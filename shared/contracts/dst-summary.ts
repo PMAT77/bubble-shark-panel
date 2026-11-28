@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { clusterNetworkModeSchema } from './cluster'
 import { instanceSummaryItemSchema } from './instance'
 import { shardContainerStatusSchema } from './shard'
+import { worldRuntimeViewSchema } from './world'
 
 /**
  * DST 列表页的**按模块投影**。
@@ -30,6 +31,7 @@ export const dstRoomSummarySchema = z.object({
    * 配置异常）本来就需要它，跨投影取值会让"房间页只需要 room:read"这件事不成立。
    */
   cavesConfigured: z.boolean().nullable(),
+  enabledWorldCount: z.number().int().nonnegative().optional(),
   onlinePlayerCount: z.number().int().nonnegative().nullable(),
   maxPlayers: z.number().int().min(1).max(64).nullable(),
   error: nullableSummaryErrorSchema,
@@ -44,6 +46,7 @@ export const dstWorldShardSummarySchema = z.object({
 export type DstWorldShardSummaryDto = z.infer<typeof dstWorldShardSummarySchema>
 
 export const dstWorldSummarySchema = z.object({
+  worlds: z.array(worldRuntimeViewSchema).optional(),
   clusterShardEnabled: z.boolean().nullable(),
   master: dstWorldShardSummarySchema.nullable(),
   caves: dstWorldShardSummarySchema.nullable(),

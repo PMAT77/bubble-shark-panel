@@ -7,7 +7,9 @@ import {
   mapRefreshPayloadSchema,
   type MapDto,
 } from '../../../../shared/contracts/map'
-import type { ShardId } from '../../../../shared/contracts/shard'
+import type { WorldId } from '../../../../shared/contracts/world'
+import type { DbGameInstance } from '../../shared/db'
+import { hasInstanceWorldManifest, resolveInstanceWorld } from '../../infra/game-adapter/dst/world-registry'
 import { resolveLocalDstInstance } from '../../shared/dst/local-dst-instance'
 import { loadServerConfig } from '../../shared/config'
 import { instanceConsoleLogStore } from '../../shared/instance-runtime/console-log-store'
@@ -15,7 +17,6 @@ import { businessError, success } from '../../shared/http/response'
 import { authorizeInstance } from '../system/auth'
 import {
   ensureContainerRuntimeReady,
-  isCavesContainerRunning,
   isInstanceContainerRunning,
   sendInstanceContainerCommand,
 } from '../instance/container-lifecycle'
@@ -40,10 +41,15 @@ function resolvePanelDbPath(): string {
   return loadServerConfig().dbPath
 }
 
-async function isShardRunning(instanceId: string, shard: ShardId): Promise<boolean> {
-  return shard === 'caves'
-    ? isCavesContainerRunning(instanceId)
-    : isInstanceContainerRunning(instanceId)
+async function isShardRunning(instanceId: string, shard: WorldId): Promise<boolean> {
+  return isInstanceContainerRunning(instanceId, shard)
+}
+
+function resolveTarget(instance: Pick<DbGameInstance, 'id' | 'lastStartupReport'> & { installPath: string }, target: { shard?: string, worldId?: string }): WorldId {
+  if (instance.lastStartupReport?.worlds && !hasInstanceWorldManifest(instance.installPath)) throw new Error('世界清单缺失，无法确认完整世界集合')
+  const id = target.worldId ?? target.shard!
+  if (target.worldId || hasInstanceWorldManifest(instance.installPath)) return resolveInstanceWorld(instance.id, instance.installPath, id).id
+  return id
 }
 
 /**
@@ -59,8 +65,9 @@ function createMapService(): MapService {
     // silent：这不是用户发的命令，不该每隔一会儿就往控制台里塞一条命令行回显
     sendCommand: (instanceId, shard, command) =>
       sendInstanceContainerCommand(instanceId, command, shard, { silent: true }),
-    readLogLines: (instanceId, afterId) => instanceConsoleLogStore
+    readLogLines: (instanceId, afterId, worldId) => instanceConsoleLogStore
       .listLogs(instanceId, afterId)
+      .filter(line => (line.worldId ?? line.shard) === worldId)
       .map(line => line.text),
     currentLogId: instanceId => instanceConsoleLogStore.listLogs(instanceId).at(-1)?.id ?? 0,
   })
@@ -82,11 +89,12 @@ export function registerMapModule(app: FastifyInstance, deps: {
     if (authorized.error) {
       return authorized.error
     }
-    const resolved = await resolveLocalDstInstance(query.data.instanceId, request, { messages: RESOLVE_MESSAGES })
+    const resolved = await resolveLocalDstInstance(query.data.instanceId, request, { messages: RESOLVE_MESSAGES, ensureClusterDirectory: false })
     if (!resolved.ok) {
       return resolved.error
     }
-    return success(getService().getState(query.data.instanceId, query.data.shard), request)
+    try { return success(getService().getState(query.data.instanceId, resolveTarget(resolved.instance, query.data)), request) }
+    catch (error) { return businessError(error instanceof Error ? error.message : '世界目标无效', request) }
   })
 
   app.post('/app/instance/map/refresh', async (request): Promise<ApiSuccessResponse<MapDto> | ApiErrorResponse> => {
@@ -94,16 +102,19 @@ export function registerMapModule(app: FastifyInstance, deps: {
     if (!body.success) {
       return businessError('请求参数无效', request)
     }
-    const { instanceId, shard, force } = body.data
+    const { instanceId, force } = body.data
     // 生成地图会向运行中的世界下发导出命令（游戏要跑一遍 RLE 编码），属于写操作
     const authorized = await authorizeInstance(request, instanceId, 'world.map:generate')
     if (authorized.error) {
       return authorized.error
     }
-    const resolved = await resolveLocalDstInstance(instanceId, request, { messages: RESOLVE_MESSAGES })
+    const resolved = await resolveLocalDstInstance(instanceId, request, { messages: RESOLVE_MESSAGES, ensureClusterDirectory: false })
     if (!resolved.ok) {
       return resolved.error
     }
+    let shard: WorldId
+    try { shard = resolveTarget(resolved.instance, body.data) }
+    catch (error) { return businessError(error instanceof Error ? error.message : '世界目标无效', request) }
 
     /**
      * 实例是否在运行**在这里先判**，而不是丢给后台任务。
@@ -150,11 +161,14 @@ export function registerMapModule(app: FastifyInstance, deps: {
     if (authorized.error) {
       return reply.send(authorized.error)
     }
-    const resolved = await resolveLocalDstInstance(query.data.instanceId, request, { messages: RESOLVE_MESSAGES })
+    const resolved = await resolveLocalDstInstance(query.data.instanceId, request, { messages: RESOLVE_MESSAGES, ensureClusterDirectory: false })
     if (!resolved.ok) {
       return reply.send(resolved.error)
     }
-    const imagePath = resolveMapImagePath(resolvePanelDbPath(), query.data.instanceId, query.data.shard)
+    let worldId: WorldId
+    try { worldId = resolveTarget(resolved.instance, query.data) }
+    catch (error) { return reply.send(businessError(error instanceof Error ? error.message : '世界目标无效', request)) }
+    const imagePath = resolveMapImagePath(resolvePanelDbPath(), query.data.instanceId, worldId)
     if (!fs.existsSync(imagePath)) {
       return reply.status(404).send({ status: 1, error: '还没有这个分片的地形图' })
     }

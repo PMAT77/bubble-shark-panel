@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { InstanceItem } from '@/api/modules/instance'
-import type { ShardId, ShardListDto } from '@/api/modules/shard'
+import type { ShardId } from '@/api/modules/shard'
+import type { InstanceWorldOverview } from '@/api/modules/world-config'
 import apiShard from '@/api/modules/shard'
 import { NButton, NCard, NEmpty, NSpin, NTag } from 'naive-ui'
 import { computed, ref } from 'vue'
@@ -25,7 +26,8 @@ defineOptions({
 
 const props = defineProps<{
   instance: InstanceItem | null
-  shardList: ShardListDto | null
+  overview: InstanceWorldOverview | null
+  error?: string
   worldState?: InstanceWorldState | null
   loading?: boolean
 }>()
@@ -42,15 +44,16 @@ const startingShard = ref<ShardId | null>(null)
 const { auth: hasPermission } = useAppAuth()
 const canViewWorld = computed(() => hasPermission('world:read'))
 
-const cavesShard = computed(() => props.shardList?.shards.find(shard => shard.id === 'caves') ?? null)
+const legacyShards = computed(() => props.overview?.source === 'legacy' ? props.overview.data : null)
+const cavesShard = computed(() => legacyShards.value?.shards.find(shard => shard.id === 'caves') ?? null)
 
-const cavesEnabled = computed(() => props.shardList?.clusterShardEnabled === true)
+const cavesEnabled = computed(() => legacyShards.value?.clusterShardEnabled === true)
 const masterReady = computed(() => !!props.instance && isInstanceWorldReady(props.instance))
 
 function startDisabled(shard: ShardId) {
   const instance = props.instance
-  const info = props.shardList?.shards.find(item => item.id === shard)
-  return !instance || !!startingShard.value || isStartupActive(instance.startup)
+  const info = legacyShards.value?.shards.find(item => item.id === shard)
+  return !instance || !info || !!startingShard.value || isStartupActive(instance.startup)
     || instance.status === 'installing' || instance.status === 'pending_install'
     || info?.containerStatus === 'running' || (shard === 'caves' && (!cavesEnabled.value || !masterReady.value))
 }
@@ -81,21 +84,29 @@ const worldStateText = computed(() => {
   return seasonText ? `${dayText} · ${seasonText}` : dayText
 })
 
-function shardStatus(shardId: ShardId) {
-  const shard = props.shardList?.shards.find(item => item.id === shardId)
-  if (!shard) {
-    return null
+const worldCards = computed(() => {
+  const startup = props.instance?.startup
+  if (props.overview?.source === 'manifest') {
+    return props.overview.data.worlds.map(world => {
+      const snapshot = startup?.worlds?.[world.id]
+      const descriptor = resolveShardDisplayStatus(world, snapshot)
+      const connecting = snapshot?.state === 'loading' && startup?.phase === 'connecting' && startup.activeWorldId === world.id
+      return {
+        world, name: world.displayName,
+        label: !world.enabled ? '已停用' : connecting ? (snapshot.masterConfirmation === 'unknown' ? '连接状态待确认' : '验证连接中') : descriptor.label,
+        tone: world.enabled ? descriptor.tone : 'neutral' as const,
+        legacyId: null,
+        diagnosis: world.enabled ? snapshot?.diagnosis?.message : undefined,
+      }
+    })
   }
-  const descriptor = resolveShardDisplayStatus(shard, props.instance?.startup?.[shardId])
-  return {
-    shard,
-    descriptor,
-    tagType: statusTagType(descriptor.tone),
-  }
-}
-
-const masterView = computed(() => shardStatus('master'))
-const cavesView = computed(() => shardStatus('caves'))
+  return (legacyShards.value?.shards ?? []).map(world => {
+    const snapshot = startup?.[world.id]
+    const descriptor = resolveShardDisplayStatus(world, snapshot)
+    return { world, name: world.isMaster ? '地上' : '洞穴', label: descriptor.label, tone: descriptor.tone,
+      legacyId: world.id, diagnosis: snapshot?.diagnosis?.message }
+  })
+})
 
 function presetLabel(preset: string | null | undefined) {
   if (!preset) {
@@ -111,7 +122,7 @@ function presetLabel(preset: string | null | undefined) {
 }
 
 async function initCaves() {
-  if (!props.instance || initCavesLoading.value) {
+  if (!props.instance || !legacyShards.value || initCavesLoading.value) {
     return
   }
   initCavesLoading.value = true
@@ -138,8 +149,8 @@ function goWorldSettings() {
 <template>
   <NCard size="small">
     <h2 class="mb-4 text-base font-medium">世界概览</h2>
-    <NSpin v-if="loading && !shardList" class="block mx-auto my-6" />
-    <template v-else-if="instance && shardList">
+    <NSpin v-if="loading && !overview" class="block mx-auto my-6" />
+    <template v-else-if="instance && overview">
       <!--
         这一行始终占位：读数在刷新与轮询之间会短暂为空（实例未运行、查询失败或还没回来），
         用 v-if 把整行收掉会让卡片高度塌一下再弹回来。
@@ -151,45 +162,45 @@ function goWorldSettings() {
 
       <div class="world-overview-grid">
         <div
-          v-for="(view, index) in [masterView, cavesView]"
-          :key="view?.shard.id ?? index"
-          v-show="view"
+          v-for="view in worldCards"
+          :key="view.world.id"
           class="rounded-lg border border-border p-3 space-y-2"
         >
-          <template v-if="view">
-            <div class="flex items-center justify-between gap-2">
-              <h3 class="text-sm font-medium">{{ view.shard.isMaster ? '地上' : '洞穴' }}</h3>
-              <div class="flex flex-wrap items-center justify-end gap-2">
-                <NTag size="small" :bordered="false" :type="view.tagType">
-                  {{ view.descriptor.label }}
-                </NTag>
-                <NButton v-if="hasPermission('instance:lifecycle')" size="tiny" secondary
-                  :loading="startingShard === view.shard.id" :disabled="startDisabled(view.shard.id)"
-                  :title="view.shard.id === 'caves' && !masterReady ? '请先启动主世界并等待就绪' : undefined"
-                  @click="startShard(view.shard.id)">
-                  启动{{ view.shard.isMaster ? '地上' : '洞穴' }}
-                </NButton>
-              </div>
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="min-w-0 break-words text-sm font-medium">{{ view.name }}</h3>
+            <div class="flex flex-wrap items-center justify-end gap-2">
+              <NTag size="small" :bordered="false" :type="statusTagType(view.tone)" :title="view.diagnosis">
+                {{ view.label }}
+              </NTag>
+              <NButton v-if="view.legacyId && hasPermission('instance:lifecycle')" size="tiny" secondary
+                :loading="startingShard === view.legacyId" :disabled="startDisabled(view.legacyId)"
+                :title="view.legacyId === 'caves' && !masterReady ? '请先启动主世界并等待就绪' : undefined"
+                @click="startShard(view.legacyId)">
+                启动{{ view.name }}
+              </NButton>
             </div>
-            <dl class="text-sm text-muted-foreground space-y-1">
-              <div class="flex justify-between gap-2">
-                <dt>世界生成</dt>
-                <dd>{{ view.shard.worldGenerated ? '已生成' : '未生成' }}</dd>
-              </div>
-              <div class="flex justify-between gap-2">
-                <dt>地图预设</dt>
-                <dd class="min-w-0 break-words text-right">{{ presetLabel(view.shard.worldgenPreset) }}</dd>
-              </div>
-              <div class="flex justify-between gap-2">
-                <dt>游戏端口</dt>
-                <dd>{{ view.shard.serverPort ?? '—' }}</dd>
-              </div>
-            </dl>
-          </template>
+          </div>
+          <dl class="text-sm text-muted-foreground space-y-1">
+            <div class="flex justify-between gap-2">
+              <dt>世界生成</dt>
+              <dd>{{ view.world.worldGenerated ? '已生成' : '未生成' }}</dd>
+            </div>
+            <div class="flex justify-between gap-2">
+              <dt>地图预设</dt>
+              <dd class="min-w-0 break-words text-right">{{ presetLabel(view.world.worldgenPreset) }}</dd>
+            </div>
+            <div class="flex justify-between gap-2">
+              <dt>游戏端口</dt>
+              <dd>{{ view.world.serverPort ?? '—' }}</dd>
+            </div>
+          </dl>
         </div>
       </div>
 
-      <div v-if="!cavesEnabled" class="mt-3 rounded-md bg-muted/50 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
+      <div v-if="overview.source === 'manifest'" class="mt-3 flex justify-end">
+        <NButton size="tiny" secondary @click="goWorldSettings">世界设置</NButton>
+      </div>
+      <div v-else-if="!cavesEnabled" class="mt-3 rounded-md bg-muted/50 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
         <span class="text-xs text-muted-foreground">未开启洞穴</span>
         <NButton v-if="canViewWorld" size="tiny" secondary @click="goWorldSettings">
           世界设置
@@ -211,7 +222,7 @@ function goWorldSettings() {
         没有权限时这里必然是空的——写成"请稍后重试"会让人一直点刷新。
       -->
       <NEmpty
-        :description="canViewWorld ? '世界配置读取失败，请重试' : '无权查看世界配置'"
+        :description="canViewWorld ? error || '世界配置读取失败，请重试' : '无权查看世界配置'"
         size="small"
       />
     </template>

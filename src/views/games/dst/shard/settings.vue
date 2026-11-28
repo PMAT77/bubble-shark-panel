@@ -30,6 +30,10 @@ import {
 import { computed, h, onActivated, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import apiInstance from '@/api/modules/instance'
 import apiShard from '@/api/modules/shard'
+import apiWorld, { type WorldConfigList } from '@/api/modules/world-config'
+import type { WorldRegistryDto } from '../../../../../shared/contracts/world'
+import WorldManagementPanel from './components/WorldManagementPanel.vue'
+import ManagedWorldSettings from './components/ManagedWorldSettings.vue'
 import { keyboardTabProps } from '@/utils/keyboardTab'
 import { useHostMemoryGuidance } from '@/composables/useHostMemoryGuidance'
 import { useNarrowFormLayout } from '@/composables/useNarrowFormLayout'
@@ -43,6 +47,7 @@ import {
 import { isInstanceInstallingStatus } from '@/views/node/instance/instanceDisplay'
 import { resolveShardDisplayStatus, statusTagType } from '@/constants/statusDictionary'
 import { tryNotifyHostMemoryPressure } from '@/utils/hostMemoryPressure'
+import { apiErrorMessage } from '@/utils/apiErrorMessage'
 import { shardSavePayloadSchema } from '@/api/modules/shard'
 import {
   formatPortConflictDetail,
@@ -80,11 +85,15 @@ const { guidance: hostMemoryGuidance } = useHostMemoryGuidance()
 
 const instanceId = computed(() => String(route.params.instanceId ?? ''))
 const loading = ref(false)
+const configError = ref('')
 const activeSaveOperation = shallowRef<ShardSaveOperation | null>(null)
 const isSaving = computed(() => activeSaveOperation.value !== null)
 /** 「重置」按钮自身的 loading（重新拉取远端配置） */
 const resetting = ref(false)
 const shardList = ref<ShardListDto | null>(null)
+const registryView = ref<WorldRegistryDto | null>(null)
+const managedConfig = ref<WorldConfigList | null>(null)
+const managedDirty = ref(false)
 
 const saveAndRestartDisabled = computed(() =>
   isInstanceInstallingStatus(shardList.value?.instanceStatus),
@@ -130,8 +139,8 @@ const cavesForm = reactive({
   worldgenPreset: 'DST_CAVE' as CavesWorldgenPreset,
 })
 
-const pageTitle = computed(() => shardList.value
-  ? `世界设置 · ${shardList.value.instanceName}`
+const pageTitle = computed(() => managedConfig.value || shardList.value
+  ? `世界设置 · ${(managedConfig.value ?? shardList.value)!.instanceName}`
   : '世界设置')
 
 const savedDrafts = ref<Partial<Record<ShardId, WorldDraft>>>({})
@@ -150,7 +159,7 @@ function shardDirty(shard: ShardId, configOnly = false) {
   return worldDraftChanged(captureDraft(shard), savedDrafts.value[shard],
     Boolean(shardList.value?.shards.find(item => item.id === shard)?.worldGenerated), configOnly)
 }
-const formDirty = computed(() => shardDirty('master') || shardDirty('caves'))
+const formDirty = computed(() => managedDirty.value || shardDirty('master') || shardDirty('caves'))
 
 useUnsavedChangesGuard(formDirty)
 
@@ -180,7 +189,7 @@ const saveStatus = computed(() => {
 const masterSeedDisplay = computed(() => masterWorldSeed.value)
 const cavesSeedDisplay = computed(() => cavesWorldSeed.value)
 const readingShards = ref<ShardId[]>([])
-const { operation: maintenanceOperation, activeKey: maintenanceKey, busy: maintenanceBusy, submitting: maintenanceSubmitting, backupBefore, submit: submitMaintenance, continueWithoutBackup, recheck } = useWorldMaintenance(instanceId, () => hasPermission('world:reset') || hasPermission('world:rollback') || hasPermission('console:command'))
+const { operation: maintenanceOperation, activeKey: maintenanceKey, busy: maintenanceBusy, submitting: maintenanceSubmitting, backupBefore, submit: submitMaintenance, continueWithoutBackup, recheck } = useWorldMaintenance(instanceId, () => !managedConfig.value && (hasPermission('world:reset') || hasPermission('world:rollback') || hasPermission('console:command')))
 const seedModalVisible = ref(false)
 const seedConfirmName = ref('')
 const selectedSeed = ref<{ shard: ShardId, seed: string | null } | null>(null)
@@ -270,9 +279,19 @@ async function loadConfig() {
     return
   }
   loading.value = true
+  configError.value = ''
   const requestedInstanceId = instanceId.value
   try {
-    const response = await apiShard.getShardList(requestedInstanceId)
+    const registry = await apiWorld.registry(requestedInstanceId)
+    if (requestedInstanceId !== instanceId.value) return
+    registryView.value = registry.data
+    if (registry.data.source === 'manifest') {
+      const worlds = await apiWorld.list(requestedInstanceId, true)
+      if (requestedInstanceId !== instanceId.value) return
+      managedConfig.value = worlds.data; shardList.value = null; return
+    }
+    managedConfig.value = null
+    const response = await apiShard.getShardList(requestedInstanceId, true)
     if (requestedInstanceId !== instanceId.value) return
     resetLocalWorldRules()
     shardList.value = response.data
@@ -284,8 +303,11 @@ async function loadConfig() {
     // 实例在运行、但当前世界的种子还没记录过：进页面就自动补读一次
     void autoProbeMissingSeeds()
   }
-  catch {
-    if (requestedInstanceId === instanceId.value) message.error('世界配置加载失败，请重试')
+  catch (error) {
+    if (requestedInstanceId !== instanceId.value) return
+    managedConfig.value = null
+    shardList.value = null
+    configError.value = apiErrorMessage(error, '未能加载世界配置，请重试。')
   }
   finally {
     if (requestedInstanceId === instanceId.value) loading.value = false
@@ -677,7 +699,10 @@ async function autoAllocatePorts() {
 watch(instanceId, (id) => {
   if (id) {
     savedDrafts.value = {}
+    registryView.value = null
     shardList.value = null
+    managedConfig.value = null
+    managedDirty.value = false
     void loadConfig()
   }
 }, { immediate: true })
@@ -699,7 +724,7 @@ onActivated(() => {
 </script>
 
 <template>
-  <FaPageMain>
+  <FaPageMain class="dst-world-settings">
     <template #title>
       <div class="flex flex-wrap items-center justify-between gap-4">
         <h1 class="text-lg font-semibold">
@@ -712,12 +737,15 @@ onActivated(() => {
       </div>
     </template>
 
-    <NSpin v-if="loading && !shardList" size="large" class="block mx-auto my-8" />
+    <WorldManagementPanel v-if="registryView && (registryView.source === 'manifest' || shardList)" :key="`management-${instanceId}`" :registry="registryView"
+      :status="(managedConfig ?? shardList)?.instanceStatus" :dirty="formDirty" @changed="loadConfig" />
+    <ManagedWorldSettings v-if="managedConfig" :key="instanceId" :initial="managedConfig" @dirty-change="managedDirty = $event" />
+    <NSpin v-else-if="loading && !shardList" size="large" class="block mx-auto my-8" />
     <template v-else>
       <NEmpty
         v-if="!shardList"
         class="py-16"
-        description="未能加载世界配置，请确认实例已安装后重试。"
+        :description="configError || '未能加载世界配置。'"
       >
         <template #extra>
           <NButton size="small" @click="goBack">
@@ -768,7 +796,7 @@ onActivated(() => {
               :label-width="formLabelWidth"
               :disabled="configReadOnly"
             >
-              <NTabs v-model:value="surfaceSubTab" type="line" :placement="isNarrowViewport ? 'top' : 'left'" size="small" display-directive="show" class="mt-2">
+              <NTabs v-model:value="surfaceSubTab" type="line" :placement="isNarrowViewport ? 'top' : 'left'" size="small" display-directive="show" class="world-settings-tabs mt-2">
                 <NTabPane :tab-props="keyboardTabProps(surfaceSubTab === 'rules')" name="rules" tab="世界规则">
                   <p v-if="masterShard?.worldGenerated" class="mt-2 mb-4 text-sm text-muted-foreground">
                     改动用于下次生成地图，现有存档不变。
@@ -873,7 +901,7 @@ onActivated(() => {
                 :label-width="formLabelWidth"
                 :disabled="configReadOnly"
               >
-                <NTabs v-model:value="cavesSubTab" type="line" :placement="isNarrowViewport ? 'top' : 'left'" size="small" display-directive="show" class="mt-2">
+                <NTabs v-model:value="cavesSubTab" type="line" :placement="isNarrowViewport ? 'top' : 'left'" size="small" display-directive="show" class="world-settings-tabs mt-2">
                   <NTabPane :tab-props="keyboardTabProps(cavesSubTab === 'rules')" name="rules" tab="世界规则">
                     <p v-if="cavesShard?.worldGenerated" class="mt-2 mb-4 text-sm text-muted-foreground">
                       改动用于下次生成地图，现有存档不变。
@@ -968,3 +996,9 @@ onActivated(() => {
     </template>
   </FaPageMain>
 </template>
+
+<style scoped>
+.dst-world-settings :deep(.world-settings-tabs.n-tabs--left > .n-tab-pane) {
+  padding-inline-start: 1rem;
+}
+</style>

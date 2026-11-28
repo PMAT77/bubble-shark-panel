@@ -1,6 +1,6 @@
 import { registerModImportRoutes } from './mod-import-routes'
 import { getModAccessStatus } from './mod-access-service'
-import { hasContentRecoveryFailure } from '../../shared/instance-content/operation'
+import { InstanceContentBusyError, needsInstanceContentRecovery, withInstanceContentActivity } from '../../shared/instance-content/operation'
 import fs from 'node:fs'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { ApiErrorResponse, ApiSuccessResponse } from '../../../../shared/contracts/api'
@@ -459,7 +459,7 @@ export function registerModModule(app: FastifyInstance) {
     scheduleModUpdateChecks(app)
     const instances = await listGameInstances({ nodeId: LOCAL_NODE_ID })
     for (const instance of instances) {
-      if (instance.gameCode !== DST_APP_ID || hasContentRecoveryFailure(instance.id)) {
+      if (instance.gameCode !== DST_APP_ID || needsInstanceContentRecovery(instance.id)) {
         continue
       }
       const installPath = resolveInstanceInstallPath(instance)
@@ -503,27 +503,28 @@ export function registerModModule(app: FastifyInstance) {
       return businessError('请求参数无效', request)
     }
     const instanceId = parsedParams.data.instanceId
-    const resolved = await resolveLocalDstInstance(instanceId, request, {
-      messages: {
-        wrongNode: '当前仅支持本地节点实例 Mod 管理',
-        wrongGame: '当前仅支持 DST 实例 Mod 管理',
-        missingInstallPath: '实例安装目录不存在，请先完成安装',
-      },
-    })
-    if (!resolved.ok) {
-      return resolved.error
+    const readList = async (allowCalibration: boolean) => {
+      const resolved = await resolveLocalDstInstance(instanceId, request, {
+        ensureClusterDirectory: allowCalibration,
+        messages: {
+          wrongNode: '当前仅支持本地节点实例 Mod 管理',
+          wrongGame: '当前仅支持 DST 实例 Mod 管理',
+          missingInstallPath: '实例安装目录不存在，请先完成安装',
+        },
+      })
+      if (!resolved.ok) return resolved.error
+      if (allowCalibration) {
+        const readiness = await reconcileInstanceModReadiness({ instanceId, installPath: resolved.instance.installPath })
+        logModReadinessResult(app, instanceId, readiness)
+      }
+      const enrich = allowCalibration ? parseModListEnrich(parsedQuery.data.enrich) : undefined
+      return success(await buildModListPayload(instanceId, enrich), request)
     }
     try {
-      // 列表口径必须与磁盘一致：先把缺内容的记录降级为等待下载；
-      // 真正的下载由队列负责，列表接口保持只读（不再顺手入队，避免每次刷新都触发下载风暴）
-      const readiness = await reconcileInstanceModReadiness({
-        instanceId,
-        installPath: resolved.instance.installPath,
+      return await withInstanceContentActivity(instanceId, () => readList(true)).catch((error: unknown) => {
+        if (!(error instanceof InstanceContentBusyError)) throw error
+        return readList(false)
       })
-      logModReadinessResult(app, instanceId, readiness)
-      const enrich = parseModListEnrich(parsedQuery.data.enrich)
-      const payload = await buildModListPayload(instanceId, enrich)
-      return success(payload, request)
     }
     catch (error) {
       const message = error instanceof Error ? error.message : '读取 Mod 列表失败'

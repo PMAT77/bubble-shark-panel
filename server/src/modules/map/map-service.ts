@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import type { MapDto, MapStatus } from '../../../../shared/contracts/map'
-import type { ShardId } from '../../../../shared/contracts/shard'
+import type { WorldId } from '../../../../shared/contracts/world'
 import { landmarkColor, landmarkShape, resolveLandmark } from './landmark-catalog'
 import { encodePng } from './png'
 import { DEFAULT_TILE_PALETTE, renderTerrain, worldToTile, type MapLandmark } from './terrain-render'
@@ -44,16 +44,16 @@ export interface MapServiceDeps {
   /** 面板数据库路径；地图产物与它同级 */
   dbPath: string
   /** 实例是否正在运行；未运行时不可能导出 */
-  isShardRunning: (instanceId: string, shard: ShardId) => Promise<boolean>
+  isShardRunning: (instanceId: string, shard: WorldId) => Promise<boolean>
   /** 下发一行控制台命令 */
-  sendCommand: (instanceId: string, shard: ShardId, command: string) => Promise<{ ok: boolean, message?: string }>
+  sendCommand: (instanceId: string, shard: WorldId, command: string) => Promise<{ ok: boolean, message?: string }>
   /** 读取某个日志 id 之后的行（返回文本） */
-  readLogLines: (instanceId: string, afterId: number) => string[]
+  readLogLines: (instanceId: string, afterId: number, worldId?: WorldId) => string[]
   /** 取当前最新日志 id，作为轮询起点 */
   currentLogId: (instanceId: string) => number
   /** 可注入的睡眠，测试里不用真等 */
   sleep?: (ms: number) => Promise<void>
-  shardLabels?: Partial<Record<ShardId, string>>
+  shardLabels?: Partial<Record<WorldId, string>>
 }
 
 export interface MapServiceOptions {
@@ -101,7 +101,7 @@ const DEFAULT_MARK_WAIT_ATTEMPTS = 8
 /** 渲染倍率的默认值；与 `terrain-render.ts` 保持一致 */
 const DEFAULT_RENDER_SCALE = 3
 
-const DEFAULT_SHARD_LABELS: Record<ShardId, string> = {
+const DEFAULT_SHARD_LABELS: Record<'master' | 'caves', string> = {
   master: '地上',
   caves: '洞穴',
 }
@@ -135,7 +135,7 @@ export class MapService {
   }
 
   /** 只读查询：有图就给图，没有就给出原因；不触发任何导出 */
-  getState(instanceId: string, shard: ShardId): MapDto {
+  getState(instanceId: string, shard: WorldId): MapDto {
     const key = this.jobKey(instanceId, shard)
     if (this.inFlight.has(key)) {
       return this.buildDto(instanceId, shard, { status: 'generating', artifacts: null, message: null })
@@ -168,7 +168,7 @@ export class MapService {
    */
   refresh(input: {
     instanceId: string
-    shard: ShardId
+    shard: WorldId
     force?: boolean
   }): MapRefreshResult {
     const { instanceId, shard, force } = input
@@ -241,11 +241,12 @@ export class MapService {
     return false
   }
 
-  private label(shard: ShardId): string {
-    return this.deps.shardLabels?.[shard] ?? DEFAULT_SHARD_LABELS[shard]
+  private label(shard: WorldId): string {
+    return (this.deps.shardLabels && Object.hasOwn(this.deps.shardLabels, shard) ? this.deps.shardLabels[shard] : undefined)
+      ?? (shard === 'master' || shard === 'caves' ? DEFAULT_SHARD_LABELS[shard] : shard)
   }
 
-  private jobKey(instanceId: string, shard: ShardId): string {
+  private jobKey(instanceId: string, shard: WorldId): string {
     return `${instanceId}:${shard}`
   }
 
@@ -331,7 +332,7 @@ export class MapService {
    */
   private async runGeneration(input: {
     instanceId: string
-    shard: ShardId
+    shard: WorldId
     key: string
   }): Promise<void> {
     const { instanceId, shard, key } = input
@@ -363,7 +364,7 @@ export class MapService {
     let marksWaited = 0
     for (let attempt = 0; attempt < this.pollMaxAttempts; attempt += 1) {
       await this.sleep(this.pollIntervalMs)
-      const lines = this.deps.readLogLines(instanceId, afterId)
+      const lines = this.deps.readLogLines(instanceId, afterId, shard)
       if (!head) {
         for (const line of lines) {
           const failure = parseMapExportFailureLine(line)
@@ -371,7 +372,7 @@ export class MapService {
             this.failures.set(key, describeExportFailure(failure))
             return
           }
-          const parsedHead = parseMapExportHeadLine(line)
+          const parsedHead = parseMapExportHeadLine(line, shard)
           if (parsedHead) {
             if (parsedHead.kind === 'failed') {
               this.failures.set(key, parsedHead.reason)
@@ -435,7 +436,7 @@ export class MapService {
 
     const landmarks = this.toLandmarks(marks.points, head.width, head.height)
     // 游戏自己报的地块名：面板不认识的号靠它才有名字（见 `parseTileNameLine`）
-    const gameNames = parseTileNameLine(this.deps.readLogLines(instanceId, afterId))
+    const gameNames = parseTileNameLine(this.deps.readLogLines(instanceId, afterId, shard))
     const image = encodePng(renderTerrain({
       width: head.width,
       height: head.height,
@@ -488,7 +489,7 @@ export class MapService {
 
   private buildDto(
     instanceId: string,
-    shard: ShardId,
+    shard: WorldId,
     input: {
       status: MapStatus
       artifacts: MapArtifacts | null
@@ -501,11 +502,12 @@ export class MapService {
       : null
     return {
       instanceId,
-      shard,
+      shard: shard === 'master' || shard === 'caves' ? shard : null,
+      ...(shard === 'master' || shard === 'caves' ? {} : { worldId: shard }),
       status,
       exportedAt: artifacts?.exportedAt ?? null,
       imagePath: artifacts
-        ? `app/instance/map/image?instanceId=${encodeURIComponent(instanceId)}&shard=${shard}`
+        ? `app/instance/map/image?instanceId=${encodeURIComponent(instanceId)}&${shard === 'master' || shard === 'caves' ? 'shard' : 'worldId'}=${encodeURIComponent(shard)}`
         : null,
       width: artifacts?.width ?? null,
       height: artifacts?.height ?? null,

@@ -119,10 +119,10 @@ const columns: DataTableColumns<RoomRow> = [
     },
   },
   {
-    title: '洞穴',
+    title: '世界',
     key: 'caves',
     render: (row) => {
-      const summary = buildCavesSummary(row.room.shardEnabled, row.room.cavesConfigured ?? undefined)
+      const summary = buildRoomWorldSummary(row.room)
       return h(NTag, { size: 'small', bordered: false, type: summary.type }, { default: () => summary.label })
     },
   },
@@ -160,6 +160,12 @@ function openSettings(instanceId: string) {
 
 function goToInstanceManagement() {
   router.push(routeToNodeInstance())
+}
+
+function buildRoomWorldSummary(room: RoomRow['room']) {
+  if (room.enabledWorldCount !== undefined) return { label: `已启用 ${room.enabledWorldCount} 个世界`, type: 'default' as const }
+  const caves = buildCavesSummary(room.shardEnabled, room.cavesConfigured ?? undefined)
+  return { ...caves, label: room.shardEnabled === null ? caves.label : '洞穴' + caves.label }
 }
 
 /** 洞穴功能三态：未开启（用户没开）/ 已开启 / 配置异常（开了但配置缺失） */
@@ -271,8 +277,8 @@ onMounted(() => {
               <dd>{{ formatOnlinePlayers(row) }}</dd>
             </div>
             <div>
-              <dt class="text-muted-foreground">洞穴</dt>
-              <dd>{{ buildCavesSummary(row.room.shardEnabled, row.room.cavesConfigured ?? undefined).label }}</dd>
+              <dt class="text-muted-foreground">世界</dt>
+              <dd>{{ buildRoomWorldSummary(row.room).label }}</dd>
             </div>
             <div v-if="row.room.error" class="col-span-2 text-amber-600 dark:text-amber-400">
               {{ row.room.error }}

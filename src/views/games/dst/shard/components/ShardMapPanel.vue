@@ -37,6 +37,8 @@ import {
 const props = defineProps<{
   instanceId: string
   shard: ShardId
+  worldId?: string
+  displayName?: string
 }>()
 
 defineOptions({
@@ -53,8 +55,11 @@ const state = ref<MapDto | null>(null)
 const imageVersion = ref(Date.now())
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
+let targetVersion = 0
+let disposed = false
 
-const shardLabel = computed(() => props.shard === 'master' ? '地上世界' : '洞穴世界')
+const shardLabel = computed(() => props.displayName ?? (props.shard === 'master' ? '地上世界' : '洞穴世界'))
+const isCurrent = (version: number) => !disposed && version === targetVersion
 const generating = computed(() => state.value?.status === 'generating')
 const hasImage = computed(() => Boolean(state.value?.imagePath))
 /**
@@ -98,14 +103,16 @@ function startPolling() {
 }
 
 async function loadMap(showSpin = true) {
-  if (!props.instanceId || !canViewMap.value) {
+  if (disposed || !props.instanceId || !canViewMap.value) {
     return
   }
+  const version = targetVersion
   if (showSpin) {
     loading.value = true
   }
   try {
-    const { data } = await apiMap.getMap(props.instanceId, props.shard)
+    const { data } = await (props.worldId ? apiMap.getWorldMap(props.instanceId, props.worldId) : apiMap.getMap(props.instanceId, props.shard))
+    if (!isCurrent(version)) return
     state.value = data
     if (data.status === 'ready') {
       imageVersion.value = Date.now()
@@ -119,10 +126,10 @@ async function loadMap(showSpin = true) {
     }
   }
   catch {
-    stopPolling()
+    if (isCurrent(version)) stopPolling()
   }
   finally {
-    loading.value = false
+    if (isCurrent(version)) loading.value = false
   }
 }
 
@@ -133,32 +140,38 @@ async function loadMap(showSpin = true) {
  * 而再次点击的意图就是"现在就要新的"，不该被服务端的新鲜窗口挡回来。
  */
 async function generate(force: boolean) {
-  if (busy.value) {
+  if (disposed || busy.value) {
     return
   }
+  const version = targetVersion
   busy.value = true
   try {
-    const { data } = await apiMap.refreshMap({
+    const { data } = await (props.worldId ? apiMap.refreshWorldMap({ instanceId: props.instanceId, worldId: props.worldId, force }) : apiMap.refreshMap({
       instanceId: props.instanceId,
       shard: props.shard,
       force,
-    })
+    }))
+    if (!isCurrent(version)) return
     state.value = data
     startPolling()
     message.success('已开始导出地形，请稍候')
   }
   catch (error) {
+    if (!isCurrent(version)) return
     // 后端会把"实例没运行"这类原因写在 error 里，直接透传比换成通用文案有用
     const reason = (error as { error?: string })?.error
     message.error(reason ?? '导出地形失败，请确认实例正在运行')
   }
   finally {
-    busy.value = false
+    if (isCurrent(version)) busy.value = false
   }
 }
 
-watch(() => [props.instanceId, props.shard], () => {
+watch(() => [props.instanceId, props.shard, props.worldId], () => {
+  targetVersion += 1
   stopPolling()
+  loading.value = false
+  busy.value = false
   state.value = null
   if (!canViewMap.value) {
     return
@@ -166,7 +179,7 @@ watch(() => [props.instanceId, props.shard], () => {
   void loadMap()
 }, { immediate: true })
 
-onBeforeUnmount(stopPolling)
+onBeforeUnmount(() => { disposed = true; stopPolling() })
 </script>
 
 <template>

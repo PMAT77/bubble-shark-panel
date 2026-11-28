@@ -1,4 +1,9 @@
 import { randomUUID } from 'node:crypto'
+import type { WorldId } from '../../../../shared/contracts/world'
+import type { WorldSeedProbe } from '../../../../shared/contracts/world-config'
+import { resolveInstanceWorld } from '../../infra/game-adapter/dst/world-registry'
+import { InstanceContentBusyError, withInstanceContentOperation } from '../../shared/instance-content/operation'
+import { assertWorldPanelMetadata } from '../../infra/game-adapter/dst/world-config-service'
 import { generationSeedGuard } from '../shard/world-maintenance-store'
 import type { ShardId, ShardWorldSeedProbe } from '../../../../shared/contracts/shard'
 import type { DbGameInstance } from '../../shared/db/index'
@@ -6,8 +11,7 @@ import type { ObservedWorldSeed } from '../../infra/game-adapter/dst/panel-confi
 import { readObservedWorldSeed, writeObservedWorldSeed } from '../../infra/game-adapter/dst/panel-config-meta'
 import { instanceConsoleLogStore } from '../../shared/instance-runtime/console-log-store'
 import {
-  ensureContainerRuntimeReady,
-  isCavesContainerRunning,
+  instanceRuntimeGeneration,
   isInstanceContainerRunning,
   sendInstanceContainerCommand,
 } from '../instance/container-lifecycle'
@@ -21,11 +25,6 @@ function sleep(ms: number) {
   return new Promise<void>(resolve => setTimeout(resolve, ms))
 }
 
-async function isShardRunning(instanceId: string, shard: ShardId): Promise<boolean> {
-  return shard === 'caves'
-    ? isCavesContainerRunning(instanceId)
-    : isInstanceContainerRunning(instanceId)
-}
 
 /**
  * 向正在运行的分片问一次当前世界的真实种子，读到了就记进面板元数据。
@@ -38,27 +37,44 @@ export async function probeWorldSeed(input: {
   shard: ShardId
   installPath: string
 }): Promise<ShardWorldSeedProbe> {
-  const { instanceId, shard, installPath } = input
-  const unavailable = (message: string): ShardWorldSeedProbe => ({
+  const result = await probeManagedWorldSeed({ instanceId: input.instanceId, worldId: input.shard, installPath: input.installPath })
+  const { worldId: _id, ...probe } = result
+  return { ...probe, shard: input.shard }
+}
+
+type SeedProbeInput = { instanceId: string, worldId: WorldId, installPath: string }
+const inFlightProbes = new Map<string, Promise<WorldSeedProbe>>()
+
+export async function probeManagedWorldSeed(input: SeedProbeInput): Promise<WorldSeedProbe> {
+  const generation = instanceRuntimeGeneration(input.instanceId)
+  const key = JSON.stringify([input.instanceId, input.worldId, input.installPath, generation])
+  const active = inFlightProbes.get(key)
+  if (active) return active
+  const attempt = readRunningWorldSeed(input, generation)
+  inFlightProbes.set(key, attempt)
+  try { return await attempt }
+  finally { if (inFlightProbes.get(key) === attempt) inFlightProbes.delete(key) }
+}
+
+async function readRunningWorldSeed(input: SeedProbeInput, generation: number): Promise<WorldSeedProbe> {
+  const { instanceId, worldId: shard, installPath } = input
+  const selected = resolveInstanceWorld(instanceId, installPath, shard)
+  const unavailable = (message: string): WorldSeedProbe => ({
     instanceId,
-    shard,
+    worldId: shard,
     available: false,
     seed: null,
     recordedAt: null,
     message,
   })
 
-  if (!await isShardRunning(instanceId, shard)) {
+  if (!selected.enabled || !await isInstanceContainerRunning(instanceId, shard)) {
     return unavailable('该分片未运行，读取当前世界种子需要实例正在运行')
-  }
-  const runtimeReady = await ensureContainerRuntimeReady()
-  if (!runtimeReady.ok) {
-    return unavailable(runtimeReady.message ?? '容器运行时未就绪')
   }
 
   const token = randomUUID()
   const afterId = instanceConsoleLogStore.listLogs(instanceId).at(-1)?.id ?? 0
-  const sendResult = await sendInstanceContainerCommand(instanceId, buildWorldSeedQueryCommand(token), shard)
+  const sendResult = await sendInstanceContainerCommand(instanceId, buildWorldSeedQueryCommand(token), shard, { silent: true })
   if (!sendResult.ok) {
     return unavailable(sendResult.message ?? '读取世界种子的指令发送失败')
   }
@@ -71,26 +87,40 @@ export async function probeWorldSeed(input: {
       if (line.stream !== 'stdout') {
         continue
       }
-      if (line.shard !== shard) {
+      if ((line.worldId ?? line.shard) !== shard) {
         continue
       }
       const parsed = parseWorldSeedLogLine(line.text, token)
       if (parsed) {
-        const guard = generationSeedGuard(installPath, shard, parsed.sessionId)
+        const freshnessError = () => {
+          if (generation !== instanceRuntimeGeneration(instanceId)) return '运行轮次已改变，请重新读取种子'
+          const current = resolveInstanceWorld(instanceId, installPath, shard)
+          if (!current.enabled || current.directory !== selected.directory) return '世界已改变，请重新读取种子'
+          return generationSeedGuard(installPath, shard, parsed.sessionId)
+        }
+        const guard = freshnessError()
         if (guard) return unavailable(guard)
         const at = new Date().toISOString()
-        writeObservedWorldSeed(installPath, shard, {
-          seed: parsed.seed,
-          at,
-          sessionId: parsed.sessionId,
-        })
-        const recorded = readObservedWorldSeed(installPath, shard)
+        let recordedAt: string | null = at
+        try {
+          await withInstanceContentOperation(instanceId, async () => {
+            const guard = freshnessError()
+            if (guard) throw new Error(guard)
+            assertWorldPanelMetadata(installPath)
+            writeObservedWorldSeed(installPath, shard, { seed: parsed.seed, at, sessionId: parsed.sessionId })
+          })
+        } catch (error) {
+          if (!(error instanceof InstanceContentBusyError)) throw error
+          const guard = freshnessError()
+          if (guard) return unavailable(guard)
+          recordedAt = null
+        }
         return {
           instanceId,
-          shard,
+          worldId: shard,
           available: true,
-          seed: recorded?.seed ?? parsed.seed,
-          recordedAt: recorded?.at ?? at,
+          seed: parsed.seed,
+          recordedAt,
           message: null,
         }
       }
@@ -124,7 +154,7 @@ export function shouldProbeWorldSeed(
   return recordedAt < startedAt
 }
 
-const inFlightProbes = new Set<string>()
+const scheduledSeedProbes = new Map<string, Promise<void>>()
 
 /**
  * 实例运行期间自动补读世界种子（后台执行，不阻塞调用方）。
@@ -132,35 +162,27 @@ const inFlightProbes = new Set<string>()
  * 自动补读失败是常态（世界还在加载、容器刚重启），因此完全静默；
  * 用户也可以在页面上手动再读一次。
  */
-export function scheduleWorldSeedProbes(instance: DbGameInstance, shards: ShardId[]): void {
-  if (instance.status !== 'running' || !instance.installPath) {
-    return
-  }
-  for (const shard of shards) {
-    const key = `${instance.id}:${shard}`
-    if (inFlightProbes.has(key)) {
-      continue
-    }
-    const recorded = readObservedWorldSeed(instance.installPath, shard)
-    if (!shouldProbeWorldSeed(recorded, instance.runtimeStartedAt ?? null)) {
-      continue
-    }
-    inFlightProbes.add(key)
-    void (async () => {
+export function scheduleWorldSeedProbes(instance: DbGameInstance, worlds: WorldId[]): Promise<void> | undefined {
+  if (instance.status !== 'running' || !instance.installPath || !worlds.length) return
+  const installPath = instance.installPath
+  const generation = instanceRuntimeGeneration(instance.id)
+  const key = JSON.stringify([instance.id, installPath, generation])
+  const scheduled = scheduledSeedProbes.get(key)
+  if (scheduled) return scheduled
+  const attempt = (async () => {
+    for (const worldId of new Set(worlds)) {
+      if (generation !== instanceRuntimeGeneration(instance.id)) return
       try {
-        await probeWorldSeed({ instanceId: instance.id, shard, installPath: instance.installPath! })
+        const recorded = readObservedWorldSeed(installPath, worldId)
+        const startedAt = instance.lastStartupReport?.worlds?.[worldId]?.startedAt ?? instance.runtimeStartedAt
+        if (shouldProbeWorldSeed(recorded, startedAt ?? null)) await probeManagedWorldSeed({ instanceId: instance.id, worldId, installPath })
       }
       catch {
         // best-effort：世界尚未加载完、容器刚重启等情况都不该影响接口本身
       }
-      finally {
-        inFlightProbes.delete(key)
-      }
-    })()
-  }
-}
-
-/** 测试用：清空并发去重表 */
-export function resetWorldSeedProbeStateForTest(): void {
-  inFlightProbes.clear()
+    }
+  })()
+  scheduledSeedProbes.set(key, attempt)
+  void attempt.finally(() => { if (scheduledSeedProbes.get(key) === attempt) scheduledSeedProbes.delete(key) })
+  return attempt
 }

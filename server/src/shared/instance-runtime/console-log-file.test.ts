@@ -39,6 +39,11 @@ afterEach(() => {
 })
 
 describe('console-log-file', () => {
+  it('persists the stable identity of additional worlds in historical and downloaded logs', () => {
+    const sink = new InstanceConsoleLogFile(createTempDir())
+    sink.append('world-instance', buildLine('forest ready', { shard: null, worldId: 'forest-two' }))
+    assert.match(sink.readTail('world-instance')!, /\[forest-two\] forest ready/)
+  })
   it('resolves the log directory next to the install logs', () => {
     assert.equal(
       resolveConsoleLogsDir('/var/lib/bubblesharkpanel/panel.sqlite'),

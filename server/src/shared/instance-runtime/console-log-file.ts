@@ -28,8 +28,9 @@ export function resolveConsoleLogFilePath(consoleLogsDir: string, instanceId: st
   return path.join(consoleLogsDir, `${sanitizeInstanceId(instanceId)}.log`)
 }
 
-export function formatConsoleLogLine(line: Pick<ConsoleLogLine, 'at' | 'stream' | 'text' | 'shard'>): string {
-  const shard = line.shard ? `[${line.shard}] ` : ''
+export function formatConsoleLogLine(line: Pick<ConsoleLogLine, 'at' | 'stream' | 'text' | 'shard' | 'worldId'>): string {
+  const id = line.worldId ?? line.shard
+  const shard = id ? `[${id}] ` : ''
   const source = line.stream === 'system' ? '[panel] ' : ''
   return `${line.at} ${shard}${source}${line.text}`
 }

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { worldDefinitionSchema } from './world'
 
 /** 备份来源：手动 / 计划任务（预留）/ 更新前 / 删除前 / 恢复前 / 导入前 / 回档前 / 重置世界前 / 数据库快照 */
 export const backupKindSchema = z.enum([
@@ -29,6 +30,7 @@ export const backupItemSchema = z.object({
   note: z.string(),
   createdBy: z.string(),
   createdAt: z.string(),
+  worlds: z.array(worldDefinitionSchema).optional(),
 })
 export type BackupItem = z.infer<typeof backupItemSchema>
 
@@ -87,6 +89,7 @@ export const saveImportCandidateSchema = z.object({
   /** cluster.ini 中的房间名（解析失败为 null） */
   clusterName: z.string().nullable(),
   shards: z.array(importShardIdSchema),
+  worlds: z.array(worldDefinitionSchema).optional(),
   /** 任一 shard 的 save 目录非空即视为世界已生成 */
   worldGenerated: z.boolean(),
   /** modoverrides.lua 中识别出的 Mod 数量（无文件或解析失败为 0） */
@@ -133,6 +136,7 @@ export const saveImportResultSchema = z.object({
   isSuccess: z.boolean(),
   /** 实际导入的 shard 目录（如 ['master','caves']） */
   importedShards: z.array(importShardIdSchema),
+  importedWorlds: z.array(worldDefinitionSchema).optional(),
   /** 反向写入面板 Mod 列表的条目数 */
   modCount: z.number().int().nonnegative(),
   /** 实例安装目录中未找到 workshop 内容的 Mod（用户在下载队列显式补齐） */

@@ -1,5 +1,6 @@
 /** 超过该大小的 Lua 文件不解析（防第三方异常文件拖垮请求） */
 export const MAX_LUA_PARSE_LENGTH = 1024 * 1024
+export const KLEI_PLAINTEXT_HEADER = 'KLEI     1 '
 
 export type LuaValue = string | number | boolean | null | LuaTable
 

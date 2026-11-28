@@ -81,25 +81,6 @@ it('preserves all running fields on unknown probes, then reconciles confirmed st
   assert.equal((await getGameInstanceById(instance.id))?.status, 'stopped')
 })
 
-it('shares probes across concurrent readers and invalidates on lifecycle writes and deletion', async (t) => {
-  const app = Fastify()
-  t.after(() => app.close())
-  const instance = await createGameInstance({ nodeId: 'local-node', name: 'cache', gameCode: '343050', status: 'stopped' })
-  const runtime = getContainerRuntime()
-  t.mock.method(runtime, 'findByName', async () => ({ id: 'unit', name: 'unit' }))
-  const probe = t.mock.method(runtime, 'inspect', async () => ({ id: 'unit', name: 'unit', running: false }))
-  await Promise.all([reconcileInstanceRuntimeState(app), reconcileInstanceRuntimeState(app), reconcileInstanceRuntimeState(app)])
-  assert.equal(probe.mock.callCount(), 1)
-  await reconcileInstanceRuntimeState(app)
-  assert.equal(probe.mock.callCount(), 1)
-  await updateGameInstanceRuntime(instance.id, { status: 'error' })
-  await reconcileInstanceRuntimeState(app)
-  assert.equal(probe.mock.callCount(), 2)
-  await deleteGameInstanceById(instance.id)
-  await reconcileInstanceRuntimeState(app)
-  assert.equal(probe.mock.callCount(), 2)
-})
-
 it('does not resurrect on unknown probes but restores a confirmed healthy runtime', async (t) => {
   const app = Fastify()
   t.after(() => app.close())

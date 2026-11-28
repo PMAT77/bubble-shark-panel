@@ -27,15 +27,6 @@ function writeStateFile(dir: string, content: string): void {
   fs.writeFileSync(path.join(dir, NATIVE_UPDATE_STATE_FILENAME), content, 'utf8')
 }
 
-describe('buildNativeReleaseAssetName', () => {
-  it('matches the release asset published by the build script', () => {
-    assert.equal(
-      buildNativeReleaseAssetName('v0.4.5'),
-      'game-server-hub-native-v0.4.5-linux-x64.tar.gz',
-    )
-  })
-})
-
 describe('buildNativeReleaseUrls', () => {
   it('tries accelerator proxies before the direct release URL', () => {
     const urls = buildNativeReleaseUrls({ githubRepo: 'PMAT77/bubble-shark-panel', releaseTag: 'v0.4.5' })

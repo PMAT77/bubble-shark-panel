@@ -28,9 +28,13 @@ import {
 } from '../../infra/game-adapter/dst/shard-service'
 import { listShardSnapshots, readMaxSnapshots, readShardSessionId, configuredWorldShards } from '../../infra/game-adapter/dst/world-maintenance'
 import { probeWorldSeed, scheduleWorldSeedProbes } from '../console/world-seed-probe'
+import { withDstPortOperation } from '../../shared/instance/dst-port-operation'
 import { syncInstanceModFilesFromDb } from '../mod/mod-file-sync-service'
 import { beginWorldMaintenance } from './world-maintenance-service'
 import { registerWorldMaintenanceRoutes } from './world-maintenance-routes'
+import { registerWorldManagementRoutes } from './world-management-routes'
+import { registerWorldRegistryRoutes } from './world-registry-routes'
+import { registerWorldConfigRoutes } from './world-config-routes'
 import { withInstanceContentOperation } from '../../shared/instance-content/operation'
 import { injectRestartInstance } from '../instance/inject-restart'
 import { isInstanceContainerRunning } from '../instance/container-lifecycle'
@@ -58,6 +62,9 @@ async function restartInstance(
  */
 export function registerShardModule(app: FastifyInstance) {
   registerWorldMaintenanceRoutes(app)
+  registerWorldRegistryRoutes(app)
+  registerWorldManagementRoutes(app)
+  registerWorldConfigRoutes(app)
   app.get('/app/instance/shards', async (request): Promise<ApiSuccessResponse<ShardListDto> | ApiErrorResponse> => {
     const query = shardInstanceQuerySchema.safeParse(request.query ?? {})
     if (!query.success) {
@@ -76,7 +83,7 @@ export function registerShardModule(app: FastifyInstance) {
       const data = await getShardList(resolved.instance)
       // 世界种子只能在实例运行期间从游戏里读到：拿到实例状态时顺带在后台补读一次
       // （不阻塞本次响应）。这样"跑过一次"的世界即使之后停服，也能显示它真实的种子。
-      scheduleWorldSeedProbes(
+      void scheduleWorldSeedProbes(
         resolved.instance,
         data.clusterShardEnabled ? ['master', 'caves'] : ['master'],
       )
@@ -103,7 +110,7 @@ export function registerShardModule(app: FastifyInstance) {
       return resolved.error
     }
     try {
-      const data = await withInstanceContentOperation(instanceId, async () => initCavesShard(resolved.instance, resolved.instance.gamePort))
+      const data = await withDstPortOperation(resolved.instance.nodeId, () => withInstanceContentOperation(instanceId, async () => initCavesShard(resolved.instance, resolved.instance.gamePort)))
       return success(data, request)
     }
     catch (error) {
@@ -128,7 +135,7 @@ export function registerShardModule(app: FastifyInstance) {
       return resolved.error
     }
     try {
-      const result = await withInstanceContentOperation(instanceId, async () => {
+      const result = await withDstPortOperation(resolved.instance.nodeId, () => withInstanceContentOperation(instanceId, async () => {
         const result = saveShardConfig(resolved.instance, payload)
         // 世界种子由面板内置的 Mod 承载：保存后立刻同步一次 Mod 文件，让内置 Mod 内容与
         // 服务器 Mod 清单反映最新种子。失败只记日志——种子已落在面板元数据里，
@@ -142,7 +149,7 @@ export function registerShardModule(app: FastifyInstance) {
           }
         }
         return result
-      })
+      }))
       if (payload.restart) {
         const restartError = await restartInstance(app, request, instanceId)
         if (restartError) {

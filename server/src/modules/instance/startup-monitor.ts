@@ -2,7 +2,9 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { FastifyInstance } from 'fastify'
 import type { ContainerInspect, ContainerRef, ContainerRuntime, RuntimeResourceSnapshot } from '../../infra/container/types'
 import type { DstStartupProbe } from '../../infra/game-adapter/dst/startup-probe'
-import type { HostResourceSnapshot } from '../../../../shared/contracts/instance-resources'
+import { readStartupLobbyRegistration } from '../../infra/game-adapter/dst/startup-lobby'
+import type { HostResourceSnapshot, InstanceStartupSnapshot } from '../../../../shared/contracts/instance-resources'
+import { worldIdSchema } from '../../../../shared/contracts/world'
 import { emptyResourceSnapshot } from '../../infra/container/dst-container-resources'
 import { sampleHostResources, sampleRuntimeResources } from '../../infra/container/memory-budget'
 import { formatMemoryCapHint } from '../../infra/container/exit-reason'
@@ -13,8 +15,6 @@ import { confirmedOom } from './memory-pressure'
 import { emitPanelEvent } from '../notify/events'
 
 type Shard = 'master' | 'caves'
-const label = (shard: Shard) => shard === 'master' ? '主世界' : '洞穴'
-const oomMessage = (shard: Shard, resources: RuntimeResourceSnapshot | null) => `${label(shard)}被内存不足终止${formatMemoryCapHint(resources?.memoryMaxMb)}，请检查分片额度与宿主机余量`
 
 export async function runStartupMonitor(app: FastifyInstance, input: {
   task: StartupTask
@@ -31,8 +31,28 @@ export async function runStartupMonitor(app: FastifyInstance, input: {
   cleanup: (refs: ContainerRef[]) => Promise<void>
   protectOom?: (shard: Shard) => Promise<void>
   pollIntervalMs?: number
+  publicLobby?: boolean
+  /** 顺序监控任意从世界，最后由集群协调器统一标记成功。 */
+  worldContext?: { primaryId: string, secondaryId?: string, complete: boolean }
 }): Promise<void> {
   const { task, runtime } = input
+  const context = input.worldContext
+  if (context) {
+    worldIdSchema.parse(context.primaryId)
+    if (context.secondaryId) worldIdSchema.parse(context.secondaryId)
+  }
+  const absentSecondary: InstanceStartupSnapshot['caves'] = { state: 'disabled', memoryPeakMb: null }
+  const stateFor = (shard: Shard): InstanceStartupSnapshot['master'] => {
+    if (!context) return task.snapshot[shard]
+    const id = shard === 'master' ? context.primaryId : context.secondaryId
+    if (!id) return absentSecondary
+    const state = task.snapshot.worlds?.[id]
+    if (!state) throw new Error('启动任务缺少目标世界的检查点')
+    return state
+  }
+  const idFor = (shard: Shard) => context ? shard === 'master' ? context.primaryId : context.secondaryId : shard
+  const label = (shard: Shard) => context ? task.snapshot.worlds?.[idFor(shard) ?? '']?.displayName ?? '世界' : shard === 'master' ? '主世界' : '洞穴'
+  const oomMessage = (shard: Shard, resources: RuntimeResourceSnapshot | null) => `${label(shard)}被内存不足终止${formatMemoryCapHint(resources?.memoryMaxMb)}，请检查分片额度与宿主机余量`
   const signal = task.controller.signal
   const cancelled = () => !isCurrentStartupTask(task) || input.isCancelled()
   let cavesRef = input.cavesRef
@@ -40,9 +60,10 @@ export async function runStartupMonitor(app: FastifyInstance, input: {
   const restoredPhase = task.snapshot.phase
   const restoredDeadline = task.snapshot.phaseDeadlineAt
   const restoredPhaseStartedAt = task.snapshot.phaseStartedAt
-  const preserveMasterPeak = task.snapshot.master.state === 'ready'
-  let masterBaselineRestarts = task.snapshot.master.restartBaseline ?? input.baselineRestarts
-  let cavesBaselineRestarts = task.snapshot.caves.restartBaseline ?? task.snapshot.caves.resources?.restarts ?? null
+  const restoredWorldId = task.snapshot.activeWorldId
+  const preserveMasterPeak = stateFor('master').state === 'ready'
+  let masterBaselineRestarts = stateFor('master').restartBaseline ?? input.baselineRestarts
+  let cavesBaselineRestarts = stateFor('caves').restartBaseline ?? stateFor('caves').resources?.restarts ?? null
   const pollInterval = input.pollIntervalMs ?? 5000
   const probeController = new AbortController()
   const probeSignal = AbortSignal.any([signal, probeController.signal])
@@ -79,11 +100,12 @@ export async function runStartupMonitor(app: FastifyInstance, input: {
 
   const fail = async (code: string, message: string, raw = message, inspect?: ContainerInspect | null, sampledExitCode?: number | null) => {
     if (cancelled()) return
-    const shard = task.snapshot.master.state === 'ready' ? 'caves' : 'master'
+    const shard = context && !context.secondaryId ? 'master' : stateFor('master').state === 'ready' ? 'caves' : 'master'
     const keepMaster = shard === 'caves'
-    task.snapshot[shard].state = 'failed'
-    task.snapshot[shard].diagnosis = { code, message }
-    task.snapshot[shard].cleanupCompleted = false
+    stateFor(shard).state = 'failed'
+    stateFor(shard).diagnosis = { code, message }
+    stateFor(shard).cleanupCompleted = false
+    if (context) stateFor(shard).deadlineAt = null
     if (code === 'oom' && input.protectOom) { await input.protectOom(shard); return }
     const exitCode = sampledExitCode ?? inspect?.exitCode
     task.snapshot.diagnosis = { code, message }
@@ -96,7 +118,7 @@ export async function runStartupMonitor(app: FastifyInstance, input: {
     try { await input.cleanup([...(cavesRef ? [cavesRef] : []), ...(!keepMaster ? [input.masterRef] : [])]) }
     catch (error) { cleaned = false; app.log.warn({ instanceId: task.instanceId, err: error }, '启动失败清理未完成') }
     if (cancelled()) return
-    task.snapshot[shard].cleanupCompleted = cleaned
+    stateFor(shard).cleanupCompleted = cleaned
     await persistStartupTask(task)
     if (cancelled()) return
     await updateGameInstanceRuntime(task.instanceId, {
@@ -110,8 +132,18 @@ export async function runStartupMonitor(app: FastifyInstance, input: {
     const instance = await getGameInstanceById(task.instanceId)
     if (cancelled()) return
     emitPanelEvent({ type: 'instance_exited_unexpectedly', subjectId: task.instanceId, subjectName: instance?.name ?? task.instanceId, severity: 'critical',
-      occurrenceKey: `startup:${task.snapshot.taskId}:${shard}`, at: task.snapshot.updatedAt,
+      occurrenceKey: `startup:${task.snapshot.taskId}:${idFor(shard)}`, at: task.snapshot.updatedAt,
       message: `${label(shard)}启动失败：${message}${keepMaster ? '；主世界继续运行' : ''}` })
+  }
+
+  const failConnection = (lobbyRetrying: boolean) => {
+    const world = label('caves')
+    const lobbyDetail = lobbyRetrying ? '。主世界的 Klei 大厅注册反复失败（E_ROWID_EXIST）' : ''
+    if (stateFor('caves').masterConfirmation === 'unknown') {
+      return fail('probe_unavailable', `${world}已加载，但未能在等待期限内确认主世界的连接状态${lobbyDetail}，请查看控制台`)
+    }
+    const detail = lobbyDetail || '，请检查分片配置'
+    return fail('shard_connect_timeout', `${world}未能在 ${input.waitSec} 秒内连接主世界${detail}`)
   }
 
   const captureResources = (shard: Shard, resources: RuntimeResourceSnapshot | null, inspect: ContainerInspect | null, baseline: RuntimeResourceSnapshot | null) => {
@@ -124,18 +156,18 @@ export async function runStartupMonitor(app: FastifyInstance, input: {
     if (inspected?.memPeakMb != null) current.memoryPeakMb = Math.max(current.memoryPeakMb ?? 0, inspected.memPeakMb)
     if (inspected?.memOomKillCount != null) current.oomKillCount = Math.max(current.oomKillCount ?? 0, inspected.memOomKillCount)
     if (inspected?.oomKilled === true || inspected?.exitResult === 'oom-kill') current.oomKilled = true
-    task.snapshot[shard].resources = current
+    stateFor(shard).resources = current
     if (!preserveMasterPeak || shard !== 'master') {
-      task.snapshot[shard].memoryPeakMb = Math.max(task.snapshot[shard].memoryPeakMb ?? 0, current.memoryPeakMb ?? 0, current.memoryCurrentMb ?? 0) || null
-      task.snapshot[shard].memoryAndSwapPeakMb = Math.max(task.snapshot[shard].memoryAndSwapPeakMb ?? 0, current.memoryAndSwapPeakMb ?? 0) || null
-      task.snapshot[shard].peakLimited ||= current.peakLimited === true
+      stateFor(shard).memoryPeakMb = Math.max(stateFor(shard).memoryPeakMb ?? 0, current.memoryPeakMb ?? 0, current.memoryCurrentMb ?? 0) || null
+      stateFor(shard).memoryAndSwapPeakMb = Math.max(stateFor(shard).memoryAndSwapPeakMb ?? 0, current.memoryAndSwapPeakMb ?? 0) || null
+      stateFor(shard).peakLimited ||= current.peakLimited === true
     }
     // 先保存现场增量，再判失败；失败报告不能沿用上一轮的 0 次 OOM。
     const reference = baseline ?? current
-    task.snapshot[shard].resourceBaseline = reference
+    stateFor(shard).resourceBaseline = reference
     const delta = (key: 'highEvents' | 'maxEvents' | 'oomKillCount' | 'throttledUsec' | 'restarts') =>
       current[key] == null || reference[key] == null ? null : Math.max(0, current[key]! - reference[key]!)
-    task.snapshot[shard].resourceDeltas = { highEvents: delta('highEvents'), maxEvents: delta('maxEvents'),
+    stateFor(shard).resourceDeltas = { highEvents: delta('highEvents'), maxEvents: delta('maxEvents'),
       oomKillCount: baseline?.oomKillCount != null ? delta('oomKillCount') : current.oomKillCount,
       throttledUsec: delta('throttledUsec'), restarts: delta('restarts') }
     return current
@@ -174,23 +206,40 @@ export async function runStartupMonitor(app: FastifyInstance, input: {
   }
 
   const waitShard = async (ref: ContainerRef, shard: Shard, baselineRestarts: number | null): Promise<boolean> => {
-    const phase = shard === 'master' ? 'master_loading' : 'caves_loading'
-    const resuming = restoredPhase === phase || (shard === 'caves' && restoredPhase === 'connecting')
-    const phaseDeadline = (task.snapshot.phase === phase || (shard === 'caves' && task.snapshot.phase === 'connecting')) ? task.snapshot.phaseDeadlineAt : null
-    const deadline = resuming && restoredDeadline ? Date.parse(restoredDeadline) : phaseDeadline ? Date.parse(phaseDeadline) : Date.now() + input.waitSec * 1000
+    const phase = shard === 'master' ? 'master_loading' : context?.secondaryId && context.secondaryId !== 'caves' ? 'world_loading' : 'caves_loading'
+    const sameWorld = !context || restoredWorldId === idFor(shard)
+    const resuming = context && stateFor(shard).deadlineAt != null || sameWorld && (restoredPhase === phase || (shard === 'caves' && restoredPhase === 'connecting'))
+    const phaseDeadline = context ? stateFor(shard).deadlineAt : (task.snapshot.phase === phase || (shard === 'caves' && task.snapshot.phase === 'connecting')) ? task.snapshot.phaseDeadlineAt : null
+    const deadline = phaseDeadline ? Date.parse(phaseDeadline) : resuming && restoredDeadline ? Date.parse(restoredDeadline) : Date.now() + input.waitSec * 1000
     if (!resuming) task.snapshot.lastProgressAt = new Date().toISOString()
-    task.snapshot[shard].state = 'loading'
+    if (context) task.snapshot.activeWorldId = idFor(shard)
+    if (context) stateFor(shard).deadlineAt = new Date(deadline).toISOString()
+    stateFor(shard).state = 'loading'
     await changeStartupPhase(task, resuming && restoredPhase === 'connecting' ? 'connecting' : phase, new Date(deadline).toISOString())
     if (resuming) task.snapshot.phaseStartedAt = restoredPhaseStartedAt
-    let baseline = task.snapshot[shard].resourceBaseline ?? task.snapshot[shard].resources ?? null
-    let responded = resuming && restoredPhase === 'connecting'
+    let baseline = stateFor(shard).resourceBaseline ?? stateFor(shard).resources ?? null
+    let responded = resuming && (restoredPhase === 'connecting' || stateFor(shard).loadingPhase === 'connecting')
     let worldSeen = responded
+    const checkpoint = stateFor(shard)
+    if (!resuming) delete checkpoint.masterConfirmation
+    let lobbyRetrying = input.publicLobby === true && resuming && sameWorld
+      && task.snapshot.diagnosis?.code === 'shard_lobby_registration_retry'
+    const lobbyStartedAt = stateFor('master').startedAt ?? input.startedAt
+    let pendingLobbyRead: Promise<{ state: Awaited<ReturnType<typeof readStartupLobbyRegistration>> }> | undefined
+    const readLobby = async () => {
+      pendingLobbyRead ??= readStartupLobbyRegistration(runtime, input.masterRef, lobbyStartedAt)
+        .then(state => ({ state }), () => ({ state: null }))
+      const read = await bounded(pendingLobbyRead, deadline)
+      if (!read) return
+      pendingLobbyRead = undefined
+      if (read.state) lobbyRetrying = read.state === 'retrying'
+    }
     while (Date.now() < deadline && !cancelled()) {
       const tick = Date.now()
       const masterLuaFailure = shard === 'caves' ? input.luaFailure('master') : null
-      if (masterLuaFailure) { task.snapshot.master.state = 'failed'; await fail('lua_error', '主世界出现 Lua 致命错误，请查看控制台', masterLuaFailure); return false }
+      if (masterLuaFailure) { stateFor('master').state = 'failed'; await fail('lua_error', '主世界出现 Lua 致命错误，请查看控制台', masterLuaFailure); return false }
       const luaFailure = input.luaFailure(shard)
-      if (luaFailure) { task.snapshot[shard].state = 'failed'; await fail('lua_error', `${label(shard)}出现 Lua 致命错误，请查看控制台`, luaFailure); return false }
+      if (luaFailure) { stateFor(shard).state = 'failed'; await fail('lua_error', `${label(shard)}出现 Lua 致命错误，请查看控制台`, luaFailure); return false }
       let inspect: ContainerInspect | null = null
       let resources: RuntimeResourceSnapshot | null = null
       const results = await Promise.allSettled([
@@ -206,61 +255,84 @@ export async function runStartupMonitor(app: FastifyInstance, input: {
       const host = results[4].status === 'fulfilled' ? results[4].value : null
       // 游戏已开始加载，其占用已扣入 MemAvailable；只检查当前 512 MiB 安全余量。
       await recordStartupSwapAdvice(task, host, 512)
-      const masterBaseline = task.snapshot.master.resourceBaseline ?? task.snapshot.master.resources ?? null
+      const masterBaseline = stateFor('master').resourceBaseline ?? stateFor('master').resources ?? null
       const masterResources = shard === 'caves' ? captureResources('master', results[3].status === 'fulfilled' ? results[3].value : null, master, masterBaseline) : null
       if (inspect && !inspect.probeFailed) {
         baselineRestarts ??= inspect.restarts ?? 0
         if (shard === 'master') masterBaselineRestarts = baselineRestarts
-        if (task.snapshot[shard].restartBaseline !== baselineRestarts) {
-          task.snapshot[shard].restartBaseline = baselineRestarts
+        if (stateFor(shard).restartBaseline !== baselineRestarts) {
+          stateFor(shard).restartBaseline = baselineRestarts
           await persistStartupTask(task)
         }
       }
       if (master && !master.probeFailed) {
         masterBaselineRestarts ??= master.restarts ?? 0
-        if (task.snapshot.master.restartBaseline !== masterBaselineRestarts) {
-          task.snapshot.master.restartBaseline = masterBaselineRestarts
+        if (stateFor('master').restartBaseline !== masterBaselineRestarts) {
+          stateFor('master').restartBaseline = masterBaselineRestarts
           await persistStartupTask(task)
         }
       }
       if (cancelled()) return false
       resources = captureResources(shard, resources, inspect, baseline)
-      if (wasOomKilled(resources, inspect, baseline)) { task.snapshot[shard].state = 'failed'; await fail('oom', oomMessage(shard, resources), undefined, inspect, resources?.exitCode); return false }
+      if (context && inspect && !inspect.probeFailed && (inspect.id !== ref.id || ref.runtimeIdentity && ref.runtimeIdentity !== inspect.runtimeIdentity)) {
+        stateFor(shard).state = 'failed'; await fail('runtime_changed', `${label(shard)}的运行轮次已改变，请先停止实例再重新启动`); return false
+      }
+      if (wasOomKilled(resources, inspect, baseline)) { stateFor(shard).state = 'failed'; await fail('oom', oomMessage(shard, resources), undefined, inspect, resources?.exitCode); return false }
       if (inspect && !inspect.probeFailed && (!inspect.running || inspect.restarting || (inspect.restarts ?? 0) > (baselineRestarts ?? 0))) {
-        task.snapshot[shard].state = 'failed'; await fail('shard_exited', `${label(shard)}在加载期间退出或重启，请查看控制台`, undefined, inspect, resources?.exitCode); return false
+        stateFor(shard).state = 'failed'; await fail('shard_exited', `${label(shard)}在加载期间退出或重启，请查看控制台`, undefined, inspect, resources?.exitCode); return false
       }
       if (wasOomKilled(masterResources, master, masterBaseline)) {
-        task.snapshot.master.state = 'failed'; await fail('oom', oomMessage('master', masterResources), undefined, master, masterResources?.exitCode); return false
+        stateFor('master').state = 'failed'; await fail('oom', oomMessage('master', masterResources), undefined, master, masterResources?.exitCode); return false
       }
       if (master && !master.probeFailed && (!master.running || master.restarting || (master.restarts ?? 0) > (masterBaselineRestarts ?? 0))) {
-        task.snapshot.master.state = 'failed'; await fail('master_exited', '主世界在洞穴加载期间退出或重启', undefined, master, masterResources?.exitCode); return false
+        stateFor('master').state = 'failed'; await fail('master_exited', `${label('master')}在${label('caves')}加载期间退出或重启`, undefined, master, masterResources?.exitCode); return false
       }
       // baseline 必须保留本轮首次计数，当前值覆盖它会漏掉累计回收/OOM。
       baseline ??= resources
       progress()
-      diagnose(resources, baseline, host)
+      let confirmation: boolean | null = null
       if (inspect?.running && !inspect.probeFailed) {
         const probe = await queryShard(ref, shard, deadline)
         if (cancelled()) return false
-        if (probe) task.snapshot[shard].lastProbe = { ...probe, at: new Date().toISOString() }
+        if (probe) stateFor(shard).lastProbe = { ...probe, at: new Date().toISOString() }
         responded ||= probe !== null
         worldSeen ||= probe?.worldReady === true
         let connected = shard === 'master'
         if (shard === 'caves' && probe?.worldReady && probe.shardId) {
           const masterProbe = await queryShard(input.masterRef, 'master', deadline, probe.shardId)
           if (cancelled()) return false
-          if (masterProbe) task.snapshot.master.lastProbe = { ...masterProbe, at: new Date().toISOString() }
-          connected = masterProbe?.worldReady === true && masterProbe.remoteConnected === true
+          if (masterProbe) stateFor('master').lastProbe = { ...masterProbe, at: new Date().toISOString() }
+          confirmation = masterProbe?.worldReady === true ? masterProbe.remoteConnected : null
+          connected = confirmation === true
         }
         if (Date.now() < deadline && probe?.worldReady && connected) {
-          task.snapshot[shard].state = 'ready'
-          task.snapshot[shard].readyAt = new Date().toISOString()
-          task.snapshot[shard].diagnosis = null
+          stateFor(shard).state = 'ready'
+          stateFor(shard).readyAt = new Date().toISOString()
+          stateFor(shard).diagnosis = null
+          delete checkpoint.masterConfirmation
+          if (context) { stateFor(shard).deadlineAt = null; delete stateFor(shard).loadingPhase }
           task.snapshot.diagnosis = null
           await persistStartupTask(task)
           return true
         }
-        if (shard === 'caves' && probe?.worldReady && task.snapshot.phase !== 'connecting') {
+      }
+      const awaitingConnection = shard === 'caves' && worldSeen
+      if (awaitingConnection) {
+        if (confirmation === null && Date.now() >= deadline && checkpoint.masterConfirmation === 'missing') break
+        if (input.publicLobby) await readLobby()
+        if (cancelled()) return false
+      }
+      diagnose(resources, baseline, host)
+      if (awaitingConnection) {
+        checkpoint.masterConfirmation = confirmation === false ? 'missing' : 'unknown'
+        if (confirmation === null) {
+          task.snapshot.diagnosis = { code: 'shard_connection_unverified', message: `${label(shard)}已加载，暂无法验证主世界的连接状态` }
+        }
+        else if (lobbyRetrying) {
+          task.snapshot.diagnosis = { code: 'shard_lobby_registration_retry', message: `Klei 大厅注册反复失败（E_ROWID_EXIST），${label(shard)}连接尚未确认` }
+        }
+        if (task.snapshot.phase !== 'connecting') {
+          if (context) checkpoint.loadingPhase = 'connecting'
           await changeStartupPhase(task, 'connecting', new Date(deadline).toISOString())
         }
       }
@@ -270,46 +342,59 @@ export async function runStartupMonitor(app: FastifyInstance, input: {
       catch { if (signal.aborted) return false; throw new Error('启动等待中断') }
     }
     if (cancelled()) return false
-    task.snapshot[shard].state = 'failed'
-    const code = !responded ? 'probe_unavailable' : shard === 'caves' && worldSeen ? 'shard_connect_timeout' : `${shard}_loading_timeout`
+    stateFor(shard).state = 'failed'
+    if (shard === 'caves' && worldSeen) {
+      await failConnection(lobbyRetrying)
+      return false
+    }
+    const code = !responded ? 'probe_unavailable' : context ? 'world_loading_timeout' : `${shard}_loading_timeout`
     await fail(code, !responded ? `${label(shard)}等待就绪超时（${input.waitSec} 秒），未收到有效游戏查询响应，请查看控制台`
-      : worldSeen && shard === 'caves' ? `洞穴未能在 ${input.waitSec} 秒内连接主世界，请检查分片配置`
-        : `等待${label(shard)}就绪超时（${input.waitSec} 秒），请检查控制台和服务器配置`)
+      : `等待${label(shard)}就绪超时（${input.waitSec} 秒），请检查控制台和服务器配置`)
     return false
   }
 
   try {
     // 恢复时即使主世界曾就绪，也必须再次确认活着且可查询；原洞穴 deadline 不重置。
-    if (task.snapshot.master.state === 'ready') {
-      const deadline = restoredDeadline ? Date.parse(restoredDeadline) : Date.now() + input.waitSec * 1000
+    if (stateFor('master').state === 'ready') {
+      const checkpointDeadline = context ? (context.secondaryId ? stateFor('caves').deadlineAt : stateFor('master').deadlineAt) : restoredDeadline
+      const deadline = checkpointDeadline ? Date.parse(checkpointDeadline) : Date.now() + input.waitSec * 1000
       while (!cancelled()) {
         const [inspect, sampled] = await Promise.all([
           bounded(runtime.inspect(input.masterRef), deadline), bounded(runtime.resourceSnapshot?.(input.masterRef) ?? Promise.resolve(null), deadline),
         ])
         if (cancelled()) return
-        const baseline = task.snapshot.master.resourceBaseline ?? task.snapshot.master.resources ?? null
+        const baseline = stateFor('master').resourceBaseline ?? stateFor('master').resources ?? null
+        if (context && inspect && !inspect.probeFailed && (inspect.id !== input.masterRef.id || input.masterRef.runtimeIdentity && input.masterRef.runtimeIdentity !== inspect.runtimeIdentity)) {
+          stateFor('master').state = 'failed'; await fail('runtime_changed', '主世界运行轮次已改变，请先停止实例再重新启动'); return
+        }
         const resources = captureResources('master', sampled, inspect, baseline)
         if (inspect && !inspect.probeFailed) masterBaselineRestarts ??= inspect.restarts ?? 0
-        if (inspect && !inspect.probeFailed && task.snapshot.master.restartBaseline !== masterBaselineRestarts) {
-          task.snapshot.master.restartBaseline = masterBaselineRestarts
+        if (inspect && !inspect.probeFailed && stateFor('master').restartBaseline !== masterBaselineRestarts) {
+          stateFor('master').restartBaseline = masterBaselineRestarts
           await persistStartupTask(task)
         }
         if (cancelled()) return
         if (wasOomKilled(resources, inspect, baseline)) {
-          task.snapshot.master.state = 'failed'; await fail('oom', oomMessage('master', resources), undefined, inspect, resources?.exitCode); return
+          stateFor('master').state = 'failed'; await fail('oom', oomMessage('master', resources), undefined, inspect, resources?.exitCode); return
         }
         if (inspect && !inspect.probeFailed && (!inspect.running || inspect.restarting || (inspect.restarts ?? 0) > (masterBaselineRestarts ?? 0))) {
-          task.snapshot.master.state = 'failed'; await fail('master_exited', '恢复启动时主世界已退出或重启', undefined, inspect, resources?.exitCode); return
+          stateFor('master').state = 'failed'; await fail('master_exited', '恢复启动时主世界已退出或重启', undefined, inspect, resources?.exitCode); return
         }
         const probe = inspect?.running && !inspect.probeFailed ? await queryShard(input.masterRef, 'master', deadline) : null
         if (cancelled()) return
-        if (probe) task.snapshot.master.lastProbe = { at: new Date().toISOString(), worldReady: probe.worldReady, shardId: probe.shardId ?? null, remoteConnected: probe.remoteConnected ?? null }
+        if (probe) stateFor('master').lastProbe = { at: new Date().toISOString(), worldReady: probe.worldReady, shardId: probe.shardId ?? null, remoteConnected: probe.remoteConnected ?? null }
         if (Date.now() < deadline && probe?.worldReady) break
-        if (Date.now() >= deadline) { await fail(restoredPhase === 'connecting' ? 'shard_connect_timeout' : 'probe_unavailable', '恢复启动超过原等待期限，请检查分片与查询通道'); return }
+        if (Date.now() >= deadline) {
+          if (restoredPhase === 'connecting' && (!context || restoredWorldId === context.secondaryId)) {
+            await failConnection(input.publicLobby === true && task.snapshot.diagnosis?.code === 'shard_lobby_registration_retry')
+          }
+          else await fail('probe_unavailable', '恢复启动超过原等待期限，请检查分片与查询通道')
+          return
+        }
         await sleep(Math.min(pollInterval, deadline - Date.now()), undefined, { signal }).catch(() => {})
       }
     }
-    if (task.snapshot.master.state !== 'ready') {
+    if (stateFor('master').state !== 'ready') {
       if (!await waitShard(input.masterRef, 'master', masterBaselineRestarts)) return
       if (cancelled()) return
       await updateGameInstanceRuntime(task.instanceId, { runtimeReadyAt: new Date().toISOString(), runtimeFailureKind: null, whereStartupTaskId: task.snapshot.taskId })
@@ -317,24 +402,28 @@ export async function runStartupMonitor(app: FastifyInstance, input: {
     if (input.startCaves || cavesRef) {
       if (!cavesRef) {
         if (cancelled()) return
-        const deadline = restoredPhase === 'caves_loading' || restoredPhase === 'connecting' ? restoredDeadline : new Date(Date.now() + input.waitSec * 1000).toISOString()
-        await changeStartupPhase(task, 'caves_loading', deadline)
+        const resuming = (!context || restoredWorldId === context.secondaryId) && (restoredPhase === 'caves_loading' || restoredPhase === 'world_loading' || restoredPhase === 'connecting')
+        const deadline = context && stateFor('caves').deadlineAt || (resuming ? restoredDeadline : new Date(Date.now() + input.waitSec * 1000).toISOString())
+        if (context) task.snapshot.activeWorldId = context.secondaryId
+        if (context) stateFor('caves').deadlineAt = deadline
+        await changeStartupPhase(task, context?.secondaryId && context.secondaryId !== 'caves' ? 'world_loading' : 'caves_loading', deadline)
         const result = await input.startCaves!()
         cavesRef = result.ref
         if (result.ok) {
           cavesRef = result.ref
           cavesBaselineRestarts = result.baselineRestarts ?? null
-          task.snapshot.caves.restartBaseline = cavesBaselineRestarts
+          stateFor('caves').restartBaseline = cavesBaselineRestarts
           await persistStartupTask(task)
         }
         if (cancelled()) return
-        if (!result.ok) { await fail('caves_start_failed', `洞穴启动失败：${result.message}`, result.message); return }
+        if (!result.ok) { await fail(context ? 'world_start_failed' : 'caves_start_failed', `${label('caves')}启动失败：${result.message}`, result.message); return }
       }
       if (!cavesRef || !await waitShard(cavesRef, 'caves', cavesBaselineRestarts)) return
     }
-    else if (task.snapshot.target !== 'master') task.snapshot.caves.state = 'disabled'
+    else if (task.snapshot.target !== 'master') stateFor('caves').state = 'disabled'
     if (cancelled()) return
     task.snapshot.diagnosis = null
+    if (context?.complete === false) { await persistStartupTask(task); return }
     await changeStartupPhase(task, 'ready')
     if (!cancelled()) instanceConsoleLogStore.appendSystem(task.instanceId, task.snapshot.target === 'master' ? '主世界已就绪' : task.snapshot.target === 'caves' ? '洞穴已就绪并连接主世界' : '实例已就绪，所有启用的分片已完成加载和连接')
   }

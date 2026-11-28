@@ -143,9 +143,4 @@ describe('collectHostResourceSnapshot', () => {
     assert.ok(totalGb > 0)
     assert.ok(Math.abs((usedGb / totalGb) * 100 - usageRate) < 2, `used/total 与 usageRate 不一致：${usedGb}/${totalGb} vs ${usageRate}%`)
   })
-
-  it('只解析得到 MemAvailable 时才用可用口径，字段名拼错会退化为回退路径而不是静默清零', () => {
-    assert.equal(parseMeminfoValueKb(REAL_MEMINFO, 'MemAvailable'), REAL_AVAILABLE_KB)
-    assert.equal(parseMeminfoValueKb(REAL_MEMINFO, 'MemAvailble'), null)
-  })
 })

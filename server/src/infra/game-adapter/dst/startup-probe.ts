@@ -9,7 +9,7 @@ export function buildDstStartupProbe(token: string, remoteShardId?: string): str
   if (!/^[a-f0-9-]{36}$/.test(token)) throw new Error('Invalid startup probe token')
   if (remoteShardId && !/^[\w-]{1,128}$/.test(remoteShardId)) throw new Error('Invalid remote shard ID')
   const connected = remoteShardId
-    ? `local connected='x'; if type(Shard_GetConnectedShards)=='function' then local peers=Shard_GetConnectedShards(); connected=(type(peers)=='table' and peers["${remoteShardId}"]~=nil) and '1' or '0' end;`
+    ? `local connected='x'; if type(Shard_GetConnectedShards)=='function' then local peers=Shard_GetConnectedShards(); if type(peers)=='table' then connected=peers["${remoteShardId}"]~=nil and '1' or '0' end end;`
     : "local connected='x';"
   return `do local ok=pcall(function() local ready=(TheWorld~=nil and TheWorld.state~=nil and global_error_widget==nil); local id=(TheShard and TheShard:GetShardId()) or '-'; ${connected} print('BSPSTART:${token}|'..(ready and '1' or '0')..'|'..tostring(id)..'|'..connected) end); if not ok then print('BSPSTART:${token}|unknown') end end`
 }

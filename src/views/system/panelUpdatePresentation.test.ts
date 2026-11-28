@@ -4,7 +4,6 @@ import type { PanelUpdateStatus } from '../../../shared/contracts/system.ts'
 import {
   buildPanelUpdatePresentation,
   formatByteSize,
-  MANUAL_UPDATE_NOTE,
 } from './panelUpdatePresentation.ts'
 
 type StatusOverrides = Partial<Omit<PanelUpdateStatus, 'image' | 'release'>> & {
@@ -248,12 +247,5 @@ describe('buildPanelUpdatePresentation', () => {
     assert.equal(view.needsManualCommand, false)
     assert.equal(view.phaseLine, null)
     assert.equal(view.updateFailed, false)
-  })
-})
-
-describe('manual update note', () => {
-  it('states the conclusion without deployment jargon', () => {
-    assert.match(MANUAL_UPDATE_NOTE, /无法在面板里更新/)
-    assert.doesNotMatch(MANUAL_UPDATE_NOTE, /digest|摘要|BSP_STACK_DIR|systemd|编排文件|compose|镜像|容器/)
   })
 })

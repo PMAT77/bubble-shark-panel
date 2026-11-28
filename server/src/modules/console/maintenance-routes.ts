@@ -15,10 +15,10 @@ import {
   insertMaintenancePushLog,
   listMaintenancePushLogs,
   upsertMaintenanceDraft,
+  type DbGameInstance,
 } from '../../shared/db/index'
 import type { PermissionKey } from '../../../../shared/constants/permissions'
 import {
-  ensureContainerRuntimeReady,
   isInstanceContainerRunning,
   sendInstanceContainerCommand,
 } from '../instance/container-lifecycle'
@@ -30,6 +30,28 @@ import {
 } from './maintenance-announce'
 import { toMaintenanceAnnounceStateDto, toMaintenancePushLogDto } from './maintenance-mapper'
 import { authorizeInstance } from '../system/auth'
+import { readInstanceWorldRegistry } from '../../infra/game-adapter/dst/world-registry'
+import { resolveInstanceInstallPath } from '../../infra/game-adapter/dst/cluster-service'
+
+export async function sendMaintenanceAnnounce(instance: DbGameInstance, command: string) {
+  const registry = readInstanceWorldRegistry(instance.id, resolveInstanceInstallPath(instance))
+  if (registry.source === 'legacy') {
+    if (instance.lastStartupReport?.worlds) throw new Error('世界清单缺失，无法确认公告发送范围')
+    if (!await isInstanceContainerRunning(instance.id)) throw new Error('主世界未运行，无法推送维护公告')
+    return sendInstanceContainerCommand(instance.id, command, 'master')
+  }
+  const results = await Promise.all(registry.worlds.filter(world => world.enabled).map(async world => {
+    try {
+      const result = await sendInstanceContainerCommand(instance.id, command, world.id)
+      return { name: world.displayName, ok: result.ok }
+    }
+    catch { return { name: world.displayName, ok: false } }
+  }))
+  const failed = results.filter(item => !item.ok)
+  if (!failed.length) return { ok: true as const }
+  const delivered = results.length - failed.length
+  return { ok: false as const, message: `命令已发送到 ${delivered}/${results.length} 个世界。未确认发送：${failed.map(item => item.name).join('、')}` }
+}
 
 const LOCAL_NODE_ID = 'local-node'
 
@@ -127,10 +149,6 @@ export function registerMaintenanceAnnounceRoutes(app: FastifyInstance) {
     if (instance.status !== 'running') {
       return businessError('实例未运行，无法推送维护公告', request)
     }
-    const masterRunning = await isInstanceContainerRunning(instanceId)
-    if (!masterRunning) {
-      return businessError('主世界未运行，无法推送维护公告', request)
-    }
 
     const bodyMessage = normalizeMaintenanceMessage(parsedBody.data.message)
     const draft = await getMaintenanceDraft(instanceId)
@@ -138,11 +156,6 @@ export function registerMaintenanceAnnounceRoutes(app: FastifyInstance) {
     const validationError = validateMaintenanceMessage(message)
     if (validationError) {
       return businessError(validationError, request)
-    }
-
-    const runtimeReady = await ensureContainerRuntimeReady()
-    if (!runtimeReady.ok) {
-      return businessError(runtimeReady.message ?? '容器运行时未就绪', request)
     }
 
     let command: string
@@ -154,7 +167,9 @@ export function registerMaintenanceAnnounceRoutes(app: FastifyInstance) {
       return businessError(msg, request)
     }
 
-    const result = await sendInstanceContainerCommand(instanceId, command, 'master')
+    let result
+    try { result = await sendMaintenanceAnnounce(instance, command) }
+    catch (error) { return businessError(error instanceof Error ? error.message : '推送失败', request) }
     const pushLog = await insertMaintenancePushLog({
       instanceId,
       message,

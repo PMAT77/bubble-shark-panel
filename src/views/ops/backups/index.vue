@@ -371,7 +371,7 @@ async function submitRestore() {
 function handleRestore(row: BackupItem) {
   dialog.error({
     title: '确认恢复存档',
-    content: `将把实例「${instanceName(row.instanceId)}」的存档回滚到 ${formatTime(row.createdAt)} 的备份点。恢复前会自动创建一份安全备份。请先停止实例，运行中无法恢复。`,
+    content: `将把实例「${instanceName(row.instanceId)}」的全部世界恢复到 ${formatTime(row.createdAt)} 的备份点${row.worlds ? `（${row.worlds.map(world => world.displayName).join('、')}）` : ''}。当前世界集合将被备份中的集合替换。恢复前会自动创建安全备份，请先停止全部世界。`,
     positiveText: '确认恢复',
     negativeText: '取消',
     onPositiveClick: async () => {

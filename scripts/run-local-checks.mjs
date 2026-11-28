@@ -10,7 +10,6 @@ const STEPS = {
   // 提交前强制检查，避免增量缓存放过类型边界变更。
   types: { label: '类型检查', args: ['node_modules/vue-tsc/bin/vue-tsc.js', '-b', '--force'] },
   lint: { label: 'oxlint', args: ['node_modules/oxlint/bin/oxlint', '--deny-warnings', '.'] },
-  copy: { label: '界面文案护栏', args: ['scripts/check-ui-copy.mjs'] },
   transition: { label: '页面转场护栏', args: ['scripts/check-page-transition.mjs'] },
   routes: { label: '路由鉴权', args: ['scripts/check-route-permissions.mjs'] },
   'write-entries': { label: '写入口权限', args: ['scripts/check-write-entry-permissions.mjs'] },

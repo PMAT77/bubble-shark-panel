@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { HostResourceSnapshot, InstanceStartupSnapshot } from '../../../../shared/contracts/instance-resources'
+import type { WorldDefinition } from '../../../../shared/contracts/world'
 import { buildStartupSwapAdvice } from '../../infra/container/host-resource-guard'
 import { updateGameInstanceRuntime } from '../../shared/db'
 import { instanceConsoleLogStore } from '../../shared/instance-runtime/console-log-store'
@@ -13,6 +14,32 @@ export interface StartupTask {
   snapshot: InstanceStartupSnapshot
 }
 
+/** 恢复 JSON 检查点后重建投影引用，不能让两个旧字段覆盖动态世界表。 */
+export function linkStartupWorldProjections(snapshot: InstanceStartupSnapshot): void {
+  if (!snapshot.worlds) return
+  const primary = snapshot.primaryWorldId && snapshot.worlds[snapshot.primaryWorldId]
+  if (primary) snapshot.master = primary
+  snapshot.caves = snapshot.worlds.caves ?? { state: 'disabled', memoryPeakMb: null }
+}
+
+export function initializeStartupWorlds(task: StartupTask, worlds: WorldDefinition[]): void {
+  if (task.snapshot.worlds) {
+    if (worlds.length !== Object.keys(task.snapshot.worlds).length || worlds.some(world => {
+      const recorded = task.snapshot.worlds![world.id]
+      return !recorded || recorded.role !== world.role || recorded.kind !== world.kind || recorded.enabled !== world.enabled
+        || recorded.directory != null && recorded.directory !== world.directory
+    })) throw new Error('世界集合已改变，不能恢复旧启动任务')
+  }
+  else task.snapshot.worlds = Object.fromEntries(worlds.map(world => [world.id, {
+    displayName: world.displayName, directory: world.directory, kind: world.kind, role: world.role, enabled: world.enabled,
+    state: world.enabled ? 'pending' as const : 'disabled' as const, memoryPeakMb: null,
+  }]))
+  const primary = worlds.find(world => world.role === 'master')
+  if (!primary || !primary.enabled || worlds.filter(world => world.role === 'master').length !== 1) throw new Error('启动任务必须恰好有一个启用的主世界')
+  task.snapshot.primaryWorldId = primary.id
+  linkStartupWorldProjections(task.snapshot)
+}
+
 const tasks = new Map<string, StartupTask>()
 const writes = new Map<string, Promise<void>>()
 const progressCursors = new WeakMap<StartupTask, { lastId: number, seen: Set<string> }>()
@@ -22,7 +49,11 @@ export function refreshStartupProgress(task: StartupTask): void {
   if (!cursor) { cursor = { lastId: 0, seen: new Set() }; progressCursors.set(task, cursor) }
   for (const line of instanceConsoleLogStore.listLogs(task.instanceId, cursor.lastId, 2000)) {
     cursor.lastId = Math.max(cursor.lastId, line.id)
-    if (line.shard && task.snapshot[line.shard].state === 'ready') continue
+    const worldId = line.worldId ?? line.shard
+    if (task.snapshot.worlds && worldId) {
+      if (worldId !== task.snapshot.activeWorldId || task.snapshot.worlds[worldId]?.state === 'ready') continue
+    }
+    else if (line.shard && task.snapshot[line.shard].state === 'ready') continue
     if (line.stream !== 'stdout' || Date.parse(line.at) < Date.parse(task.snapshot.startedAt)
       || /SteamNetworkingSockets|IsP2PPacketAvailable|IPC function call|BSPSTART:|RemoteCommandInput/.test(line.text)) continue
     // 去除时间前缀，重复 IPC / 查询或同样的加载行不算新进展。
@@ -62,6 +93,7 @@ export function isCurrentStartupTask(task: StartupTask): boolean {
 }
 
 export function startupSummary(snapshot: InstanceStartupSnapshot, now = Date.now()): InstanceStartupSnapshot {
+  linkStartupWorldProjections(snapshot)
   const at = startupIsActive(snapshot) ? now : Date.parse(snapshot.updatedAt)
   return {
     ...snapshot,
@@ -125,6 +157,7 @@ export function createStartupTask(instanceId: string, previous?: InstanceStartup
     },
   }
   tasks.set(instanceId, task)
+  linkStartupWorldProjections(task.snapshot)
   return task
 }
 

@@ -8,7 +8,7 @@ import type {
 import type { DbInstanceMod } from '../../shared/db/index'
 import type { WorkshopModMetadata } from '../../infra/game-adapter/dst/steam-workshop'
 import fs from 'node:fs'
-import { withInstanceContentActivity } from '../../shared/instance-content/operation'
+import { needsInstanceContentRecovery, withInstanceContentActivity } from '../../shared/instance-content/operation'
 import { DST_APP_ID } from '../../infra/game-adapter/dst/constants'
 import { resolveInstanceInstallPath } from '../../infra/game-adapter/dst/cluster-service'
 import { fetchWorkshopModMetadata } from '../../infra/game-adapter/dst/steam-workshop'
@@ -353,7 +353,7 @@ export function scheduleModUpdateChecks(app: FastifyInstance) {
     try {
       const instances = await listGameInstances({ nodeId: LOCAL_NODE_ID })
       for (const instance of instances) {
-        if (instance.gameCode !== DST_APP_ID) {
+        if (instance.gameCode !== DST_APP_ID || needsInstanceContentRecovery(instance.id)) {
           continue
         }
         const installPath = resolveInstanceInstallPath(instance)

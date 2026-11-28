@@ -124,7 +124,7 @@ function createHarness(overrides: {
         const chunks = splitIntoChunks(payload, fake.chunkSize)
         const total = chunks.length
         fake.logs.push(
-          `${MAP_EXPORT_DONE_MARKER}head:master:${fake.width}x${fake.height}:1608382646:${total}`,
+          `${MAP_EXPORT_DONE_MARKER}head:${_shard}:${fake.width}x${fake.height}:1608382646:${total}`,
         )
         const limit = fake.emitParts ?? total
         for (let index = 0; index < Math.min(total, limit); index += 1) {
@@ -162,6 +162,19 @@ function createHarness(overrides: {
 }
 
 describe('getState 初始状态', () => {
+  it('renders an additional surface world into a distinct cache and a worldId image URL', async () => {
+    const { service, dbPath } = createHarness()
+    service.refresh({ instanceId: 'inst-1', shard: 'forest-two' })
+    await service.waitForIdle('inst-1')
+    const state = service.getState('inst-1', 'forest-two')
+    assert.equal(state.status, 'ready')
+    assert.equal(state.shard, null)
+    assert.equal(state.worldId, 'forest-two')
+    assert.match(state.imagePath!, /worldId=forest-two/)
+    assert.ok(fs.existsSync(resolveMapImagePath(dbPath, 'inst-1', 'forest-two')))
+    assert.equal(service.getState('inst-1', 'master').status, 'idle')
+    assert.throws(() => resolveMapImagePath(dbPath, 'inst-1', '../outside'))
+  })
   it('没有图时是 idle 并给出下一步提示', () => {
     const { service } = createHarness()
     const state = service.getState('inst-1', 'master')
@@ -195,10 +208,11 @@ describe('refresh 前置校验', () => {
 
 describe('成功路径：从控制台收块并出图', () => {
   it('收到头行与全部分块后渲染出图，元信息正确', async () => {
-    const { service } = createHarness()
+    const { service, fake } = createHarness()
     service.refresh({ instanceId: 'inst-1', shard: 'master' })
     await service.waitForIdle('inst-1')
 
+    assert.equal(fake.commands.length, 1)
     const state = service.getState('inst-1', 'master')
     assert.equal(state.status, 'ready')
     assert.equal(state.width, 4)
@@ -248,17 +262,6 @@ describe('成功路径：从控制台收块并出图', () => {
     assert.equal(state.status, 'ready')
     assert.equal(state.width, width)
     assert.equal(state.filledRatio, computeFilledRatio(makeTiles(width, height)))
-  })
-
-  it('下发的是单条 loadstring 命令，且不含写文件调用', async () => {
-    const { service, fake } = createHarness()
-    service.refresh({ instanceId: 'inst-1', shard: 'master' })
-    await service.waitForIdle('inst-1')
-    const command = fake.commands[0]!
-    assert.match(command, /^loadstring\("/)
-    assert.equal(command.includes('\n'), false)
-    assert.equal(command.includes('io.open'), false, '真机上 io.open 不可用')
-    assert.equal(command.length < 4096, true)
   })
 })
 

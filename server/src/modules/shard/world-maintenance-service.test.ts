@@ -14,6 +14,12 @@ import { resolveShardSaveDir } from '../../infra/game-adapter/dst/shard-layout'
 import { listShardSnapshots } from '../../infra/game-adapter/dst/world-maintenance'
 import { readWorldSeeds, writeObservedWorldSeed, markObservedWorldSeedStale, readObservedWorldSeed } from '../../infra/game-adapter/dst/panel-config-meta'
 import { withInstanceContentOperation } from '../../shared/instance-content/operation'
+import { buildServerIni } from '../../infra/game-adapter/dst/server-ini'
+import { buildWorldgenOverride } from '../../infra/game-adapter/dst/worldgen-override'
+import { resolveClusterRoot } from '../../infra/game-adapter/dst/shard-layout'
+import { recordMaintenanceSavePoint } from '../../infra/game-adapter/dst/maintenance-save-points'
+import { managedMaintenanceOptions } from './world-maintenance-service'
+import type { WorldDefinition } from '../../../../shared/contracts/world'
 const masterSession = '49156F29BABC4C94'
 const dirs: string[] = []
 const app = Fastify()
@@ -84,6 +90,132 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
   if (oldAudit === undefined) delete process.env.BSP_OPERATION_AUDIT_ROOT
   else process.env.BSP_OPERATION_AUDIT_ROOT = oldAudit
+})
+
+function managedFixture(t: TestContext) {
+  const f = fixture(t)
+  const cluster = resolveClusterRoot(f.instance.installPath)
+  fs.writeFileSync(path.join(cluster, 'cluster.ini'), '[SHARD]\nshard_enabled=true\n[NETWORK]\noffline_cluster=true\n')
+  const definitions: WorldDefinition[] = [
+    { id: 'lobby', directory: 'Lobby', displayName: '主地上', role: 'master', kind: 'surface', enabled: true },
+    { id: 'forest', directory: 'Forest', displayName: '第二地上', role: 'secondary', kind: 'surface', enabled: true },
+    { id: 'under', directory: 'Under', displayName: '洞穴', role: 'secondary', kind: 'caves', enabled: true },
+    { id: 'archive', directory: 'Archive', displayName: '停用世界', role: 'secondary', kind: 'caves', enabled: false },
+  ]
+  fs.writeFileSync(path.join(cluster, '.bsp-worlds.json'), JSON.stringify({ version: 1, worlds: definitions }))
+  const targets = definitions.map((world, index) => {
+    const n = 4 + index * 10
+    const folder = path.join(cluster, world.directory)
+    const sessionId = (index + 1).toString().repeat(16)
+    const save = path.join(folder, 'save')
+    const sessionDir = path.join(save, 'session', sessionId)
+    fs.mkdirSync(sessionDir, { recursive: true })
+    fs.writeFileSync(path.join(folder, 'server.ini'), buildServerIni({
+      isMaster: world.role === 'master', shardName: world.directory, serverPort: 31000 + index * 3,
+      steamAuthPort: 31001 + index * 3, steamMasterPort: 31002 + index * 3,
+    }, `[SHARD]\nid = ${index + 1}\n`))
+    fs.writeFileSync(path.join(folder, 'worldgenoverride.lua'), buildWorldgenOverride(world.kind === 'surface' ? 'SURVIVAL_TOGETHER' : 'DST_CAVE'))
+    fs.writeFileSync(path.join(save, 'shardindex'), `return {session_id="${sessionId}"}`)
+    for (const number of [n, n + 1]) {
+      const file = path.join(sessionDir, String(number).padStart(10, '0'))
+      fs.writeFileSync(file, 'world')
+      fs.writeFileSync(`${file}.meta`, 'return {clock={cycles=8}}')
+    }
+    return { worldId: world.id, sessionId, snapshotId: n, save, sessionDir, world }
+  })
+  const active = targets.filter(item => item.world.enabled)
+  const primary = active[0]!
+  const point = { id: randomUUID(), savedAt: new Date().toISOString(), primaryWorldId: primary.worldId,
+    worlds: active.map(({ worldId, sessionId, snapshotId }) => ({ worldId, sessionId, snapshotId })) }
+  recordMaintenanceSavePoint(f.instance.installPath, point)
+  const fired: { id: string, snapshot: number }[] = []
+  const live = new Map(active.map((item, index) => [item.worldId, {
+    loadId: randomUUID(), sessionId: item.sessionId, snapshotId: item.snapshotId + 1,
+    ready: true, remoteConnected: true, seed: '123', shardId: String(index + 1),
+  }]))
+  t.mock.method(deps, 'queryManaged', async () => structuredClone(Object.fromEntries(live)))
+  t.mock.method(deps, 'send', async (_instanceId: string, command: string, worldId: string) => {
+    const target = active.find(item => item.worldId === worldId)!
+    const snapshot = Number(/v.snapshot_id==(\d+)/.exec(command)?.[1])
+    const latestFile = path.join(target.sessionDir, String(target.snapshotId + 1).padStart(10, '0'))
+    fs.rmSync(latestFile)
+    fs.rmSync(`${latestFile}.meta`)
+    const world = live.get(worldId)!
+    world.snapshotId = snapshot
+    world.loadId = randomUUID()
+    fired.push({ id: worldId, snapshot })
+    return { ok: true }
+  })
+  const rollback = () => f.begin({ ...f.payload(), action: 'rollback', pointId: point.id, sessionId: primary.sessionId, snapshotId: primary.snapshotId })
+  return { ...f, cluster, definitions, targets, active, point, rollback, fired, live }
+}
+
+it('多世界逐一回到同一记录的不同编号，主世界最后执行', async t => {
+  const f = managedFixture(t)
+  const op = f.rollback()
+  await waitWorldMaintenanceForTest(op.id)
+  assert.equal(f.record().state, 'completed', f.record().message ?? '')
+  assert.deepEqual(f.fired, [{ id: 'forest', snapshot: 14 }, { id: 'under', snapshot: 24 }, { id: 'lobby', snapshot: 4 }])
+  assert.equal(op.targetPoint?.id, f.point.id)
+})
+
+it('快照到期时整组不可用，已发送部分世界的回档不会重发', async t => {
+  const f = managedFixture(t)
+  const missing = path.join(f.active[2]!.sessionDir, '0000000024')
+  fs.rmSync(missing)
+  assert.match(managedMaintenanceOptions(f.instance)!.points[0]!.unavailableReason!, /洞穴/)
+  assert.throws(f.rollback, /快照已过期/)
+  fs.writeFileSync(missing, 'world')
+  t.mock.method(deps, 'acknowledge', async (_id: string, worldId: string) => worldId === 'under' ? 'rejected' : 'accepted')
+  const op = f.rollback()
+  await waitWorldMaintenanceForTest(op.id)
+  assert.equal(f.record().state, 'unknown')
+  assert.deepEqual(f.fired.map(item => item.id), ['forest', 'under'])
+  recoverWorldMaintenance(app, f.instance)
+  assert.equal(f.fired.length, 2)
+})
+
+it('停服重置额外世界保留兄弟与停用世界的存档并核验新种子', async t => {
+  const f = managedFixture(t)
+  f.instance.status = 'stopped'
+  t.mock.method(deps, 'assertStopped', async () => {})
+  t.mock.method(deps, 'checkWorldStart', async () => undefined)
+  t.mock.method(deps, 'inspect', async () => ({ unitExists: false, snapshot: null }))
+  const target = f.targets[1]!
+  t.mock.method(deps, 'start', async () => {
+    assert.equal(fs.existsSync(target.save), false)
+    for (const item of f.targets.filter(item => item !== target)) assert.equal(fs.existsSync(item.sessionDir), true)
+    fs.mkdirSync(target.save)
+    const newSession = 'ABCDEF0123456789'
+    fs.writeFileSync(path.join(target.save, 'shardindex'), `return {session_id="${newSession}"}`)
+    const world = f.live.get(target.worldId)!
+    world.sessionId = newSession
+    world.seed = readWorldSeeds(f.instance.installPath)[target.worldId]!
+  })
+  const op = f.begin({ ...f.payload('reset'), action: 'regenerate', confirmName: f.instance.name, worldId: target.worldId, worldSeed: '123456' })
+  await waitWorldMaintenanceForTest(op.id)
+  assert.equal(f.record().state, 'completed', f.record().message ?? '')
+  assert.equal(readObservedWorldSeed(f.instance.installPath, target.worldId)?.seed, '123456')
+})
+
+it('整房间重置的第二个目录替换失败时恢复已经移动的存档', async t => {
+  const f = managedFixture(t)
+  f.instance.status = 'stopped'
+  t.mock.method(deps, 'assertStopped', async () => {})
+  t.mock.method(deps, 'checkWorldStart', async () => undefined)
+  t.mock.method(deps, 'inspect', async () => ({ unitExists: false, snapshot: null }))
+  t.mock.method(deps, 'start', async () => { assert.fail('清理失败后不能启动游戏') })
+  const rename = fs.renameSync
+  t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    if (from === f.targets[1]!.save) throw new Error('测试存档移动失败')
+    rename(from, to)
+  })
+  const op = f.begin(f.payload('reset'))
+  await waitWorldMaintenanceForTest(op.id)
+  assert.equal(f.record().state, 'failed')
+  assert.match(f.record().message!, /测试存档移动失败/)
+  assert.equal(f.record().commandAttempted, false)
+  for (const item of f.targets) assert.equal(fs.existsSync(item.sessionDir), true)
 })
 it('回档前备份不新增保存点，回到确认的编号和天数', async (t) => {
   const f = fixture(t)

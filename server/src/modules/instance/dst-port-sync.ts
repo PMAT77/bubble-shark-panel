@@ -1,4 +1,6 @@
 import { DST_APP_ID } from '../../infra/game-adapter/dst/constants'
+import fs from 'node:fs'
+import path from 'node:path'
 import { findHostUdpPortConflicts, formatPortConflictMessage } from '../../infra/game-adapter/dst/port-conflict'
 import {
   applyDstPortBlockToInstall,
@@ -6,13 +8,21 @@ import {
 } from '../../infra/game-adapter/dst/port-allocation'
 import { allocateDstGamePort, collectReservedDstPortsOnNode } from './dst-port-service'
 import { collectPortSet } from '../../infra/game-adapter/dst/server-ini'
-import { isCavesShardConfigured } from '../../infra/game-adapter/dst/shard-layout'
+import { isCavesShardConfigured, resolveCavesServerIniPath, resolveClusterRoot, resolveMasterServerIniPath } from '../../infra/game-adapter/dst/shard-layout'
 import { defaultCavesServerIniFields } from '../../infra/game-adapter/dst/server-ini'
 import {
   readCavesServerIniFields,
   readMasterServerIniFields,
 } from '../../infra/game-adapter/dst/shard-service'
-import { updateGameInstanceRuntime } from '../../shared/db/index'
+import { getGameInstanceById, updateGameInstanceRuntime } from '../../shared/db/index'
+import { withDstPortOperation } from '../../shared/instance/dst-port-operation'
+import { markContentRecoveryFailed, withInstanceContentOperation } from '../../shared/instance-content/operation'
+import { beginContentTransaction, rollbackContentSnapshot } from '../../shared/instance-content/state'
+import { assertInstanceRuntimeStopped } from '../../infra/container/instance-stopped'
+import { hasInstanceWorldManifest } from '../../infra/game-adapter/dst/world-registry'
+import { inspectClusterWorlds } from '../../infra/game-adapter/dst/world-catalog'
+import { resolveClusterPaths, resolveInstanceInstallPath } from '../../infra/game-adapter/dst/cluster-service'
+import { parseClusterIni } from '../../infra/game-adapter/dst/cluster-ini'
 
 export interface DstPortConflictProbe {
   hasConflict: boolean
@@ -93,24 +103,50 @@ export async function applyDstPortAutoAllocate(input: {
   instanceId: string
   nodeId: string
   installPath: string
-  gamePort: number | null
   suggestedGamePort?: number | null
 }): Promise<{ ok: true, gamePort: number } | { ok: false, message: string }> {
-  let gamePort = input.suggestedGamePort ?? null
+  return withDstPortOperation(input.nodeId, () => commitLegacyPortAllocation(input))
+}
+
+async function commitLegacyPortAllocation(input: Parameters<typeof applyDstPortAutoAllocate>[0]): ReturnType<typeof applyDstPortAutoAllocate> {
   try {
-    if (gamePort == null) {
-      gamePort = await allocateDstGamePort(input.nodeId, input.instanceId)
-    }
+    return await withInstanceContentOperation(input.instanceId, async () => {
+      const current = await getGameInstanceById(input.instanceId)
+      if (!current || current.nodeId !== input.nodeId || path.resolve(resolveInstanceInstallPath(current)) !== path.resolve(input.installPath)) {
+        throw new Error('实例已改变，请刷新后再分配端口')
+      }
+      if (current.lastStartupReport?.worlds || hasInstanceWorldManifest(input.installPath)) throw new Error('请在世界设置中为各世界指定端口')
+      await assertInstanceRuntimeStopped(input.instanceId)
+      const ownPorts = inspectClusterWorlds(resolveClusterRoot(input.installPath))
+        .filter(world => !['Master', 'Caves'].includes(world.directory))
+        .flatMap(world => [world.settings.serverPort, world.settings.steamAuthPort, world.settings.steamMasterPort])
+        .filter((port): port is number => port !== null)
+      const { clusterIniPath } = resolveClusterPaths(input.installPath)
+      if (fs.existsSync(clusterIniPath)) {
+        const cluster = parseClusterIni(fs.readFileSync(clusterIniPath, 'utf8')).fields
+        if (cluster.shardEnabled) ownPorts.push(cluster.masterPort)
+      }
+      const gamePort = await allocateDstGamePort(input.nodeId, input.instanceId, { preferred: input.suggestedGamePort, extraReserved: ownPorts })
+      const transaction = await beginContentTransaction(input.instanceId, input.installPath)
+      try {
+        transaction.protect(resolveMasterServerIniPath(input.installPath))
+        transaction.protect(resolveCavesServerIniPath(input.installPath))
+        applyDstPortBlockToInstall(input.installPath, gamePort)
+        if (gamePort !== current.gamePort) await updateGameInstanceRuntime(input.instanceId, { gamePort })
+        transaction.commit()
+      }
+      catch (error) {
+        try { transaction.rollback(rollbackContentSnapshot) }
+        catch { markContentRecoveryFailed(input.instanceId, true) }
+        throw error
+      }
+      return { ok: true, gamePort }
+    })
   }
   catch (error) {
     const message = error instanceof Error ? error.message : '无法分配游戏端口'
     return { ok: false, message }
   }
-  applyDstPortBlockToInstall(input.installPath, gamePort)
-  if (gamePort !== input.gamePort) {
-    await updateGameInstanceRuntime(input.instanceId, { gamePort })
-  }
-  return { ok: true, gamePort }
 }
 
 /** 启动前解析 gamePort：冲突时须 autoAllocatePorts；无冲突且未设端口时静默分配 */
@@ -129,28 +165,20 @@ export async function resolveDstGamePortForStart(input: {
   if (input.gameCode.trim() !== DST_APP_ID) {
     return { ok: true, gamePort: input.gamePort ?? 10999 }
   }
-  const probe = await probeDstPortConflictForStart(input)
-  if (probe.hasConflict) {
-    if (!input.autoAllocatePorts) {
+  return withDstPortOperation(input.nodeId, async () => {
+    const current = await getGameInstanceById(input.instanceId)
+    const gamePort = current ? current.gamePort : input.gamePort
+    const probe = await probeDstPortConflictForStart({ ...input, gamePort })
+    if (probe.hasConflict && !input.autoAllocatePorts) {
       return { ok: false, kind: 'port_conflict', probe }
     }
-    const applied = await applyDstPortAutoAllocate({
-      instanceId: input.instanceId,
-      nodeId: input.nodeId,
-      installPath: input.installPath,
-      gamePort: input.gamePort,
-      suggestedGamePort: probe.suggestedGamePort,
-    })
-    if (!applied.ok) {
-      return { ok: false, kind: 'alloc_failed', message: applied.message }
+    if (probe.hasConflict || gamePort == null) {
+      const applied = await commitLegacyPortAllocation({
+        ...input, suggestedGamePort: probe.hasConflict ? probe.suggestedGamePort : probe.currentGamePort,
+      })
+      if (!applied.ok) return { ok: false, kind: 'alloc_failed', message: applied.message }
+      return { ok: true, gamePort: applied.gamePort }
     }
-    return { ok: true, gamePort: applied.gamePort }
-  }
-  if (!input.gamePort) {
-    const gamePort = probe.currentGamePort
-    applyDstPortBlockToInstall(input.installPath, gamePort)
-    await updateGameInstanceRuntime(input.instanceId, { gamePort })
     return { ok: true, gamePort }
-  }
-  return { ok: true, gamePort: input.gamePort }
+  })
 }

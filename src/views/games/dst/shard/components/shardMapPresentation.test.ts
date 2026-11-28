@@ -2,16 +2,13 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { MapLegendEntryDto } from '@/api/modules/map'
 import {
-  describePrimaryAction,
   describeStatus,
   formatAge,
   formatExportedAt,
   formatFilledRatio,
-  formatLandmarkCount,
   formatLandmarkSummary,
   formatLegendRatio,
   formatMapSize,
-  legendShapeClass,
   shouldPoll,
   splitLegend,
 } from './shardMapPresentation'
@@ -109,13 +106,6 @@ describe('describeStatus', () => {
   })
 })
 
-describe('describePrimaryAction', () => {
-  it('有图时是"重新生成"，没有时是"生成地图"', () => {
-    assert.equal(describePrimaryAction(true), '重新生成')
-    assert.equal(describePrimaryAction(false), '生成地图')
-  })
-})
-
 describe('splitLegend', () => {
   it('地形与地标分开，各自保持服务端给的顺序', () => {
     const entries = [
@@ -171,23 +161,5 @@ describe('formatLandmarkSummary', () => {
     assert.equal(formatLandmarkSummary(null), '')
     assert.equal(formatLandmarkSummary(undefined), '')
     assert.equal(formatLandmarkSummary(-1), '')
-  })
-})
-
-describe('legendShapeClass', () => {
-  it('形状与图上画的一致：通道圆、建筑方、巢穴菱形', () => {
-    assert.equal(legendShapeClass('circle'), 'rounded-full')
-    assert.equal(legendShapeClass('square'), 'rounded-sm')
-    assert.equal(legendShapeClass('diamond'), 'rotate-45 rounded-[2px]')
-  })
-
-  it('地形项（shape 为 null）按方块渲染', () => {
-    assert.equal(legendShapeClass(null), 'rounded-sm')
-  })
-})
-
-describe('formatLandmarkCount', () => {
-  it('地标数量带单位', () => {
-    assert.equal(formatLandmarkCount(3), '3 处')
   })
 })

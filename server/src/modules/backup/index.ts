@@ -1,4 +1,5 @@
 import { assertMigrationBundleLayout, readMigrationBundle } from '../../infra/game-adapter/dst/migration-bundle'
+import { worldDefinitionSchema } from '../../../../shared/contracts/world'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { ApiErrorResponse, ApiSuccessResponse } from '../../../../shared/contracts/api'
 import type {
@@ -54,6 +55,8 @@ import {
 import type { ReceiveUploadResult } from './upload-service'
 
 function toBackupItem(record: DbBackup): BackupItem {
+  let worlds: BackupItem['worlds']
+  try { const structure = JSON.parse(record.shards ?? 'null'); const parsed = worldDefinitionSchema.array().safeParse(structure?.worlds); if (structure?.version === 1 && parsed.success) worlds = parsed.data } catch { /* 历史备份仍使用双世界数组。 */ }
   return {
     id: record.id,
     instanceId: record.instanceId,
@@ -64,6 +67,7 @@ function toBackupItem(record: DbBackup): BackupItem {
     note: record.note,
     createdBy: record.createdBy,
     createdAt: record.createdAt,
+    ...(worlds ? { worlds } : {}),
   }
 }
 

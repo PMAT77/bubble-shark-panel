@@ -1,12 +1,11 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
+import { randomUUID } from 'node:crypto'
 import type { ApiErrorResponse, ApiSuccessResponse } from '../../../../shared/contracts/api'
 import type { InstanceWorldStateDto } from '../../../../shared/contracts/instance'
 import { instanceWorldStateQuerySchema } from '../../../../shared/contracts/instance'
 import { getGameInstanceById } from '../../shared/db/index'
 import { instanceConsoleLogStore } from '../../shared/instance-runtime/console-log-store'
 import {
-  ensureContainerRuntimeReady,
-  isCavesContainerRunning,
   isInstanceContainerRunning,
   sendInstanceContainerCommand,
 } from '../instance/container-lifecycle'
@@ -53,7 +52,8 @@ export function registerWorldStateRoutes(app: FastifyInstance) {
     if (!query.success) {
       return businessError('请求参数无效', request)
     }
-    const { instanceId, shard } = query.data
+    const { instanceId } = query.data
+    const shard = query.data.worldId ?? query.data.shard!
     /**
      * 这个接口名为"读世界状态"，实际会向运行中的游戏下发一条 `print` 指令，
      * 所以它同时需要读权限与实例授权，不能被当成纯查询放行。
@@ -66,60 +66,49 @@ export function registerWorldStateRoutes(app: FastifyInstance) {
     if (!resolved.ok) {
       return resolved.error
     }
-    if (shard === 'caves') {
-      const cavesRunning = await isCavesContainerRunning(instanceId)
-      if (!cavesRunning) {
-        return businessError('洞穴未运行，无法查询洞穴世界状态', request)
-      }
-    }
-    else {
-      const masterRunning = await isInstanceContainerRunning(instanceId)
-      if (!masterRunning) {
-        return businessError('主世界未运行，无法查询世界状态', request)
-      }
-    }
-    const runtimeReady = await ensureContainerRuntimeReady()
-    if (!runtimeReady.ok) {
-      return businessError(runtimeReady.message ?? '容器运行时未就绪', request)
-    }
+    try {
+      if (!await isInstanceContainerRunning(instanceId, shard)) return businessError('所选世界未运行，无法查询世界状态', request)
 
-    const afterId = instanceConsoleLogStore.listLogs(instanceId).at(-1)?.id ?? 0
-    const sendResult = await sendInstanceContainerCommand(instanceId, buildWorldStateQueryCommand(), shard)
-    if (!sendResult.ok) {
-      return businessError(sendResult.message ?? '世界状态查询指令发送失败', request)
-    }
+      const afterId = instanceConsoleLogStore.listLogs(instanceId).at(-1)?.id ?? 0
+      const token = randomUUID()
+      const sendResult = await sendInstanceContainerCommand(instanceId, buildWorldStateQueryCommand(token), shard, { silent: true })
+      if (!sendResult.ok) {
+        return businessError(sendResult.message ?? '世界状态查询指令发送失败', request)
+      }
 
-    for (let attempt = 0; attempt < POLL_MAX_ATTEMPTS; attempt += 1) {
-      await sleep(POLL_INTERVAL_MS)
-      const lines = instanceConsoleLogStore.listLogs(instanceId, afterId)
-      for (let i = lines.length - 1; i >= 0; i -= 1) {
-        const line = lines[i]!
-        if (line.stream !== 'stdout') {
-          continue
-        }
-        if (line.shard != null && line.shard !== shard) {
-          continue
-        }
-        const parsed = parseWorldStateLogLine(line.text)
-        if (parsed) {
-          return success({
-            instanceId,
-            available: true,
-            cycles: parsed.cycles,
-            season: parsed.season,
-            daysInSeason: parsed.daysInSeason,
-          }, request)
+      for (let attempt = 0; attempt < POLL_MAX_ATTEMPTS; attempt += 1) {
+        await sleep(POLL_INTERVAL_MS)
+        const lines = instanceConsoleLogStore.listLogs(instanceId, afterId)
+        for (let i = lines.length - 1; i >= 0; i -= 1) {
+          const line = lines[i]!
+          if (line.stream !== 'stdout') {
+            continue
+          }
+          if ((line.worldId ?? line.shard) !== shard) {
+            continue
+          }
+          const parsed = parseWorldStateLogLine(line.text, token)
+          if (parsed) {
+            return success({
+              instanceId,
+              available: true,
+              cycles: parsed.cycles,
+              season: parsed.season,
+              daysInSeason: parsed.daysInSeason,
+            }, request)
+          }
         }
       }
-    }
 
-    return success({
-      instanceId,
-      available: false,
-      cycles: null,
-      season: null,
-      daysInSeason: null,
-      message: '暂未获取到世界状态，请稍后重试',
-    }, request)
+      return success({
+        instanceId,
+        available: false,
+        cycles: null,
+        season: null,
+        daysInSeason: null,
+        message: '暂未获取到世界状态，请稍后重试',
+      }, request)
+    }
+    catch (error) { return businessError(error instanceof Error ? error.message : '读取世界状态失败', request) }
   })
 }

@@ -52,7 +52,9 @@ it('tar counts its root directory toward the entry limit', async () => {
 it('tar rejects host-independent absolute/drive/backslash/traversal paths and deep directories', async () => {
   for (const name of ['../escape', '/escape', 'C:/escape', 'a\\escape', `${'a/'.repeat(32)}file`]) {
     const archive = await makeTar([{ name }])
-    await assert.rejects(extractArchive(archive, path.join(root, `extract-${seq++}`)))
+    const target = path.join(root, `extract-${seq++}`)
+    await assert.rejects(extractArchive(archive, target), /路径|目录深度/)
+    assert.equal(fs.existsSync(target), false)
   }
 })
 it('ZIP verifies CRC and rejects Unix symlink attributes', async () => {

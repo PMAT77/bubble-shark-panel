@@ -167,41 +167,59 @@ export interface ParsedModOverridesEntry {
  * 解析任意路径的 modoverrides.lua 为有序 Mod 条目（存档导入反向入库用）。
  * 文件不存在或解析失败返回空数组，绝不抛错；键序即文件出现序。
  */
-export function parseModOverridesEntries(filePath: string): ParsedModOverridesEntry[] {
+export function parseModOverridesEntries(filePath: string, options: { strict?: boolean } = {}): ParsedModOverridesEntry[] {
   const entries: ParsedModOverridesEntry[] = []
   try {
-    if (!fs.existsSync(filePath) || fs.statSync(filePath).size > MAX_LUA_PARSE_LENGTH) {
+    if (!fs.existsSync(filePath)) return entries
+    if (fs.statSync(filePath).size > MAX_LUA_PARSE_LENGTH || options.strict && (!fs.lstatSync(filePath).isFile() || fs.lstatSync(filePath).isSymbolicLink())) {
+      if (options.strict) throw new Error('Mod 配置不是普通文件或超过大小限制')
       return entries
     }
     const content = fs.readFileSync(filePath, 'utf8')
-    const table = parseLuaTableLiteral(content.replace(/^\s*return\s*/, ''))
+    let table: ReturnType<typeof parseLuaTableLiteral>
+    if (options.strict) {
+      const start = skipWhitespaceAndComments(content, 0)
+      if (!/^return\b/.test(content.slice(start))) throw new Error('Mod 配置必须返回字面量表')
+      const parsed = parseLuaValue(content, start + 6)
+      let end = skipWhitespaceAndComments(content, parsed.next)
+      if (content[end] === ';') end = skipWhitespaceAndComments(content, end + 1)
+      if (!isLuaTable(parsed.value) || end !== content.length) throw new Error('Mod 配置含自定义 Lua')
+      table = parsed.value
+    }
+    else table = parseLuaTableLiteral(content.replace(/^\s*return\s*/, ''))
     if (!table) {
       return entries
     }
     for (const [key, value] of table.entries) {
       if (typeof key !== 'string' || !isLuaTable(value)) {
+        if (options.strict) throw new Error('Mod 配置条目格式无法安全迁移')
         continue
       }
       const workshopId = key.replace(/^workshop-/, '').trim()
+      if (options.strict && (!/^\d+$/.test(workshopId) || [...value.entries.keys()].some(key => key !== 'enabled' && key !== 'configuration_options'))) throw new Error('Mod 配置含不支持的条目')
       if (!workshopId) {
         continue
       }
       const enabledValue = value.entries.get('enabled')
+      if (options.strict && typeof enabledValue !== 'boolean') throw new Error('Mod 配置未明确启用状态')
       const enabled = enabledValue === true
       const configurationOptions: Record<string, string | number | boolean> = {}
       const configRaw = value.entries.get('configuration_options')
+      if (options.strict && configRaw !== undefined && !isLuaTable(configRaw)) throw new Error('Mod 配置选项无法安全迁移')
       if (isLuaTable(configRaw)) {
         for (const [configKey, configValue] of configRaw.entries) {
           if (typeof configKey === 'string' && isLuaScalar(configValue)) {
             configurationOptions[configKey] = configValue
           }
+          else if (options.strict) throw new Error('Mod 配置包含非标量选项，无法安全迁移')
         }
       }
       entries.push({ workshopId, enabled, configurationOptions })
     }
     return entries
   }
-  catch {
+  catch (error) {
+    if (options.strict) throw new Error(`无法安全读取世界 Mod 配置：${error instanceof Error ? error.message : '配置无效'}`)
     return entries
   }
 }

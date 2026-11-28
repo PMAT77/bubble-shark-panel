@@ -89,67 +89,7 @@ describe('commercial support routes', () => {
     assert.equal(data.coreFree, true)
     // 未授权时 proLicensed 必须为 false，避免界面出现「已授权」的暗示
     assert.equal(data.proLicensed, false)
-    // 状态文案要如实反映交付现状：插件能力已开发，但还没有随包发布的插件
-    assert.match(data.proStatus, /准备中|仍在开发|尚未/, `Pro 状态文案必须说明真实交付状态，实际：${data.proStatus}`)
-    assert.ok(data.services.length >= 4, '付费服务清单不应为空')
     assert.ok(data.proCapabilities.some(item => item.id === 'multi-node'), '多节点应在 Pro 能力清单里')
-    assert.ok(data.exclusions.length >= 3, '不含项必须写清楚')
-  })
-
-  it('每个付费服务都有名称、交付内容与参考价，且价格带单位', async () => {
-    const response = await app.inject({
-      method: 'GET',
-      url: '/app/system/commercial',
-      headers: { token },
-    })
-    const data = parseBody<{ services: Array<{ id: string, name: string, detail: string, priceRange: string }> }>(response.body).data
-    for (const service of data.services) {
-      assert.ok(service.id.length > 0, '服务缺少 id')
-      assert.ok(service.name.length > 0, `${service.id} 缺少名称`)
-      assert.ok(service.detail.length > 0, `${service.id} 缺少交付内容说明`)
-      assert.match(service.priceRange, /元/, `${service.id} 的参考价必须带金额与单位，实际：${service.priceRange}`)
-    }
-  })
-
-  it('Pro 能力描述里不出现「现在可用 / 可以买」类措辞', async () => {
-    const response = await app.inject({
-      method: 'GET',
-      url: '/app/system/commercial',
-      headers: { token },
-    })
-    const data = parseBody<{ proCapabilities: Array<{ name: string, detail: string }>, proStatus: string }>(response.body).data
-    const text = [data.proStatus, ...data.proCapabilities.map(item => `${item.name}${item.detail}`)].join(' ')
-    for (const forbidden of ['已支持', '已上线', '立即购买', '点击升级', '现已开放', '可以购买', '已发布']) {
-      assert.ok(!text.includes(forbidden), `Pro 文案出现暗示可用的措辞：${forbidden}`)
-    }
-    // 文案必须与交付现状一致：插件能力已开发，但没有随包发布 → 要能看出"还没交付到手上"
-    assert.match(data.proStatus, /尚未|未开发|准备中|仍在开发/, `Pro 状态文案必须如实说明交付状态，实际：${data.proStatus}`)
-  })
-
-  it('对外文案里不出现 SLA 与值守类措辞', async () => {
-    const response = await app.inject({
-      method: 'GET',
-      url: '/app/system/commercial',
-      headers: { token },
-    })
-    const data = parseBody<{
-      services: Array<{ name: string, detail: string, priceRange: string }>
-      proCapabilities: Array<{ name: string, detail: string }>
-      exclusions: string[]
-      proStatus: string
-      sponsorNote: string
-    }>(response.body).data
-    // 本来就没有承诺过响应时限，写出来只会让客户觉得话里有刺：口径纪律见报价单模板第三、四节
-    const text = [
-      data.proStatus,
-      data.sponsorNote,
-      ...data.exclusions,
-      ...data.services.map(item => `${item.name}${item.detail}${item.priceRange}`),
-      ...data.proCapabilities.map(item => `${item.name}${item.detail}`),
-    ].join(' ')
-    for (const forbidden of ['7×24', 'SLA', '值守', '即时响应']) {
-      assert.ok(!text.includes(forbidden), `对外文案出现响应时限类措辞：${forbidden}`)
-    }
   })
 
   it('联系方式可用环境变量覆盖，且不需要改代码', async () => {

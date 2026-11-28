@@ -15,8 +15,13 @@ export function consoleLogShardLabel(shard?: InstanceConsoleLogShard | null): st
   return CONSOLE_LOG_SHARD_LABEL[shard]
 }
 
-export function formatConsoleLogLineForCopy(line: InstanceConsoleLogLine): string {
-  const tag = consoleLogShardLabel(line.shard)
+export function consoleLogWorldLabel(line: InstanceConsoleLogLine, names: Record<string, string> = {}): string {
+  const id = line.worldId ?? line.shard
+  return id ? (Object.hasOwn(names, id) ? names[id] : consoleLogShardLabel(line.shard)) || id : ''
+}
+
+export function formatConsoleLogLineForCopy(line: InstanceConsoleLogLine, names?: Record<string, string>): string {
+  const tag = consoleLogWorldLabel(line, names)
   const prefix = tag ? `[${tag}] ` : ''
   return `${prefix}${line.text}`
 }
@@ -41,7 +46,9 @@ export function isCommandEcho(line: InstanceConsoleLogLine): boolean {
 export function filterConsoleLines(
   lines: InstanceConsoleLogLine[],
   filter: InstanceConsoleLogFilter,
+  worldId?: string | null,
 ): InstanceConsoleLogLine[] {
+  if (worldId) lines = lines.filter(line => (line.worldId ?? line.shard) === worldId)
   if (filter === 'all') {
     return lines
   }

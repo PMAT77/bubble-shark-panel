@@ -56,7 +56,7 @@ it('executes Lua for loading worlds and missing or failing shard APIs', () => {
   assert.deepEqual(parseDstStartupProbe(executeProbe("TheWorld={state={}}; TheShard={GetShardId=function() return '2' end}", '2'), token), { worldReady: true, shardId: '2', remoteConnected: null })
   assert.equal(executeProbe("TheWorld={state={}}; TheShard={GetShardId=function() error('API failure') end}", '2'), `BSPSTART:${token}|unknown`)
   assert.equal(executeProbe("TheWorld={state={}}; Shard_GetConnectedShards=function() error('API failure') end", '2'), `BSPSTART:${token}|unknown`)
-  assert.equal(parseDstStartupProbe(executeProbe("TheWorld={state={}}; Shard_GetConnectedShards=function() return nil end", '2'), token)?.remoteConnected, false)
+  assert.equal(parseDstStartupProbe(executeProbe("TheWorld={state={}}; Shard_GetConnectedShards=function() return nil end", '2'), token)?.remoteConnected, null)
 })
 
 it('executes Lua against the actual connected shard ID without requiring peer.ready', () => {

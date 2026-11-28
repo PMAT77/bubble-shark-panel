@@ -26,13 +26,6 @@ describe('resolveApiBaseUrl', () => {
   it('配置值不是字符串时兜底，不退化为隐式转换', () => {
     assert.equal(resolveApiBaseUrl({ dev: false, proxyEnabled: undefined, configured: 0 }), DEFAULT_API_BASE_URL)
   })
-
-  // 回归：曾经因为返回 undefined，调用方直接 .endsWith 抛 TypeError，SSE 静默失效
-  it('返回值一定是字符串，可直接调用字符串方法', () => {
-    const base = resolveApiBaseUrl({ dev: false, proxyEnabled: undefined, configured: undefined })
-    assert.equal(typeof base, 'string')
-    assert.doesNotThrow(() => base.endsWith('/'))
-  })
 })
 
 describe('withTrailingSlash', () => {

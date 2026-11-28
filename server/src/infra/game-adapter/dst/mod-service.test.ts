@@ -7,6 +7,8 @@ import { readModDependencies, writeInstanceModFiles, writeModDependencyMap } fro
 import { resolveDstSteamWorkshopModDir } from './constants'
 import { writeWorldSeed } from './panel-config-meta'
 import { BSP_WORLD_SEED_MOD_ID, resolveWorldSeedModDir, toWorldSeedModName } from './world-seed'
+import { WORLD_MANIFEST_FILE } from './world-registry'
+import { parseModOverridesEntries } from './mod-config'
 
 const tempDirs: string[] = []
 
@@ -85,6 +87,31 @@ describe('mod-service', () => {
     const masterOverrides = fs.readFileSync(path.join(resolveClusterRoot(installPath), 'Master', 'modoverrides.lua'), 'utf8')
     assert.equal(masterOverrides.includes(BSP_WORLD_SEED_MOD_ID), false)
     assert.equal(fs.existsSync(resolveWorldSeedModDir(installPath, 'Master')), false)
+  })
+
+  it('refreshes fixed links on enabled worlds even when the third world is stopped', () => {
+    const installPath = createInstallPath()
+    const clusterRoot = resolveClusterRoot(installPath)
+    fs.mkdirSync(clusterRoot, { recursive: true })
+    fs.writeFileSync(path.join(clusterRoot, WORLD_MANIFEST_FILE), JSON.stringify({ version: 1, worlds: [
+      { id: 'master', directory: 'Master', displayName: '地上', kind: 'surface', role: 'master', enabled: true },
+      { id: 'caves', directory: 'Caves', displayName: '洞穴', kind: 'caves', role: 'secondary', enabled: true },
+      { id: 'forest-two', directory: 'ForestTwo', displayName: '第二地上', kind: 'surface', role: 'secondary', enabled: false },
+    ] }))
+    writeWorldSeed(installPath, 'master', '42')
+
+    writeInstanceModFiles(installPath, [])
+
+    const overrides = (folder: string) => parseModOverridesEntries(path.join(clusterRoot, folder, 'modoverrides.lua'), { strict: true })[0]
+    assert.deepEqual(overrides('Master')?.configurationOptions, { seed: '42', refresh_portals: true })
+    assert.deepEqual(overrides('Caves')?.configurationOptions, { refresh_portals: true })
+    assert.equal(overrides('ForestTwo'), undefined)
+    for (const folder of ['Master', 'Caves']) {
+      assert.equal(overrides(folder)?.workshopId, BSP_WORLD_SEED_MOD_ID)
+      assert.equal(overrides(folder)?.enabled, true)
+      assert.match(fs.readFileSync(path.join(resolveWorldSeedModDir(installPath, folder), 'modmain.lua'), 'utf8'), /AddSimPostInit/)
+    }
+    assert.equal(fs.readFileSync(path.join(installPath, 'mods', 'dedicated_server_mods_setup.lua'), 'utf8'), '')
   })
 
   it('reads mod dependencies from the panel record and from modinfo.lua', () => {

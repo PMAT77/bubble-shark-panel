@@ -82,7 +82,7 @@ describe('parseMeminfoValueKb', () => {
   })
 
   it('不会把 SwapTotal 误当成 SwapFree', () => {
-    const withSwap = 'SwapTotal:       2097148 kB\nSwapFree:        2097148 kB\n'
+    const withSwap = 'SwapTotal:       3145728 kB\nSwapFree:        2097148 kB\n'
     assert.equal(parseMeminfoValueKb(withSwap, 'SwapFree'), 2097148)
   })
 })

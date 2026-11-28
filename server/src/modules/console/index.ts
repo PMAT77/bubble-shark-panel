@@ -25,16 +25,15 @@ import { instanceConsoleLogStore } from '../../shared/instance-runtime/console-l
 import { getActiveConsoleLogFile } from '../../shared/instance-runtime/console-log-file'
 import {
   ensureContainerRuntimeReady,
-  isCavesContainerRunning,
   isInstanceContainerRunning,
   sendInstanceContainerCommand,
 } from '../instance/container-lifecycle'
-import { isCavesShardConfigured, readClusterShardEnabledFromInstall } from '../../infra/game-adapter/dst/shard-service'
 import { sendFileDownload } from '../../shared/http/file-download'
 import { businessError, success } from '../../shared/http/response'
 import { authorizeInstance } from '../system/auth'
 import { consoleStreamTicketStore } from './stream-ticket'
 import { createConsoleStreamSession } from './stream-session'
+import { queryInstanceWorldRuntime } from '../../shared/instance/world-query-plan'
 
 const LOCAL_NODE_ID = 'local-node'
 
@@ -96,22 +95,27 @@ export function registerConsoleModule(app: FastifyInstance) {
       return businessError('当前仅支持饥荒（343050）连接信息', request)
     }
     const installPath = resolveInstanceInstallPath(instance)
-    const masterRunning = await isInstanceContainerRunning(instanceId)
-    const shardEnabled = readClusterShardEnabledFromInstall(installPath)
-    const cavesConfigured = shardEnabled && isCavesShardConfigured(installPath)
-    const cavesRunning = cavesConfigured ? await isCavesContainerRunning(instanceId) : false
-    const info = await buildDstConnectInfo(installPath, {
-      gamePort: instance.gamePort,
-      running: masterRunning,
-    })
-    return success({
-      ...info,
-      consoleShards: {
-        masterRunning,
-        cavesConfigured,
-        cavesRunning,
-      },
-    }, request)
+    try {
+      const consoleWorlds = await queryInstanceWorldRuntime({ ...instance, installPath })
+      const masterRunning = consoleWorlds.find(world => world.role === 'master')?.state === 'running'
+      const caves = consoleWorlds.find(world => world.id === 'caves')
+      const cavesConfigured = !!caves?.configured && caves.enabled
+      const cavesRunning = caves?.state === 'running'
+      const info = await buildDstConnectInfo(installPath, {
+        gamePort: instance.gamePort,
+        running: masterRunning,
+      })
+      return success({
+        ...info,
+        consoleWorlds,
+        consoleShards: {
+          masterRunning,
+          cavesConfigured,
+          cavesRunning,
+        },
+      }, request)
+    }
+    catch (error) { return businessError(error instanceof Error ? error.message : '读取连接信息失败', request) }
   })
 
   app.get('/app/instance/console/logs', async (request): Promise<ApiSuccessResponse<InstanceConsoleLogsPayload> | ApiErrorResponse> => {
@@ -211,7 +215,7 @@ export function registerConsoleModule(app: FastifyInstance) {
     if (!body.success) {
       return businessError('请求参数无效', request)
     }
-    const { instanceId, command, shard } = body.data
+    const { instanceId, command, shard, worldId } = body.data
     const authorized = await authorizeInstance(request, instanceId, 'console:command')
     if (authorized.error) {
       return authorized.error
@@ -227,7 +231,7 @@ export function registerConsoleModule(app: FastifyInstance) {
     if (!runtimeReady.ok) {
       return businessError(runtimeReady.message ?? '容器运行时未就绪', request)
     }
-    const result = await sendInstanceContainerCommand(instanceId, command, shard)
+    const result = await sendInstanceContainerCommand(instanceId, command, worldId ?? shard)
     if (!result.ok) {
       return businessError(result.message ?? '命令发送失败', request)
     }

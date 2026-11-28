@@ -66,7 +66,7 @@ export const DEFAULT_MAP_EXPORT_API: MapExportApi = {
 }
 
 export interface BuildExportScriptInput {
-  shard: 'master' | 'caves'
+  shard: WorldId
   api?: MapExportApi
   /** 单块字符数，默认取 `MAP_CHUNK_SIZE` */
   chunkSize?: number
@@ -97,6 +97,7 @@ const DEFAULT_MAX_CHUNKS = 400
  *    264 浮冰都在真实世界里出现），1 字节编码会把它们静默截断成别的 ID。
  */
 export function buildMapExportScript(input: BuildExportScriptInput): string {
+  worldIdSchema.parse(input.shard)
   const api = input.api ?? DEFAULT_MAP_EXPORT_API
   const chunkSize = input.chunkSize ?? MAP_CHUNK_SIZE
   const maxChunks = input.maxChunks ?? DEFAULT_MAX_CHUNKS
@@ -182,11 +183,12 @@ export type MapExportCompletion =
   | { kind: 'failed', reason: string }
 
 /** 从日志行里找"头行"：它给出尺寸、分片、种子与总块数 */
-export function parseMapExportHeadLine(line: string): MapExportCompletion | null {
-  const matched = /GSHMAPDONE:head:(master|caves):(\d+)x(\d+):(-?\d+):(\d+)/.exec(line)
+export function parseMapExportHeadLine(line: string, worldId?: WorldId): MapExportCompletion | null {
+  const matched = /GSHMAPDONE:head:([a-z][a-z0-9-]{0,47}):(\d+)x(\d+):(-?\d+):(\d+)/.exec(line)
   if (!matched) {
     return null
   }
+  if (worldId && matched[1] !== worldId) return null
   const width = Number.parseInt(matched[2]!, 10)
   const height = Number.parseInt(matched[3]!, 10)
   const rawSeed = matched[4]!
@@ -388,3 +390,4 @@ export function parseMarkLines(lines: string[], queryToken: string): ParsedMarkL
 }
 
 export { MAP_CHUNK_MARKER, MAP_CHUNK_SIZE, splitIntoChunks }
+import { worldIdSchema, type WorldId } from '../../../../shared/contracts/world'

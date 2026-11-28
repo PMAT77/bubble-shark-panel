@@ -115,9 +115,10 @@ export default {
   }) as Promise<{ data: ModImportInspection }>,
   commitImport,
   discardImport: (instanceId: string, importId: string) => api.delete(`app/instances/${instanceId}/mods/import/${importId}`),
-  getModList: (instanceId: string, options?: { enrich?: string }) =>
+  getModList: (instanceId: string, options?: { enrich?: string, suppressErrorToast?: boolean }) =>
     api.get(`app/instances/${instanceId}/mods`, {
       params: options?.enrich ? { enrich: options.enrich } : undefined,
+      suppressErrorToast: options?.suppressErrorToast,
     }) as Promise<{ data: ModListDto }>,
   getSteamModList: (
     instanceId: string,

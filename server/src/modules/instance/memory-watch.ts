@@ -10,13 +10,15 @@ import { LOCAL_NODE_ID } from '../../shared/dst/local-dst-instance'
 import { currentStartupTask, getStartupSnapshot, refreshStartupProgress, startupIsActive } from './startup-state'
 import { protectInstanceMemory, protectExitedShardOom } from './container-lifecycle'
 import { MemoryPressureWindow, confirmedOom, shardPressure } from './memory-pressure'
+import { findRecordedWorldRef } from './world-runtime-state'
 
-const windows = new Map<string, { masterIdentity: string | null, cavesIdentity: string | null, master: MemoryPressureWindow, caves: MemoryPressureWindow, masterBaseline: ResourceSnapshot | null, cavesBaseline: ResourceSnapshot | null }>()
+const windows = new Map<string, Map<string, { identity: string | null, pressure: MemoryPressureWindow, baseline: ResourceSnapshot | null }>>()
 const poolWindow = new MemoryPressureWindow()
 const hostWindow = new MemoryPressureWindow()
 let timer: NodeJS.Timeout | undefined
 let inFlight = false
-type Sample = { instance: DbGameInstance, refs: ContainerRef[], master: ResourceSnapshot | null, caves: ResourceSnapshot | null, loading: boolean, progress?: number }
+type WorldSample = { id: string, label: string, primary: boolean, protected: boolean, loading: boolean, ref?: ContainerRef, resources: ResourceSnapshot | null, baseline?: ResourceSnapshot }
+type Sample = { instance: DbGameInstance, worlds: WorldSample[], refs: ContainerRef[], master: ResourceSnapshot | null, caves: ResourceSnapshot | null, loading: boolean, progress?: number }
 
 export async function inspectMemoryProtection(app: FastifyInstance): Promise<void> {
   const runtime = getContainerRuntime()
@@ -28,55 +30,56 @@ export async function inspectMemoryProtection(app: FastifyInstance): Promise<voi
     const task = currentStartupTask(instance.id)
     if (task) refreshStartupProgress(task)
     const snapshot = getStartupSnapshot(instance.id, instance.lastStartupReport)
-    const refs: Array<ContainerRef | undefined> = await Promise.all([runtime.findByName(buildMasterContainerName(instance.id)), runtime.findByName(buildCavesContainerName(instance.id))]).catch(() => [undefined, undefined])
-    const [master, caves] = await Promise.all(refs.map(ref => ref ? sampleRuntimeResources(runtime, ref) : Promise.resolve(null)))
+    const worlds: WorldSample[] = snapshot?.worlds ? await Promise.all(Object.entries(snapshot.worlds).filter(([, world]) => world.enabled).map(async ([id, world]) => {
+      const ref = await findRecordedWorldRef(runtime, instance.id, id, world).catch(() => undefined)
+      return { id, label: world.displayName, primary: world.role === 'master', protected: !!world.protectionStop,
+        loading: world.state === 'loading', ref, resources: ref ? await sampleRuntimeResources(runtime, ref) : null, baseline: world.resourceBaseline }
+    })) : await Promise.all((['master', 'caves'] as const).map(async id => {
+      const ref = await runtime.findByName(id === 'master' ? buildMasterContainerName(instance.id) : buildCavesContainerName(instance.id)).catch(() => undefined)
+      return { id, label: id === 'master' ? '主世界' : '洞穴', primary: id === 'master', protected: !!snapshot?.[id].protectionStop,
+        loading: snapshot?.[id].state === 'loading', ref, resources: ref ? await sampleRuntimeResources(runtime, ref) : null, baseline: snapshot?.[id].resourceBaseline }
+    }))
+    const master = worlds.find(world => world.primary)?.resources ?? null
+    const caves = worlds.find(world => world.id === 'caves')?.resources ?? null
     const loading = startupIsActive(snapshot)
-    samples.push({ instance, refs: refs.filter((r): r is ContainerRef => !!r), master, caves, loading,
+    samples.push({ instance, worlds, refs: worlds.flatMap(world => world.ref ? [world.ref] : []), master, caves, loading,
       progress: loading ? Date.parse(snapshot?.lastProgressAt ?? snapshot?.phaseStartedAt ?? '') : undefined })
   }
   const at = Date.now()
-  const stop = async (sample: Sample, code: MemoryProtectionStop['code'], message: string, scope: 'instance' | 'caves' = 'instance') => protectInstanceMemory(app, sample.instance,
-    { code, message, master: sample.master, caves: sample.caves, host }, scope === 'caves' ? sample.refs.filter(ref => ref.name.endsWith('-caves')) : sample.refs, scope)
+  const stop = async (sample: Sample, code: MemoryProtectionStop['code'], message: string, target?: WorldSample) => protectInstanceMemory(app, sample.instance,
+    { code, message, master: sample.master, caves: sample.caves, host,
+      ...(sample.instance.lastStartupReport?.worlds ? { worlds: Object.fromEntries(sample.worlds.map(world => [world.id, world.resources])) } : {}) },
+    !target || target.primary ? sample.refs : target.ref ? [target.ref] : [],
+    !target || target.primary ? 'instance' : sample.instance.lastStartupReport?.worlds ? { worldId: target.id } : 'caves')
   for (const sample of samples) {
     let state = windows.get(sample.instance.id)
     if (!state) {
-      state = { masterIdentity: sample.master?.runtimeIdentity ?? null, cavesIdentity: sample.caves?.runtimeIdentity ?? null, master: new MemoryPressureWindow(), caves: new MemoryPressureWindow(),
-        masterBaseline: matchingBaseline(sample.master, sample.instance.lastStartupReport?.master.resourceBaseline),
-        cavesBaseline: matchingBaseline(sample.caves, sample.instance.lastStartupReport?.caves.resourceBaseline) }
+      state = new Map()
       windows.set(sample.instance.id, state)
     }
-    for (const role of ['master', 'caves'] as const) {
-      const identity = sample[role]?.runtimeIdentity ?? null
-      if (identity !== state[`${role}Identity`]) {
-        state[role].reset(); state[`${role}Identity`] = identity
-        state[`${role}Baseline`] = matchingBaseline(sample[role], sample.instance.lastStartupReport?.[role].resourceBaseline)
+    for (const key of state.keys()) if (!sample.worlds.some(world => world.id === key)) state.delete(key)
+    for (const world of sample.worlds) {
+      if (world.protected) { state.delete(world.id); continue }
+      const identity = world.resources?.runtimeIdentity ?? null
+      let window = state.get(world.id)
+      if (!window || identity !== window.identity) {
+        window = { identity, pressure: new MemoryPressureWindow(), baseline: matchingBaseline(world.resources, world.baseline) }
+        state.set(world.id, window)
       }
-    }
-    if (confirmedOom(sample.master, state.masterBaseline)) {
-      await stop(sample, 'oom', '主世界发生 OOM，已保护停止实例'); return
-    }
-    if (!sample.instance.lastStartupReport?.caves.protectionStop && confirmedOom(sample.caves, state.cavesBaseline)) {
-      await stop(sample, 'oom', '洞穴发生 OOM，已保护停止洞穴，主世界继续运行', 'caves'); return
-    }
-    for (const ref of sample.refs) {
-      if (ref.name.endsWith('-caves') && sample.instance.lastStartupReport?.caves.protectionStop) continue
-      const resources = ref.name.endsWith('-caves') ? sample.caves : sample.master
-      if (resources?.oomKilled === true && await protectExitedShardOom(app, sample.instance, ref)) return
-    }
-    for (const role of ['master', 'caves'] as const) {
-      if (role === 'caves' && sample.instance.lastStartupReport?.caves.protectionStop) continue
-      const pressure = shardPressure(sample[role])
-      const loadingRole = getStartupSnapshot(sample.instance.id, sample.instance.lastStartupReport)?.[role].state === 'loading'
-      if (state[role].observe({ at, ...pressure, requireReclaim: true, lastProgressAt: loadingRole ? sample.progress : undefined })) {
-        await stop(sample, 'shard_memory_pressure', `${role === 'master' ? '主世界' : '洞穴'}持续触及实际限额、回收内存并严重停顿至少 15 秒`, role === 'caves' ? 'caves' : 'instance'); return
+      if (confirmedOom(world.resources, window.baseline)) {
+        await stop(sample, 'oom', `${world.label}发生 OOM，已保护停止${world.primary ? '实例' : `${world.label}，主世界继续运行`}`, world); return
+      }
+      if (world.ref && world.resources?.oomKilled === true && await protectExitedShardOom(app, sample.instance, world.ref)) return
+      if (window.pressure.observe({ at, ...shardPressure(world.resources), requireReclaim: true, lastProgressAt: world.loading ? sample.progress : undefined })) {
+        await stop(sample, 'shard_memory_pressure', `${world.label}持续触及实际限额、回收内存并严重停顿至少 15 秒`, world); return
       }
     }
   }
   const eligible = samples.filter(sample => sample.refs.length && sample.master?.memoryCurrentMb != null)
   const select = (candidates: Sample[]) => [...candidates].sort((a, b) => Number(b.loading) - Number(a.loading)
-    || ((b.master?.memoryCurrentMb ?? 0) + (b.caves?.memoryCurrentMb ?? 0)) - ((a.master?.memoryCurrentMb ?? 0) + (a.caves?.memoryCurrentMb ?? 0)))[0]
+    || b.worlds.reduce((sum, world) => sum + (world.resources?.memoryCurrentMb ?? 0), 0) - a.worlds.reduce((sum, world) => sum + (world.resources?.memoryCurrentMb ?? 0), 0))[0]
   const shared = host?.budget
-  const pooled = eligible.filter(sample => sample.master?.memoryParent === DST_MEMORY_SLICE && (!sample.caves || sample.caves.memoryParent === DST_MEMORY_SLICE))
+  const pooled = eligible.filter(sample => sample.worlds.filter(world => world.ref).every(world => world.resources?.memoryParent === DST_MEMORY_SLICE))
   const poolVictim = select(pooled)
   const poolPressure = shared?.state === 'protected' ? shardPressure({ ...sampleEmpty(), memoryCurrentMb: shared.currentMb, memoryMaxMb: shared.maxMb,
     memoryHighMb: shared.highMb, maxEvents: shared.maxEvents, highEvents: shared.highEvents, memoryPressureFullAvg10: shared.memoryPressureFullAvg10 }) : { severe: null, events: null }

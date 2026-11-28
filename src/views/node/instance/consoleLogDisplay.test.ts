@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { InstanceConsoleLogLine } from '@/api/modules/instance'
-import { filterConsoleLines, formatConsoleLogLineForCopy, isCommandEcho } from './consoleLogDisplay.ts'
+import { consoleLogWorldLabel, filterConsoleLines, formatConsoleLogLineForCopy, isCommandEcho } from './consoleLogDisplay.ts'
 
 function makeLine(partial: Partial<InstanceConsoleLogLine> & { text: string }): InstanceConsoleLogLine {
   return {
@@ -22,6 +22,23 @@ function sampleLines(): InstanceConsoleLogLine[] {
     makeLine({ id: 4, stream: 'stderr', text: 'attempt to index a nil value', shard: 'caves' }),
   ]
 }
+
+describe('multi-world console labels and filtering', () => {
+  it('uses the world identity for display and copy without mapping extra surface worlds to caves', () => {
+    const line = makeLine({ worldId: 'forest-two', text: 'Loading world' })
+    assert.equal(consoleLogWorldLabel(line, { 'forest-two': '第二地上' }), '第二地上')
+    assert.equal(formatConsoleLogLineForCopy(line, { 'forest-two': '第二地上' }), '[第二地上] Loading world')
+    assert.equal(consoleLogWorldLabel(line), 'forest-two')
+    assert.equal(consoleLogWorldLabel(makeLine({ worldId: 'constructor', text: 'safe' })), 'constructor')
+  })
+  it('combines the stream filter with the exact world identity, preserving legacy lines', () => {
+    const extra = makeLine({ id: 5, worldId: 'forest-two', text: 'forest' })
+    const rows = [...sampleLines(), extra]
+    assert.deepEqual(filterConsoleLines(rows, 'game', 'forest-two'), [extra])
+    assert.deepEqual(filterConsoleLines(rows, 'panel', 'master').map(line => line.id), [1, 2])
+    assert.deepEqual(filterConsoleLines(rows, 'game', 'missing'), [])
+  })
+})
 
 describe('filterConsoleLines', () => {
   it('returns every line for the all filter', () => {

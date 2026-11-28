@@ -2,12 +2,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { ShardId } from '../../../../../shared/contracts/shard'
 import { worldSeedPattern } from '../../../../../shared/contracts/shard'
-import { DST_CLUSTER_NAME, DST_WORKSHOP_APP_ID } from './constants'
 import { writeFileAtomic } from './atomic-write'
-import { ensureDstLegacyModLink, removeDstLegacyModLinks, type DstShardFolder } from './ugc-mod-install'
+import { ensureDstLegacyModLink, removeDstLegacyModLinks, resolveDstUgcModDir, type DstShardFolder } from './ugc-mod-install'
+import { hasInstanceWorldManifest, readInstanceWorldRegistry } from './world-registry'
+import { WORLD_PORTAL_RUNTIME } from './world-portal-runtime'
+import type { WorldId } from '../../../../../shared/contracts/world'
 
 /**
- * 面板内置的世界种子 Mod。
+ * 面板内置的世界 Mod。沿用世界种子的保留 ID，同时承载多世界入口状态修正。
  *
  * 官方没有填写种子的入口：worldgenoverride.lua 只认 preset/overrides，cluster.ini 与启动参数
  * 里也没有种子项。唯一的官方扩展点在世界生成脚本自身——scripts/worldgen_main.lua 里有
@@ -43,21 +45,19 @@ export const SHARD_ID_BY_FOLDER: Record<DstShardFolder, ShardId> = {
   Caves: 'caves',
 }
 
+export function resolveWorldIdsByFolder(installPath: string): Record<string, WorldId> {
+  return hasInstanceWorldManifest(installPath)
+    ? Object.fromEntries(readInstanceWorldRegistry('seed', installPath).worlds.map(world => [world.directory, world.id]))
+    : SHARD_ID_BY_FOLDER
+}
+
 /**
  * 内置 Mod 的落位目录：与创意工坊 Mod 走同一套 UGC 布局。
  * DST 专用服只从 ugc_mods 读取 Mod（见 ugc-mod-install.ts 的说明），且按分片各存一份，
  * 两个分片的脚本保持相同，种子由各自的配置传入。
  */
 export function resolveWorldSeedModDir(installPath: string, shardFolder: DstShardFolder): string {
-  return path.join(
-    installPath,
-    'ugc_mods',
-    DST_CLUSTER_NAME,
-    shardFolder,
-    'content',
-    DST_WORKSHOP_APP_ID,
-    BSP_WORLD_SEED_MOD_ID,
-  )
+  return resolveDstUgcModDir(installPath, shardFolder, BSP_WORLD_SEED_MOD_ID)
 }
 
 /**
@@ -70,9 +70,9 @@ export function resolveWorldSeedModDir(installPath: string, shardFolder: DstShar
 export function buildWorldSeedModInfoContent(): string {
   return [
     'name = "GSH World Seed"',
-    'description = "由服务器面板写入的世界生成种子；只在本分片生成地图时生效。"',
+    'description = "应用本分片的世界生成种子，维护已配对的跨世界入口状态。"',
     'author = "BubbleSharkPanel"',
-    'version = "2.0.0"',
+    'version = "2.1.0"',
     'api_version = 10',
     // priority 取较大值：DST 按 priority 升序加载 Mod，靠后加载可以让本 Mod 最后设置 SEED，
     // 万一玩家另外启用了别的种子 Mod，以面板填写的种子为准。
@@ -83,7 +83,10 @@ export function buildWorldSeedModInfoContent(): string {
     'dst_compatible = true',
     'all_clients_require_mod = false',
     'client_only_mod = false',
-    'configuration_options = {{ name = "seed", label = "Seed", options = {{ description = "Random", data = "" }}, default = "" }}',
+    'configuration_options = {',
+    '  { name = "seed", label = "Seed", options = {{ description = "Random", data = "" }}, default = "" },',
+    '  { name = "refresh_portals", label = "Refresh linked portals", options = {{ description = "Off", data = false }, { description = "On", data = true }}, default = false },',
+    '}',
     '',
   ].join('\n')
 }
@@ -135,22 +138,21 @@ function removeWorldSeedModDir(installPath: string, shardFolder: DstShardFolder)
 }
 
 /**
- * 把世界种子 Mod 落位到指定分片（幂等）。
+ * 将内置世界 Mod 落位到需要设置种子或刷新入口的分片（幂等）。
  *
- * - 该分片有合法种子：写入 modinfo.lua + modworldgenmain.lua，返回该分片；
- * - 该分片没有种子：删除内置 Mod 目录，保证"不留空 Mod"（此时游戏回到官方随机）。
- *
- * 返回"已带上种子 Mod"的分片列表，调用方据此决定往哪些分片的 modoverrides.lua 注入条目。
+ * 返回需要在 modoverrides.lua 中启用 Mod 的分片列表。
  */
 export function ensureWorldSeedModLayout(
   installPath: string,
   shardFolders: DstShardFolder[],
-  seeds: Partial<Record<ShardId, string>>,
+  seeds: Partial<Record<WorldId, string>>,
+  refreshPortals = false,
 ): DstShardFolder[] {
   const enabledFolders: DstShardFolder[] = []
+  const idsByFolder = resolveWorldIdsByFolder(installPath)
   for (const shardFolder of shardFolders) {
-    const seed = seeds[SHARD_ID_BY_FOLDER[shardFolder]]
-    if (!seed || validateWorldSeed(seed)) {
+    const seed = seeds[idsByFolder[shardFolder]]
+    if ((!seed || validateWorldSeed(seed)) && !refreshPortals) {
       // 先撤加载入口，再删除内容，避免留下悬空接入。
       removeDstLegacyModLinks(installPath, [BSP_WORLD_SEED_MOD_ID])
       removeWorldSeedModDir(installPath, shardFolder)
@@ -159,6 +161,7 @@ export function ensureWorldSeedModLayout(
     const modDir = resolveWorldSeedModDir(installPath, shardFolder)
     writeIfChanged(path.join(modDir, 'modinfo.lua'), buildWorldSeedModInfoContent())
     writeIfChanged(path.join(modDir, 'modworldgenmain.lua'), buildWorldSeedModWorldgenMainContent())
+    writeIfChanged(path.join(modDir, 'modmain.lua'), WORLD_PORTAL_RUNTIME)
     enabledFolders.push(shardFolder)
   }
   syncWorldSeedLegacyLink(installPath, enabledFolders)

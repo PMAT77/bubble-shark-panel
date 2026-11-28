@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { PLAYER_KU_ID_SOURCE } from '../../../../../shared/constants/player'
 import type { ShardId } from '../../../../../shared/contracts/shard'
+import { hasInstanceWorldManifest, readInstanceWorldRegistry, resolveWorldDirectory } from './world-registry'
 import { DST_ONLINE_PLAYER_LIST_ITEM_MARKER } from './online-players'
 import { resolveShardRoot } from './shard-layout'
 
@@ -170,6 +171,8 @@ export function resolveShardServerLogPath(installPath: string, shard: ShardId): 
  * 两个分片都读：玩家可能只在洞穴出现过，洞穴日志里才有他的名字。
  */
 export function collectPlayerNameHintsFromGameLogs(installPath: string): PlayerNameHint[] {
+  if (hasInstanceWorldManifest(installPath)) return mergePlayerNameHints(readInstanceWorldRegistry('player-names', installPath).worlds.map(world =>
+    parsePlayerNameHints(readLogTailLines(path.join(resolveWorldDirectory(installPath, world), 'server_log.txt')))))
   const shards: ShardId[] = ['master', 'caves']
   const batches = shards.map((shard) => {
     const lines = readLogTailLines(resolveShardServerLogPath(installPath, shard))

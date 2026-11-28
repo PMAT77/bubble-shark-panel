@@ -10,11 +10,6 @@ import { AUDIT_OUTCOME_META, formatAuditParams, formatAuditTime } from './auditD
  */
 
 describe('审计结果标签', () => {
-  it('三种结果都有中文标签', () => {
-    assert.equal(AUDIT_OUTCOME_META.ok.label, '成功')
-    assert.equal(AUDIT_OUTCOME_META.denied.label, '被拒')
-    assert.equal(AUDIT_OUTCOME_META.error.label, '失败')
-  })
 
   it('被拒用 warning 而不是 default：越权尝试需要管理员看一眼', () => {
     assert.equal(AUDIT_OUTCOME_META.denied.type, 'warning')

@@ -4,7 +4,7 @@ import type { Ref } from 'vue'
 import { h, ref } from 'vue'
 import apiCluster from '@/api/modules/cluster'
 import apiInstance from '@/api/modules/instance'
-import apiShard from '@/api/modules/shard'
+import apiWorld from '@/api/modules/world-config'
 import { routeToConsoleMonitor, routeToDstRoomSettings, routeToDstWorldSettings } from '@/navigation/game-routes'
 import { blurFocusedElement } from '@/utils'
 import { tryNotifyHostMemoryPressure } from '@/utils/hostMemoryPressure'
@@ -23,6 +23,7 @@ import {
   buildStartGuideParagraphs,
   buildStartGuidePositiveText,
   buildStartGuideTitle,
+  getStartGuidePrimaryWorld,
   setStartGuideSkipped,
   shouldOfferStartGuide,
   type InstanceStartGuideContext,
@@ -160,12 +161,12 @@ export function useInstanceLifecycleActions(options: UseInstanceLifecycleActions
       }
       if (action === 'stop') {
         pendingToastId = faToast.loading('正在停止实例，请稍候…')
-        await apiInstance.stopInstance(instanceId)
+        await apiInstance.stopInstance(instanceId, { suppressErrorToast: true })
         faToast.success('实例已停止', { id: pendingToastId })
       }
       else {
         pendingToastId = faToast.loading('正在删除实例，请稍候…')
-        await apiInstance.deleteInstance(instanceId)
+        await apiInstance.deleteInstance(instanceId, { suppressErrorToast: true })
         faToast.success('实例已删除', { id: pendingToastId })
       }
       await options.refresh()
@@ -248,16 +249,17 @@ export function useInstanceLifecycleActions(options: UseInstanceLifecycleActions
 
     let guideContext: InstanceStartGuideContext
     try {
-      const [clusterRes, shardRes] = await Promise.all([
+      const [clusterRes, overviewRes] = await Promise.all([
         apiCluster.getClusterConfig(row.id),
-        apiShard.getShardList(row.id),
+        apiWorld.overview(row.id),
       ])
-      const master = shardRes.data.shards.find(s => s.id === 'master')
+      const worlds = overviewRes.data.data
+      const master = getStartGuidePrimaryWorld(worlds)
       if (!shouldOfferStartGuide(row, master?.worldGenerated)) {
         await quickStart()
         return
       }
-      guideContext = buildInstanceStartGuideContext(row, clusterRes.data, shardRes.data)
+      guideContext = buildInstanceStartGuideContext(row, clusterRes.data, worlds)
     }
     catch {
       // 引导信息读取失败不阻塞启动：直接启动并提示用户稍后可配置

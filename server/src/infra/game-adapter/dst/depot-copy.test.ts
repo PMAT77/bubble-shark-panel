@@ -101,9 +101,16 @@ describe('copyGameDepotFromDonor', () => {
       if (kind !== 'broken') fs.mkdirSync(target, { recursive: true })
       const link = path.join(donor, 'mods', kind === 'unmanaged' ? 'other-link' : 'workshop-1185229307')
       fs.symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir')
-      const result = await copyGameDepotFromDonorAsync(donor, recipient)
-      assert.equal(result.ok, false, kind)
-      assert.equal(fs.existsSync(path.join(recipient, 'game')), false, kind)
+      try {
+        const result = await copyGameDepotFromDonorAsync(donor, recipient)
+        assert.equal(result.ok, false, kind)
+        assert.equal(fs.existsSync(path.join(recipient, 'game')), false, kind)
+      }
+      finally {
+        // 断链场景已验证完，先恢复目标再解除链接，避免夹具清理留下悬空 junction。
+        if (kind === 'broken') fs.mkdirSync(target, { recursive: true })
+        fs.unlinkSync(link)
+      }
     }
   })
 

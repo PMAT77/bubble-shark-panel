@@ -2,12 +2,19 @@ import type { InstanceItem, InstanceStartupSnapshot } from '@/api/modules/instan
 
 const PHASE_LABELS: Record<InstanceStartupSnapshot['phase'], string> = {
   queued: '等待启动', prepare: '准备运行环境', master_loading: '主世界加载中',
-  caves_loading: '洞穴加载中', connecting: '验证分片连接', ready: '全部世界已就绪',
+  caves_loading: '洞穴加载中', world_loading: '世界加载中', connecting: '验证分片连接', ready: '全部世界已就绪',
   failed: '启动失败', cancelled: '启动已取消',
 }
 
 export function startupPhaseLabel(snapshot: InstanceStartupSnapshot) {
   if (snapshot.protectionStop) return '内存保护停止'
+  if (snapshot.worlds) {
+    const active = snapshot.activeWorldId && snapshot.worlds[snapshot.activeWorldId]
+    if (snapshot.phase === 'world_loading' && active) return `${active.displayName}加载中`
+    if (snapshot.phase === 'connecting' && active) return `验证${active.displayName}连接`
+    if (snapshot.status === 'success') return '全部世界已就绪'
+    if (snapshot.status === 'failed' && snapshot.master.state === 'ready') return '主世界运行中 · 部分世界启动失败'
+  }
   if (snapshot.master.state === 'ready' && snapshot.caves.state === 'failed') return snapshot.caves.protectionStop ? '主世界运行中 · 洞穴保护停止' : '主世界运行中 · 洞穴启动失败'
   if (snapshot.phase === 'ready' && (snapshot.target === 'master' || snapshot.caves.state === 'stopped')) return '主世界已就绪'
   if (snapshot.phase === 'ready' && snapshot.caves.state === 'disabled') return '主世界已就绪'
@@ -18,7 +25,17 @@ export function isStartupActive(snapshot: InstanceStartupSnapshot | null | undef
   return snapshot?.status === 'queued' || snapshot?.status === 'running'
 }
 
+export function startupFailureTitle(snapshot: InstanceStartupSnapshot) {
+  if (snapshot.master.state !== 'ready') return '主世界启动失败'
+  if (!snapshot.worlds) return '洞穴启动失败，主世界继续运行'
+  const active = snapshot.activeWorldId ? snapshot.worlds[snapshot.activeWorldId] : undefined
+  const failed = active?.state === 'failed' ? active : Object.values(snapshot.worlds).find(world => world.role === 'secondary' && world.state === 'failed')
+  return `${failed?.displayName ?? '部分世界'}启动失败，主世界继续运行`
+}
+
 export function isInstanceWorldReady(instance: Pick<InstanceItem, 'status' | 'runtimeReadyAt'> & { startup?: InstanceStartupSnapshot | null }) {
+  if (instance.startup?.worlds) return instance.status === 'running' && !instance.startup.protectionStop
+    && instance.startup.status === 'success' && Object.values(instance.startup.worlds).every(world => !world.enabled || world.state === 'ready')
   return instance.status === 'running' && !instance.startup?.protectionStop && (instance.startup ? instance.startup.master.state === 'ready' : Boolean(instance.runtimeReadyAt))
 }
 

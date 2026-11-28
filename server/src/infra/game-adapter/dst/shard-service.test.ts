@@ -11,11 +11,13 @@ import {
   isCavesShardConfigured,
   isShardWorldGenerated,
   resolveShardLeveldataPath,
+  resolveShardServerIniPath,
   resolveShardSaveDir,
   resolveShardWorldgenPath,
 } from './shard-layout'
 import { parseWorldgenOverride } from './worldgen-override'
 import { readWorldSeeds } from './panel-config-meta'
+import { readServerIni } from './server-ini'
 const tempDirs: string[] = []
 
 function makeTempInstall(): string {
@@ -50,6 +52,26 @@ afterEach(() => {
 })
 
 describe('shard-service', () => {
+  it('keeps the existing caves identity and custom INI settings when saving world configuration', () => {
+    const installPath = makeTempInstall()
+    ensureDstClusterConfig(installPath, { gamePort: 10999 })
+    const instance = makeInstance(installPath)
+    initCavesShard(instance)
+    const clusterIni = resolveClusterPaths(installPath).clusterIniPath
+    fs.writeFileSync(clusterIni, fs.readFileSync(clusterIni, 'utf8').replace('shard_enabled = false', 'shard_enabled = true'))
+    const ini = resolveShardServerIniPath(installPath, 'caves')
+    fs.writeFileSync(ini, fs.readFileSync(ini, 'utf8').replace('[SHARD]', '[SHARD]\nid = 83292376\nmaster_ip = retained-host')
+      .replace('name = Caves', 'name = Original Cave'))
+    saveShardConfig(instance, {
+      instanceId: instance.id, shard: 'caves', serverPort: 11000,
+      steamAuthPort: 8768, steamMasterPort: 12348, worldgenPreset: 'DST_CAVE',
+    })
+    const content = fs.readFileSync(ini, 'utf8')
+    assert.equal(readServerIni(content).shardId, '83292376')
+    assert.equal(readServerIni(content).shardName, 'Original Cave')
+    assert.match(content, /master_ip = retained-host/)
+  })
+
   it('initCavesShard creates caves config idempotently', () => {
     const installPath = makeTempInstall()
     ensureDstClusterConfig(installPath, { instanceName: 'Test', gamePort: 10999 })

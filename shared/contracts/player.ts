@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { PLAYER_KU_ID_PATTERN } from '../constants/player'
 import { instanceIdSchema } from './instance'
+import { worldIdSchema, worldRuntimeViewSchema } from './world'
 
 /** DST 玩家名单文件：管理员、封禁、白名单 */
 export const playerListKindSchema = z.enum(['admin', 'block', 'whitelist'])
@@ -77,12 +78,13 @@ export const playerListSaveResultSchema = z.object({
 })
 export type PlayerListSaveResult = z.infer<typeof playerListSaveResultSchema>
 
-/** 一个在线玩家，含他当前所在的世界（地上 / 洞穴） */
+/** 一个在线玩家；额外世界用 worldId，旧 shard 字段为 null。 */
 export const playerOnlineEntrySchema = z.object({
   /** 游戏给出的原始 ID；非 Klei 账号可能为空字符串 */
   kuId: playerOnlineIdSchema,
   name: z.string(),
-  shard: playerShardSchema,
+  shard: playerShardSchema.nullable(),
+  worldId: worldIdSchema.optional(),
   /** 是否 Klei 账号：只有为 true 时这个 ID 才稳定到能写进名单或用于封禁 */
   kleiAccount: z.boolean(),
   /** 本次查询内唯一，供列表 key 与操作定位；ID 为空的条目由解析器分配序号 */
@@ -106,14 +108,14 @@ const playerShardSnapshotSchema = z.object({
    * 「概览说 1 人在线、列表说没人」这种自相矛盾的画面。
    */
   unlistedCount: z.number().int().nonnegative(),
+  runtimeUnknown: z.boolean().optional(),
 })
 
 /**
  * 在线玩家总览。
  *
- * 地上与洞穴是两个独立进程、玩家列表互不可见，所以按分片给出明细，
- * 再用 players 汇总一份便于展示；partial 为 true 时说明至少有一个运行中的分片
- * 没查到，界面必须提示「名单可能不全」，不能当成「就这些人在线」。
+ * 每个世界独立查询，worlds 保存完整结果，shards 保留旧双世界投影。
+ * partial 为 true 表示至少一个世界未查到或运行状态未知，不能断言玩家已离线。
  */
 export const playerOnlineRosterSchema = z.object({
   instanceId: instanceIdSchema,
@@ -124,6 +126,9 @@ export const playerOnlineRosterSchema = z.object({
     master: playerShardSnapshotSchema,
     caves: playerShardSnapshotSchema,
   }),
+  worlds: z.record(worldIdSchema, playerShardSnapshotSchema.extend({
+    world: worldRuntimeViewSchema,
+  })).optional(),
   players: z.array(playerOnlineEntrySchema),
   /** 各分片合计「有人却列不出来」的数量；大于 0 时界面要说明原因 */
   unlistedPlayerCount: z.number().int().nonnegative(),
@@ -181,9 +186,10 @@ export type PlayerProfileSyncResult = z.infer<typeof playerProfileSyncResultSche
 export const playerActionPayloadSchema = z.object({
   instanceId: instanceIdSchema,
   kuId: playerKuIdSchema,
-  /** 目标玩家所在的分片；省略时由服务端在两个分片里探测 */
+  /** 旧双世界目标；省略时由服务端查询当前实例的全部世界。 */
   shard: playerShardSchema.optional(),
-})
+  worldId: worldIdSchema.optional(),
+}).refine(body => !(body.shard && body.worldId), '不能同时指定世界与旧分片目标')
 export type PlayerActionPayload = z.infer<typeof playerActionPayloadSchema>
 
 /**
@@ -196,9 +202,10 @@ export type PlayerActionPayload = z.infer<typeof playerActionPayloadSchema>
 export const playerKickPayloadSchema = z.object({
   instanceId: instanceIdSchema,
   kuId: playerOnlineIdSchema.min(1),
-  /** 目标玩家所在的分片；省略时由服务端在两个分片里探测 */
+  /** 旧双世界目标；省略时由服务端查询当前实例的全部世界。 */
   shard: playerShardSchema.optional(),
-})
+  worldId: worldIdSchema.optional(),
+}).refine(body => !(body.shard && body.worldId), '不能同时指定世界与旧分片目标')
 export type PlayerKickPayload = z.infer<typeof playerKickPayloadSchema>
 
 export const playerKickResultSchema = z.object({

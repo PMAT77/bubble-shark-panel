@@ -167,7 +167,9 @@ async function performKick(player: PlayerOnlineEntry, pending?: PendingDialog) {
     pending.closable = false
   }
   try {
-    const { data } = await apiPlayer.kickPlayer({ instanceId: instanceId.value, kuId: player.kuId })
+    const { data } = await apiPlayer.kickPlayer({ instanceId: instanceId.value, kuId: player.kuId,
+      ...(player.worldId ? { worldId: player.worldId } : player.shard ? { shard: player.shard } : {}),
+    })
     notifyActionResult(data.verified, data.message, player)
     await loadRoster({ silent: true })
   }
@@ -193,7 +195,9 @@ async function performBan(player: PlayerOnlineEntry, pending?: PendingDialog) {
     pending.closable = false
   }
   try {
-    const { data } = await apiPlayer.banPlayer({ instanceId: instanceId.value, kuId: player.kuId })
+    const { data } = await apiPlayer.banPlayer({ instanceId: instanceId.value, kuId: player.kuId,
+      ...(player.worldId ? { worldId: player.worldId } : player.shard ? { shard: player.shard } : {}),
+    })
     notifyActionResult(data.verified, data.message, player)
     await loadRoster({ silent: true })
     await listPanel.value?.loadAll()

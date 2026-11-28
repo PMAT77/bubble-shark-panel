@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { worldDirectorySchema, worldIdSchema, worldKindSchema, worldRoleSchema } from './world'
 
 /** 仅兼容历史实例配置数据；新任务统一使用服务器设置。 */
 const memoryLimitSchema = z.number().int().nonnegative().refine(value => value === 0 || value >= 6, '内存上限至少为 6 MiB，或设为 0 表示不限').nullable()
@@ -60,6 +61,7 @@ export const memoryProtectionStopSchema = z.object({
   at: z.string(), code: z.enum(['oom', 'shard_memory_pressure', 'shared_memory_pressure', 'host_memory_pressure']),
   message: z.string(), cleanupCompleted: z.boolean(),
   master: resourceSnapshotSchema.nullable(), caves: resourceSnapshotSchema.nullable(),
+  worlds: z.record(worldIdSchema, resourceSnapshotSchema.nullable()).optional(),
   host: hostResourceSnapshotSchema.nullable(),
 })
 export type MemoryProtectionStop = z.infer<typeof memoryProtectionStopSchema>
@@ -68,10 +70,14 @@ export const instanceStartupShardSchema = z.object({
   state: z.enum(['pending', 'loading', 'ready', 'failed', 'disabled', 'stopped']),
   startedAt: z.string().optional(),
   readyAt: z.string().nullable().optional(),
+  /** 动态世界保留自己的期限，切换到其它世界验证时不能重置。 */
+  deadlineAt: z.string().nullable().optional(),
+  loadingPhase: z.enum(['loading', 'connecting']).optional(),
   diagnosis: z.object({ code: z.string(), message: z.string() }).nullable().optional(),
   cleanupCompleted: z.boolean().optional(),
   protectionStop: memoryProtectionStopSchema.optional(),
   lastProbe: z.object({ at: z.string(), worldReady: z.boolean(), shardId: z.string().nullable(), remoteConnected: z.boolean().nullable() }).optional(),
+  masterConfirmation: z.enum(['missing', 'unknown']).optional(),
   memoryPeakMb: nullableNumber,
   memoryAndSwapPeakMb: nullableNumber.optional(),
   peakLimited: z.boolean().optional(),
@@ -80,11 +86,21 @@ export const instanceStartupShardSchema = z.object({
   resourceBaseline: resourceSnapshotSchema.optional(),
   resourceDeltas: z.object({ highEvents: nullableNumber, maxEvents: nullableNumber, oomKillCount: nullableNumber, throttledUsec: nullableNumber, restarts: nullableNumber }).optional(),
 })
+export const instanceStartupWorldSchema = instanceStartupShardSchema.extend({
+  displayName: z.string(),
+  directory: worldDirectorySchema.optional(),
+  kind: worldKindSchema,
+  role: worldRoleSchema,
+  enabled: z.boolean(),
+  creationPending: z.boolean().optional(),
+  runtimeRef: z.object({ id: z.string(), name: z.string(), runtimeIdentity: z.string().optional() }).optional(),
+})
+export type InstanceStartupWorld = z.infer<typeof instanceStartupWorldSchema>
 export const instanceStartupSnapshotSchema = z.object({
   taskId: z.string(),
   target: z.enum(['all', 'master', 'caves']).optional(),
   status: z.enum(['queued', 'running', 'success', 'failed', 'cancelled']),
-  phase: z.enum(['queued', 'prepare', 'master_loading', 'caves_loading', 'connecting', 'ready', 'failed', 'cancelled']),
+  phase: z.enum(['queued', 'prepare', 'master_loading', 'caves_loading', 'world_loading', 'connecting', 'ready', 'failed', 'cancelled']),
   startedAt: z.string(),
   phaseStartedAt: z.string(),
   phaseDeadlineAt: z.string().nullable(),
@@ -95,6 +111,10 @@ export const instanceStartupSnapshotSchema = z.object({
   remainingSeconds: z.number().nonnegative().nullable(),
   master: instanceStartupShardSchema,
   caves: instanceStartupShardSchema,
+  /** 多世界任务以此表为真源；master / caves 保留为旧客户端的兼容投影。 */
+  worlds: z.record(worldIdSchema, instanceStartupWorldSchema).optional(),
+  primaryWorldId: worldIdSchema.optional(),
+  activeWorldId: worldIdSchema.optional(),
   diagnosis: z.object({ code: z.string(), message: z.string() }).nullable(),
   swapAdvice: swapAdviceSchema.optional(),
   protectionStop: memoryProtectionStopSchema.optional(),

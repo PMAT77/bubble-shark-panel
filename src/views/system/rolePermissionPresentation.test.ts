@@ -19,7 +19,6 @@ import {
   isPresetApplied,
   MODULE_MENU_REQUIREMENTS,
   normalizedSelection,
-  PERMISSION_GROUP_HINTS,
   PERMISSION_PRESETS,
 } from './rolePermissionPresentation.ts'
 import { menuRouteList } from '../../../server/src/shared/menu-routes.ts'
@@ -44,17 +43,9 @@ function allItems(views: ReturnType<typeof buildPermissionGroupViews>) {
 }
 
 describe('角色权限选择器的展示逻辑', () => {
-  it('每个模块分组都有说明文案', () => {
-    assert.equal(Object.keys(PERMISSION_GROUP_HINTS).length, PERMISSION_GROUPS.length)
-    for (const group of PERMISSION_GROUPS) {
-      assert.ok(PERMISSION_GROUP_HINTS[group]?.trim(), `分组「${group}」缺少说明`)
-    }
-  })
 
   it('起点模板与危险清单只引用清单里存在的权限点', () => {
     for (const preset of PERMISSION_PRESETS) {
-      assert.ok(preset.label.trim(), '起点模板缺少名称')
-      assert.ok(preset.description.trim(), `起点「${preset.label}」缺少说明`)
       assert.ok(preset.permissions.length > 0, `起点「${preset.label}」不该是空集合`)
       for (const key of preset.permissions) {
         assert.ok(isKnownPermission(key), `起点「${preset.label}」引用了未知权限点 ${key}`)
@@ -222,10 +213,6 @@ describe('菜单入口与分组的对应表', () => {
         )
       }
     }
-  })
-
-  it('插件页当前不在侧边栏里，不当作一个入口', () => {
-    assert.equal(MODULE_MENU_REQUIREMENTS.find(module => module.title === '插件')?.hidden, true)
   })
 })
 

@@ -5,8 +5,9 @@ import { pathToFileURL } from 'node:url'
 import { it } from 'node:test'
 import axios, { type InternalAxiosRequestConfig } from 'axios'
 import { build } from 'esbuild'
+import { apiErrorMessage } from '../utils/apiErrorMessage'
 
-it('market errors stay local while other requests, permission healing and authentication retain their behavior', async () => {
+it('world and market forms show local errors while other requests, permission healing and authentication retain their behavior', async () => {
   const root = fs.mkdtempSync(path.join(process.cwd(), '.bsp-api-errors-'))
   const globals = globalThis as unknown as Record<string, unknown>
   const saved = new Map(['faToast', 'useAppAccountStore'].map(key => [key, globals[key]]))
@@ -26,7 +27,11 @@ it('market errors stay local while other requests, permission healing and authen
   try {
     const modulePath = path.join(root, 'api.mjs')
     await build({
-      stdin: { contents: 'export {default as api} from "./src/api/index.ts"; export {default as mod} from "./src/api/modules/mod.ts"', resolveDir: process.cwd(), loader: 'ts' },
+      stdin: { contents: [
+        'export {default as api} from "./src/api/index.ts"',
+        'export {default as mod} from "./src/api/modules/mod.ts"',
+        'export {default as world} from "./src/api/modules/world-config.ts"',
+      ].join('\n'), resolveDir: process.cwd(), loader: 'ts' },
       outfile: modulePath, bundle: true, platform: 'node', format: 'esm', external: ['axios'],
       define: { 'import.meta.env': JSON.stringify({ DEV: false, VITE_APP_API_BASEURL: '/' }) },
       plugins: [{ name: 'router-fixture', setup(builder) {
@@ -34,7 +39,24 @@ it('market errors stay local while other requests, permission healing and authen
         builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: 'export default {currentRoute:{value:{name:"mod"}},replace(){this.currentRoute.value.name="forceChangePassword"}}', loader: 'js' }))
       } }],
     })
-    const { api, mod } = await import(pathToFileURL(modulePath).href)
+    const { api, mod, world } = await import(pathToFileURL(modulePath).href)
+    const reason = 'Caves：启动日志无法确认当前存档原有的分片 ID'
+    api.defaults.adapter = async (config: InternalAxiosRequestConfig) => ({ status: 200, statusText: 'OK', headers: {}, config,
+      data: { status: 1, error: reason, code: 'COMMON_BUSINESS_RULE_VIOLATION' } })
+    await assert.rejects(world.change({ action: 'add', input: { displayName: '地上2' } }), (failure: unknown) => {
+      assert.equal(apiErrorMessage(failure, '世界操作失败'), reason)
+      return true
+    })
+    assert.deepEqual(notices, [])
+    const overviewError = '世界清单无效'
+    api.defaults.adapter = async (config: InternalAxiosRequestConfig) => {
+      assert.equal(config.url, 'app/instance/worlds/overview')
+      assert.equal(config.params?.instanceId, 'test-instance')
+      return { status: 200, statusText: 'OK', headers: {}, config,
+        data: { status: 1, error: overviewError } }
+    }
+    await assert.rejects(world.overview('test-instance'), (failure: unknown) => apiErrorMessage(failure, '') === overviewError)
+    assert.deepEqual(notices, [])
     let attempts = 0
     api.defaults.adapter = (config: InternalAxiosRequestConfig) => {
       attempts++

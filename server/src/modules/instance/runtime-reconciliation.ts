@@ -13,6 +13,7 @@ import { resolveRuntimeReadiness, type InstanceRuntimeReadiness } from './runtim
 import { buildRuntimeFailureWarning, classifyRuntimeFailure } from './runtime-failure'
 import { createReconciliationCache } from './reconciliation-cache'
 import { emitPanelEvent } from '../notify/events'
+import { reconcileManagedWorldRuntime } from './world-runtime-reconciliation'
 const LOCAL_NODE_ID = 'local-node'
 
 /** 与后台退出监控共用；未知返回 null，洞穴失败已处理返回 true。 */
@@ -151,6 +152,12 @@ async function reconcileStaleRunningInstances(app: FastifyInstance, health: { co
     if (instance.nodeId !== LOCAL_NODE_ID) {
       continue
     }
+    if (instance.lastStartupReport?.worlds) {
+      const result = await reconcileManagedWorldRuntime(app, instance)
+      if (result === null) health.complete = false
+      if (result) reconciled++
+      continue
+    }
     const probe = await inspectInstanceShardRuntime(instance.id)
     if (probe.unitExists && !probe.snapshot) health.complete = false
     // 问不到运行时（systemd user bus 不可达等）：保持现状，不能把运行中的实例判成已停止
@@ -267,6 +274,7 @@ async function reconcileStoppedButContainerRunning(app: FastifyInstance, health:
       continue
     }
     if (instance.lastStartupReport?.status === 'failed' || instance.lastStartupReport?.status === 'cancelled') continue
+    if (instance.lastStartupReport?.worlds) continue
     const probe = await inspectInstanceShardRuntime(instance.id)
     if (probe.unitExists && !probe.snapshot) health.complete = false
     const snapshot = probe.snapshot

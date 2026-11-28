@@ -27,6 +27,7 @@ import type {
 } from '../../../../shared/contracts/instance'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
+import { hasInstanceWorldManifest } from '../../infra/game-adapter/dst/world-registry'
 import path from 'node:path'
 import process from 'node:process'
 import {
@@ -54,9 +55,12 @@ import { ensureDstLayout } from '../../infra/game-adapter/dst/cluster-config'
 import { syncInstanceModFilesFromDb } from '../mod/mod-file-sync-service'
 import { createInstanceBackup } from '../backup/backup-service'
 import { addUserInstanceGrants, deleteInstanceGrantsByInstanceId, getSystemBackupSettings } from '../../shared/db/index'
-import { allocateDstGamePort } from './dst-port-service'
+import { allocateDstGamePort, collectReservedDstPortsOnNode, isDstPortBlockAvailable } from './dst-port-service'
+import { withDstPortOperation } from '../../shared/instance/dst-port-operation'
+import { collectDstPortBlock } from '../../infra/game-adapter/dst/port-allocation'
+import { findHostUdpPortConflicts } from '../../infra/game-adapter/dst/port-conflict'
 import { registerDstContainerCommandPort } from '../../shared/instance/dst-container-command-port'
-import { applyDstPortAutoAllocate, probeDstPortConflictForStart, resolveDstGamePortForStart } from './dst-port-sync'
+import { applyDstPortAutoAllocate, resolveDstGamePortForStart } from './dst-port-sync'
 import { ErrorCode } from '../../../../shared/constants/error-code'
 import type { PermissionKey } from '../../../../shared/constants/permissions'
 import {
@@ -457,16 +461,41 @@ function registerInstanceRouteHandlers(app: FastifyInstance) {
         installPath,
       }, '创建实例未填写安装目录，已回退到默认实例数据目录')
     }
-    let gamePort = normalizePort(body.gamePort)
-    if (gameCode === DST_APP_ID && gamePort === null) {
-      try {
-        gamePort = await allocateDstGamePort(nodeId)
+    const create = async () => {
+      let gamePort = normalizePort(body.gamePort)
+      if (gameCode === DST_APP_ID) {
+        if (gamePort === null) gamePort = await allocateDstGamePort(nodeId)
+        else {
+          const reserved = await collectReservedDstPortsOnNode(nodeId)
+          if (!isDstPortBlockAvailable(gamePort, reserved)) throw new Error('游戏端口对应的端口组无效或已被预留')
+          const conflicts = await findHostUdpPortConflicts(collectDstPortBlock(gamePort))
+          if (conflicts.length) throw new Error(`端口 ${conflicts.join('、')} 已被占用`)
+        }
       }
-      catch (error) {
-        const message = error instanceof Error ? error.message : '无法分配游戏端口'
-        return businessError(message, request)
-      }
+      return createGameInstance({
+        id: instanceId,
+        nodeId,
+        name,
+        gameCode,
+        status: 'pending_install',
+        installPath,
+        configPath: body.configPath?.trim() || null,
+        queryPort: normalizePort(body.queryPort),
+        gamePort,
+        rconPort: normalizePort(body.rconPort),
+        lastExitCode: null,
+        lastCommand: '等待安装任务启动',
+        lastError: null,
+      })
     }
+    let instance
+    try {
+      instance = await (gameCode === DST_APP_ID ? withDstPortOperation(nodeId, create) : create())
+    }
+    catch (error) {
+      return businessError(error instanceof Error ? error.message : '无法分配游戏端口', request)
+    }
+    const { gamePort } = instance
     app.log.info({
       instanceId,
       gameCode,
@@ -474,21 +503,6 @@ function registerInstanceRouteHandlers(app: FastifyInstance) {
       gamePort,
       steamcmdCommand,
     }, '实例已创建，后台开始执行 SteamCMD 安装')
-    const instance = await createGameInstance({
-      id: instanceId,
-      nodeId,
-      name,
-      gameCode,
-      status: 'pending_install',
-      installPath,
-      configPath: body.configPath?.trim() || null,
-      queryPort: normalizePort(body.queryPort),
-      gamePort,
-      rconPort: normalizePort(body.rconPort),
-      lastExitCode: null,
-      lastCommand: '等待安装任务启动',
-      lastError: null,
-    })
     // 先授权再启动，后台任务即使很快结束，创建者也能看到实例及失败原因。
     try { await addUserInstanceGrants(creatorUserId, [instance.id], creatorUserId) }
     catch (error) { await deleteGameInstanceById(instance.id); throw error }
@@ -720,19 +734,10 @@ function registerInstanceRouteHandlers(app: FastifyInstance) {
     if (installPathError) {
       return businessError(installPathError, request)
     }
-    const probe = await probeDstPortConflictForStart({
-      instanceId: id,
-      nodeId: current.nodeId,
-      gameCode: current.gameCode,
-      installPath,
-      gamePort: current.gamePort,
-    })
     const applied = await applyDstPortAutoAllocate({
       instanceId: id,
       nodeId: current.nodeId,
       installPath,
-      gamePort: current.gamePort,
-      suggestedGamePort: probe.suggestedGamePort,
     })
     if (!applied.ok) {
       return businessError(applied.message, request)
@@ -814,6 +819,16 @@ function registerInstanceRouteHandlers(app: FastifyInstance) {
       // 三者的失败文案相同，但排障必须知道是哪一类占用；定时更新被拒时会直接停用任务。
       app.log.info({ instanceId: id, ownInstall, anyInstall, steamcmdBusy }, '实例启动被 SteamCMD/安装互斥拒绝')
       return businessError('当前有实例正在安装或更新游戏文件（SteamCMD），请等待完成后再启动', request)
+    }
+    if (current.lastStartupReport?.worlds || current.installPath && hasInstanceWorldManifest(current.installPath)) {
+      const updateBlockMessage = await resolveStartBlockedByPendingUpdate(current)
+      if (updateBlockMessage) return businessError(updateBlockMessage, request)
+      const started = await startInstanceContainer(app, {
+        instanceId: id, gameCode: current.gameCode, installPath: current.installPath ?? '', instanceName: current.name,
+        gamePort: current.gamePort, target: options?.target ?? 'all',
+        source: options?.skipAuth || instanceStartSource.getStore() === 'automatic' ? 'automatic' : 'manual',
+      })
+      return started.ok ? success({ isSuccess: true, taskId: started.taskId }, request) : businessError(started.message, request)
     }
     if (await isInstanceContainerRunning(id)) {
       if (options?.target === 'master') return businessError('主世界已经运行', request)
@@ -932,10 +947,10 @@ function registerInstanceRouteHandlers(app: FastifyInstance) {
       gamePort = portResult.gamePort
     }
     const layoutResult = current.gameCode.trim() === DST_APP_ID
-      ? ensureDstLayout(installPath, {
+      ? await withDstPortOperation(current.nodeId, async () => ensureDstLayout(installPath, {
         instanceName: current.name,
         gamePort,
-      })
+      }))
       : { ok: false, message: '当前仅支持饥荒（343050）实例启动' }
     if (!layoutResult.ok) {
       const layoutReadiness = diagnoseDstInstallReadiness(installPath)

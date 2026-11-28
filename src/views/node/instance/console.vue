@@ -5,11 +5,10 @@ import type { InstanceConnectInfo, InstanceConsoleLogFilter, InstanceConsoleLogL
 import apiInstance from '@/api/modules/instance'
 import { routeToNodeInstance } from '@/navigation/game-routes'
 import { copyTextToClipboard } from '@/utils/copyToClipboard'
-import { consoleLogShardLabel, filterConsoleLines, formatConsoleLogLineForCopy, isCommandEcho } from './consoleLogDisplay'
+import { consoleLogWorldLabel, filterConsoleLines, formatConsoleLogLineForCopy, isCommandEcho } from './consoleLogDisplay'
 import { formatDateTime } from './utils'
 import { getInstanceState, resolveRuntimeReadinessView } from './instanceDisplay'
 import { useInstanceStartup } from './composables/useInstanceStartup'
-import type { InstanceConsoleCommandShard } from '@/api/modules/instance'
 import {
   NButton,
   NCard,
@@ -20,6 +19,7 @@ import {
   NModal,
   NRadioButton,
   NRadioGroup,
+  NSelect,
   NSpace,
   NSpin,
   NSwitch,
@@ -59,7 +59,8 @@ const connectInfoLoading = ref(false)
 const running = ref(false)
 const activeTab = ref<ConsoleTab>('console')
 const commandInput = ref('')
-const commandShard = ref<InstanceConsoleCommandShard>('master')
+const commandShard = ref<string | null>('master')
+let commandTargetInitialized = false
 const commandSending = ref(false)
 const maintenanceBusy = ref(false)
 const maintenanceMessage = ref('')
@@ -102,24 +103,22 @@ const pageTitle = computed(() => instanceName.value
  * 命令回显与它的执行结果因此落在同一视图内，不再需要来回切换页签。
  */
 const logFilter = ref<InstanceConsoleLogFilter>('all')
+const logWorld = ref<string | null>(null)
 
-const displayedLogs = computed(() => filterConsoleLines(logs.value, logFilter.value))
+const displayedLogs = computed(() => filterConsoleLines(logs.value, logFilter.value, logWorld.value))
 
 const consoleShards = computed(() => connectInfo.value?.consoleShards)
 
-const cavesCommandAvailable = computed(() => Boolean(
-  consoleShards.value?.cavesConfigured && consoleShards.value?.cavesRunning,
-))
-
-const cavesCommandDisabledHint = computed(() => {
-  if (!consoleShards.value?.cavesConfigured) {
-    return '未启用洞穴'
-  }
-  if (!consoleShards.value.cavesRunning) {
-    return '洞穴未运行'
-  }
-  return ''
-})
+const worldNames = computed(() => Object.fromEntries((connectInfo.value?.consoleWorlds ?? []).map(world => [world.id, world.displayName])))
+const commandWorldOptions = computed(() => connectInfo.value?.consoleWorlds?.map(world => ({
+  value: world.id, label: `${world.displayName}${!world.enabled ? '（已停用）' : world.state === 'unknown' ? '（状态未知）' : world.state === 'stopped' ? '（未运行）' : ''}`,
+  disabled: !world.enabled || world.state !== 'running',
+})) ?? [
+  { value: 'master', label: '地上', disabled: !consoleShards.value?.masterRunning },
+  { value: 'caves', label: '洞穴', disabled: !consoleShards.value?.cavesConfigured || !consoleShards.value?.cavesRunning },
+])
+const commandTargetAvailable = computed(() => !!connectInfo.value && commandWorldOptions.value.some(world => world.value === commandShard.value && !world.disabled))
+const logWorldOptions = computed(() => commandWorldOptions.value.map(world => ({ value: world.value, label: worldNames.value[world.value] ?? world.label })))
 
 const emptyLogHint = '暂无日志，启动实例后显示'
 
@@ -268,7 +267,7 @@ function confirmPushMaintenanceAnnounce() {
   }
   dialog.info({
     title: '推送到游戏房间',
-    content: '将向主世界在线玩家广播此公告。确认推送？',
+    content: '公告将在游戏内显示给在线玩家。',
     positiveText: '确认推送',
     negativeText: '取消',
     onPositiveClick: () => pushMaintenanceAnnounce(message),
@@ -460,6 +459,8 @@ function resetInstanceRuntimeState() {
   maintenancePushLogs.value = []
   commandInput.value = ''
   commandShard.value = 'master'
+  commandTargetInitialized = false
+  logWorld.value = null
 }
 
 async function initInstanceConsole() {
@@ -499,12 +500,18 @@ async function activateConsole() {
 
 async function sendCommand(command?: string) {
   const text = (command ?? commandInput.value).trim()
-  if (!text || commandSending.value) {
+  if (!text || commandSending.value || !commandTargetAvailable.value || !commandShard.value) {
     return
   }
   commandSending.value = true
   try {
-    await apiInstance.sendInstanceConsoleCommand(instanceId.value, text, commandShard.value)
+    if (connectInfo.value?.consoleWorlds) {
+      await apiInstance.sendInstanceWorldConsoleCommand(instanceId.value, text, commandShard.value)
+    }
+    else if (commandShard.value === 'master' || commandShard.value === 'caves') {
+      await apiInstance.sendInstanceConsoleCommand(instanceId.value, text, commandShard.value)
+    }
+    else return
     if (!command) {
       commandInput.value = ''
     }
@@ -523,7 +530,7 @@ async function clearLogs() {
 async function copyLogs() {
   // 复制当前可见内容：所见即所得，过滤档位不同则复制结果不同
   const source = displayedLogs.value
-  const text = source.map(line => formatConsoleLogLineForCopy(line)).join('\n')
+  const text = source.map(line => formatConsoleLogLineForCopy(line, worldNames.value)).join('\n')
   if (!text) {
     faToast.warning('暂无日志可复制')
     return
@@ -675,10 +682,13 @@ function goBack() {
   router.push(routeToNodeInstance())
 }
 
-watch(consoleShards, (shards) => {
-  if (commandShard.value === 'caves' && shards && !shards.cavesRunning) {
-    commandShard.value = 'master'
+watch(commandWorldOptions, (worlds) => {
+  if (!connectInfo.value) return
+  if (!commandTargetInitialized) {
+    commandShard.value = connectInfo.value.consoleWorlds?.find(world => world.role === 'master')?.id ?? 'master'
+    commandTargetInitialized = true
   }
+  else if (!worlds.some(world => world.value === commandShard.value)) commandShard.value = null
 })
 
 watch(activeTab, (tab) => {
@@ -688,7 +698,7 @@ watch(activeTab, (tab) => {
 })
 
 // 切换过滤档位后视图内容整体变化，同样贴到底部看最新几行
-watch(logFilter, () => {
+watch([logFilter, logWorld], () => {
   scrollToBottom()
 })
 
@@ -853,6 +863,7 @@ onBeforeUnmount(() => {
               <NRadioButton value="panel" label="面板消息" />
               <NRadioButton value="game" label="游戏输出" />
             </NRadioGroup>
+              <NSelect v-model:value="logWorld" :options="logWorldOptions" clearable aria-label="日志世界" placeholder="全部世界" class="min-w-0 w-48 max-w-full" />
           </div>
           <div class="relative">
             <div
@@ -870,9 +881,9 @@ onBeforeUnmount(() => {
               >
                 <span class="text-zinc-500 mr-2">{{ formatDateTime(line.at) }}</span>
                 <span
-                  v-if="line.shard"
+                  v-if="line.worldId || line.shard"
                   class="text-amber-400/90 mr-1.5"
-                >[{{ consoleLogShardLabel(line.shard) }}]</span>
+                >[{{ consoleLogWorldLabel(line, worldNames) }}]</span>
                 <span :class="streamClass(line)">{{ line.text }}</span>
               </div>
             </div>
@@ -906,17 +917,7 @@ onBeforeUnmount(() => {
             <WorldMaintenancePanel :instance-id="instanceId" :instance-name="instanceName" :running="running" class="mb-5" @busy="maintenanceBusy = $event" @refreshed="loadInstanceMeta" />
             <div class="flex flex-wrap gap-2 items-center mb-3">
               <span class="text-xs text-muted-foreground">命令发送到：</span>
-              <NRadioGroup v-model:value="commandShard" size="small">
-                <NRadioButton value="master" label="地上" />
-                <NRadioButton
-                  value="caves"
-                  label="洞穴"
-                  :disabled="!cavesCommandAvailable"
-                />
-              </NRadioGroup>
-              <span v-if="cavesCommandDisabledHint" class="text-xs text-muted-foreground">
-                （{{ cavesCommandDisabledHint }}）
-              </span>
+              <NSelect v-model:value="commandShard" :options="commandWorldOptions" aria-label="命令目标世界" placeholder="选择世界" class="min-w-0 w-60 max-w-full" />
             </div>
             <p class="text-sm text-muted-foreground mb-4 leading-relaxed">
               修改玩家属性、生成物品时，请选择玩家所在的世界。
@@ -927,13 +928,13 @@ onBeforeUnmount(() => {
                 aria-label="游戏控制台命令"
                 class="flex-1 font-mono"
                 placeholder="例如 c_save() 或 TheNet:Announce('hello')"
-                :disabled="!running || commandSending || maintenanceBusy"
+                :disabled="!running || !commandTargetAvailable || commandSending || maintenanceBusy"
               />
               <FaButton
                 type="submit"
                 variant="default"
                 :loading="commandSending"
-                :disabled="!running || commandSending || maintenanceBusy"
+                :disabled="!running || !commandTargetAvailable || commandSending || maintenanceBusy"
                 v-if="hasPermission('console:command')"
               >
                 发送

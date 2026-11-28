@@ -1,4 +1,7 @@
-export type ShardRole = 'master' | 'caves'
+import type { WorldId } from '../../../../shared/contracts/world'
+
+/** 历史类型名：这里传面板世界标识，主从角色由世界清单单独保存。 */
+export type ShardRole = WorldId
 
 export interface ContainerRef {
   id: string

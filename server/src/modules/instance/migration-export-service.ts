@@ -1,6 +1,7 @@
 import { readBrandEnv } from '../../../../shared/brand-env'
 import { randomUUID } from 'node:crypto'
 import { assertInstanceRuntimeStopped } from '../../infra/container/instance-stopped'
+import { readArchiveMods } from '../../infra/game-adapter/dst/world-archive'
 import type { MigrationContentSummary, MigrationMod } from '../../../../shared/contracts/migration'
 import { listInstanceMods, getGameInstanceById } from '../../shared/db/index'
 import { withInstanceContentOperation } from '../../shared/instance-content/operation'
@@ -121,7 +122,7 @@ async function exportInstanceMigrationPackUnlocked(
   const nextSteps = [
     '在目标机器的面板上创建同名实例（不要启动），并确认端口与源实例一致或按目标机器实际端口重排；',
     '打开「备份与恢复 → 导入存档」，上传本压缩包，确认识别出的集群后导入；',
-    '按目标机器的实际端口核对主世界与洞穴的 6 个 UDP 端口（外部端口必须与内部一致）；',
+    '按目标机器的实际端口核对全部世界的 UDP 端口及集群互联端口（外部端口必须与内部一致）；',
     '启动实例，等世界就绪后进服确认：能读档、Mod 全部生效、名单正确；',
     '保留本压缩包作为回滚包，确认无误后再清理源实例。',
   ]
@@ -140,6 +141,8 @@ async function exportInstanceMigrationPackUnlocked(
   const archiveFileName = `${baseName}.tar.gz`
 
   const records = await listInstanceMods(options.instanceId)
+  // 清单实例先核对磁盘世界间的差异，避免把统一 Mod 元数据覆盖进不同配置的世界。
+  readArchiveMods(clusterRoot)
   const mods: MigrationMod[] = records.map(mod => ({
     workshopId: mod.workshopId, name: mod.name, enabled: mod.enabled, loadOrder: mod.loadOrder,
     configurationOptions: parseStoredModConfig(mod.config) ?? {},

@@ -6,7 +6,7 @@ import { computed, h, ref, watch } from 'vue'
 import AdminSettingsSection from '@/components/AdminSettingsSection.vue'
 import apiMod from '@/api/modules/mod'
 import { MOD_ENABLED_STATUS, MOD_INSTALL_STATUS, MOD_UPDATE_STATUS, statusTagType } from '@/constants/statusDictionary'
-import { useInstanceModState } from '@/composables/useInstanceModState'
+import { apiErrorMessage } from '@/utils/apiErrorMessage'
 import { renderModPreview } from '@/views/games/dst/mod/modPreview'
 
 type ModEnabledFilter = 'all' | 'enabled' | 'disabled'
@@ -26,11 +26,6 @@ const mutatingWorkshopIds = ref<Set<string>>(new Set())
 const modEnabledFilter = ref<ModEnabledFilter>('all')
 
 const installedMods = ref<ModItemDto[]>([])
-
-const {
-  restoreInstallJobs,
-  resetState,
-} = useInstanceModState(() => props.instanceId)
 
 const hasInstanceId = computed(() => Boolean(props.instanceId.trim()))
 const modEnabledFilterOptions = [
@@ -155,24 +150,21 @@ async function loadInstalledMods() {
   const targetId = props.instanceId
   if (!targetId.trim()) {
     installedMods.value = []
-    resetState()
     return
   }
   loadingInstalled.value = true
   loadError.value = null
   try {
-    const response = await apiMod.getModList(targetId)
+    const response = await apiMod.getModList(targetId, { suppressErrorToast: true })
     // 快速切换实例时丢弃过期响应，避免旧实例数据覆盖新实例的 Mod 列表
     if (props.instanceId !== targetId) {
       return
     }
     installedMods.value = response.data.mods
-    await restoreInstallJobs({ modList: response.data })
   }
-  catch {
-    // 全局拦截器已提示错误原因，这里提供可重试的内联错误态
+  catch (error) {
     if (props.instanceId === targetId) {
-      loadError.value = '已订阅 Mod 加载失败，请检查实例状态后重试。'
+      loadError.value = apiErrorMessage(error, '已订阅 Mod 加载失败，请稍后重试。')
     }
   }
   finally {
@@ -215,7 +207,6 @@ async function toggleModEnabled(item: ModItemDto) {
 }
 
 watch(() => props.instanceId, (value) => {
-  resetState()
   loadError.value = null
   if (!value.trim()) {
     installedMods.value = []

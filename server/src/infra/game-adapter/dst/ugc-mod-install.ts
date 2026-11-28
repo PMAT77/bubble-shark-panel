@@ -5,8 +5,10 @@ import { prepareDstModContent } from './mod-content-install'
 import { extractZipArchive } from '../../backup/zip-extract'
 import { DST_CLUSTER_NAME, DST_WORKSHOP_APP_ID, resolveDstSteamWorkshopModDir } from './constants'
 import { isCavesShardConfigured } from './shard-layout'
+import { worldDirectorySchema } from '../../../../../shared/contracts/world'
+import { hasInstanceWorldManifest, readInstanceWorldRegistry } from './world-registry'
 
-export type DstShardFolder = 'Master' | 'Caves'
+export type DstShardFolder = string
 
 export interface UgcModInstallOutcome {
   workshopId: string
@@ -26,6 +28,7 @@ const LEGACY_ARCHIVE_SUFFIX = '_legacy.bin'
  * 复制/解包到本函数给出的目录，否则 DST 会自己联网重下，legacy 包（ugchandle）常因超时失败。
  */
 export function resolveDstUgcModDir(installPath: string, shardFolder: DstShardFolder, workshopId: string): string {
+  worldDirectorySchema.parse(shardFolder)
   return path.join(
     installPath,
     'ugc_mods',
@@ -53,6 +56,7 @@ export function resolveDstLegacyModDir(installPath: string, workshopId: string):
 
 /** 需要落位的分片：洞穴未配置时只处理地上，与 DST 实际运行的分片保持一致 */
 export function resolveDstUgcShardFolders(installPath: string): DstShardFolder[] {
+  if (hasInstanceWorldManifest(installPath)) return readInstanceWorldRegistry('ugc', installPath).worlds.filter(world => world.enabled).map(world => world.directory)
   return isCavesShardConfigured(installPath) ? ['Master', 'Caves'] : ['Master']
 }
 

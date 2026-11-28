@@ -1,4 +1,6 @@
 import fs from 'node:fs'
+import { hasInstanceWorldManifest, readInstanceWorldRegistry } from './world-registry'
+import { inspectClusterWorlds } from './world-catalog'
 import type { ClusterNetworkMode } from '../../../../../shared/contracts/cluster'
 import type { InstanceConnectInfoDto } from '../../../../../shared/contracts/console'
 import {
@@ -130,7 +132,21 @@ export async function buildDstConnectInfo(
     clusterPassword = parsed.fields.clusterPassword
     networkMode = parsed.fields.networkMode
   }
-  const masterFields = readMasterServerIniFields(installPath, options?.gamePort)
+  let masterFields = readMasterServerIniFields(installPath, options?.gamePort)
+  let managedPorts: number[] | undefined
+  if (hasInstanceWorldManifest(installPath)) {
+    const registry = readInstanceWorldRegistry('connect-info', installPath)
+    const inspected = inspectClusterWorlds(resolveClusterPaths(installPath).clusterRoot)
+    const primary = registry.worlds.find(world => world.role === 'master')!
+    const actual = inspected.find(world => world.directory === primary.directory)?.settings
+    if (actual?.serverPort == null || actual.steamAuthPort == null || actual.steamMasterPort == null) throw new Error('主世界端口配置不完整')
+    masterFields = { ...masterFields, serverPort: actual.serverPort, steamAuthPort: actual.steamAuthPort, steamMasterPort: actual.steamMasterPort }
+    managedPorts = registry.worlds.filter(world => world.enabled).flatMap(world => {
+      const settings = inspected.find(item => item.directory === world.directory)?.settings
+      if (settings?.serverPort == null || settings.steamAuthPort == null || settings.steamMasterPort == null) throw new Error(`${world.displayName}端口配置不完整`)
+      return [settings.serverPort, settings.steamAuthPort, settings.steamMasterPort]
+    })
+  }
   const resolved = await resolveDstConnectHost()
   const port = masterFields.serverPort
   const password = clusterPassword.trim() || undefined
@@ -140,7 +156,7 @@ export async function buildDstConnectInfo(
   const lanCommand = lanHost && lanHost !== resolved.host && lanHost !== '127.0.0.1'
     ? buildDstDirectConnectCommand(lanHost, port, password)
     : null
-  const udpPorts = collectUdpPorts(installPath, masterFields)
+  const udpPorts = managedPorts ? [...new Set(managedPorts)] : collectUdpPorts(installPath, masterFields)
   const hints = collectConnectHints(resolved, networkMode)
   return {
     running: Boolean(options?.running),

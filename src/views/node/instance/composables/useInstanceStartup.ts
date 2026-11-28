@@ -3,7 +3,7 @@ import { useNotification } from 'naive-ui'
 import { showStartupSwapNotification } from '@/utils/hostMemoryPressure'
 import apiInstance, { type InstanceItem, type InstanceStartupSnapshot } from '@/api/modules/instance'
 import { createRuntimeMetricsPoller } from './runtimeMetricsPoller'
-import { createStartupNoticeTracker, shouldPollStartup, startupPhaseLabel } from '../startupPresentation'
+import { createStartupNoticeTracker, shouldPollStartup, startupFailureTitle, startupPhaseLabel } from '../startupPresentation'
 
 const notices = createStartupNoticeTracker()
 const acceptanceVersion = ref(0)
@@ -41,7 +41,7 @@ export function useInstanceStartup(
         if (swapAdvice) showStartupSwapNotification(notification, instance.name, swapAdvice)
         const notice = notices.consume(id, snapshot)
         if (notice === 'success') faToast.success(snapshot.target === 'caves' ? '洞穴已启动并连接主世界' : startupPhaseLabel(snapshot))
-        if (notice === 'failed' && options.notifyFailure !== false) faToast.error(snapshot.master.state === 'ready' ? '洞穴启动失败，主世界继续运行' : '主世界启动失败', { description: snapshot.diagnosis?.message ?? '请查看控制台日志和服务器配置' })
+        if (notice === 'failed' && options.notifyFailure !== false) faToast.error(startupFailureTitle(snapshot), { description: snapshot.diagnosis?.message ?? '请查看控制台日志和服务器配置' })
         if ((snapshot.status === 'success' || snapshot.status === 'failed' || snapshot.status === 'cancelled') && previous?.status !== snapshot.status) terminal = true
       }
       if (terminal) onTerminal?.()

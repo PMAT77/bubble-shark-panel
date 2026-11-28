@@ -9,6 +9,7 @@ import { readLocalModInfo } from './mod-config'
 import { resolveDstLegacyModDir, resolveDstUgcModDir, resolveDstUgcShardFolders } from './ugc-mod-install'
 import { resolveDstSteamWorkshopModDir } from './constants'
 import { isWorldSeedModId } from './world-seed'
+import { assertArchiveModManifest } from './world-archive'
 
 export const MIGRATION_META_DIRECTORY = '.gsh-migration'
 export function requiredMigrationMods(mods: MigrationMod[]): Set<string> {
@@ -80,6 +81,7 @@ export async function inspectMigrationContents(input: MigrationMod[], includeMod
 
 export async function writeMigrationBundle(options: { clusterPath: string, archivePath: string, reportText: string, inspected: InspectedMigrationContent, includeMods: boolean }): Promise<MigrationManifest> {
   const { inspected, clusterPath, archivePath } = options
+  assertArchiveModManifest(clusterPath, inspected.mods)
   if (!inspected.summary.canExport) throw new Error(`缺少必需 Mod 文件：${inspected.summary.missingRequiredMods.join('、')}`)
   const clusterTree = await inspectContentTree(clusterPath)
   const bytes = clusterTree.sizeBytes + inspected.summary.estimatedContentBytes
@@ -123,6 +125,7 @@ export async function readMigrationBundle(clusterPath: string): Promise<{ manife
   const parsed = migrationManifestSchema.safeParse(JSON.parse(fs.readFileSync(file, 'utf8')))
   if (!parsed.success) throw new Error(`迁移格式不兼容或元数据无效：${parsed.error.issues.map(issue => issue.message).join('；')}`)
   const manifest = parsed.data
+  assertArchiveModManifest(clusterPath, manifest.mods)
   if (manifest.mods.some(mod => isWorldSeedModId(mod.workshopId) || mod.dependencyIds.some(isWorldSeedModId))) throw new Error('迁移包不能包含面板内置 Mod 保留 ID')
   if (manifest.clusterDirectory !== path.basename(clusterPath)) throw new Error('迁移 manifest 与所选集群不匹配')
   const modRoot = path.join(meta, 'mods')

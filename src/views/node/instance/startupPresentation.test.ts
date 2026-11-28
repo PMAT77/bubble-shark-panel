@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { InstanceStartupSnapshot } from '@/api/modules/instance'
-import { createStartupNoticeTracker, isInstanceWorldReady, shouldPollStartup, startupPhaseLabel } from './startupPresentation'
+import { createStartupNoticeTracker, isInstanceWorldReady, shouldPollStartup, startupFailureTitle, startupPhaseLabel } from './startupPresentation'
 
 function snapshot(overrides: Partial<InstanceStartupSnapshot> = {}): InstanceStartupSnapshot {
   return {
@@ -15,6 +15,29 @@ function snapshot(overrides: Partial<InstanceStartupSnapshot> = {}): InstanceSta
 }
 
 describe('完整启动展示', () => {
+  it('用实际失败世界名称区分第二地上和旧洞穴', () => {
+    const failed = snapshot({ status: 'failed', phase: 'failed', activeWorldId: 'forest-two', worlds: {
+      master: { displayName: '主世界', role: 'master', kind: 'surface', enabled: true, state: 'ready', memoryPeakMb: null },
+      'forest-two': { displayName: '地上2', role: 'secondary', kind: 'surface', enabled: true, state: 'failed', memoryPeakMb: null },
+    } })
+    assert.equal(startupFailureTitle(failed), '地上2启动失败，主世界继续运行')
+    assert.equal(startupFailureTitle({ ...failed, worlds: undefined }), '洞穴启动失败，主世界继续运行')
+  })
+  it('多世界按实际加载目标展示，不能因旧的两个世界就绪而显示全部成功', () => {
+    const current = snapshot({ phase: 'world_loading', activeWorldId: 'world-forest', primaryWorldId: 'master', worlds: {
+      master: { displayName: '主世界', role: 'master', kind: 'surface', enabled: true, state: 'ready', memoryPeakMb: null },
+      caves: { displayName: '洞穴', role: 'secondary', kind: 'caves', enabled: true, state: 'ready', memoryPeakMb: null },
+      'world-forest': { displayName: '第二地上', role: 'secondary', kind: 'surface', enabled: true, state: 'loading', memoryPeakMb: null },
+    } })
+    const instance = { status: 'running' as const, runtimeReadyAt: current.startedAt, startup: current }
+    assert.equal(startupPhaseLabel(current), '第二地上加载中')
+    assert.equal(isInstanceWorldReady(instance), false)
+    current.phase = 'connecting'
+    assert.equal(startupPhaseLabel(current), '验证第二地上连接')
+    current.status = 'success'; current.phase = 'ready'; current.worlds!['world-forest']!.state = 'ready'
+    assert.equal(startupPhaseLabel(current), '全部世界已就绪')
+    assert.equal(isInstanceWorldReady(instance), true)
+  })
   it('洞穴失败继续查询主世界，并明确显示局部失败；单独主世界不显示全部就绪', () => {
     const partial = snapshot({ status: 'failed', phase: 'failed', caves: { state: 'failed', memoryPeakMb: 1536 } })
     assert.equal(startupPhaseLabel(partial), '主世界运行中 · 洞穴启动失败')

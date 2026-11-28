@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import type { DataTableColumns } from 'naive-ui'
 import type { WorldSummariesDto } from '@/api/modules/dst-summary'
-import { NAlert, NButton, NDataTable, NEmpty, NTag, NTooltip } from 'naive-ui'
+import { NAlert, NButton, NDataTable, NEmpty, NTag } from 'naive-ui'
 import { computed, h, onMounted, ref } from 'vue'
 import AdminListToolbar from '@/components/AdminListToolbar.vue'
 import apiDstSummary from '@/api/modules/dst-summary'
 import { useAdminPageState } from '@/composables/useAdminPageState'
 import { routeToDstWorldSettings, routeToNodeInstance } from '@/navigation/game-routes'
-import { CONFIG_ERROR_STATUS, resolveShardDisplayStatus, statusTagType, type ShardDisplayFacts } from '@/constants/statusDictionary'
+import { resolveShardDisplayStatus, statusTagType } from '@/constants/statusDictionary'
 import { getInstanceState } from '@/views/node/instance/instanceDisplay'
+import { worldNameLabel } from './worldNameLabel'
 
 defineOptions({
   name: 'DstWorldList',
@@ -38,18 +39,17 @@ const {
   runLoad,
 } = useAdminPageState(rows)
 
-function renderShardStatusTag(shard: ShardDisplayFacts) {
-  const descriptor = resolveShardDisplayStatus(shard)
-  return h(
-    NTag,
-    { size: 'small', bordered: false, type: statusTagType(descriptor.tone) },
-    { default: () => descriptor.label },
-  )
-}
-
-function shardStatusText(row: WorldRow, shardId: 'master' | 'caves'): string {
-  const shard = row.world[shardId]
-  return shard ? resolveShardDisplayStatus(shard).label : '—'
+function listedWorlds(row: WorldRow) {
+  if (row.world.worlds) {
+    return row.world.worlds.map(world => ({
+      id: world.id, label: worldNameLabel(world),
+      status: [!world.enabled ? '已停用' : '', resolveShardDisplayStatus({ configured: world.configured, containerStatus: world.state }).label].filter(Boolean).join(' · '),
+    }))
+  }
+  return (['master', 'caves'] as const).filter(id => row.world[id]).map(id => ({
+    id, label: id === 'master' ? '地上世界' : '洞穴',
+    status: id === 'caves' && row.world.clusterShardEnabled === false ? '未开启' : resolveShardDisplayStatus(row.world[id]).label,
+  }))
 }
 
 const filteredRows = computed(() => {
@@ -84,49 +84,9 @@ const columns: DataTableColumns<WorldRow> = [
     },
   },
   {
-    title: '洞穴功能',
-    key: 'clusterShard',
-    render: (row) => {
-      const enabled = row.world.clusterShardEnabled
-      if (enabled === null) {
-        if (row.world.error) {
-          return h(
-            NTooltip,
-            { trigger: 'hover' },
-            {
-              trigger: () => h(
-                NTag,
-                { size: 'small', type: statusTagType(CONFIG_ERROR_STATUS.tone), bordered: false },
-                { default: () => CONFIG_ERROR_STATUS.label },
-              ),
-              default: () => row.world.error,
-            },
-          )
-        }
-        return '—'
-      }
-      return h(
-        NTag,
-        { size: 'small', bordered: false, type: statusTagType(enabled ? 'success' : 'neutral') },
-        { default: () => (enabled ? '已开启' : '未开启') },
-      )
-    },
-  },
-  {
-    title: '地上世界',
-    key: 'master',
-    render: (row) => {
-      const master = row.world.master
-      return master ? renderShardStatusTag(master) : '—'
-    },
-  },
-  {
-    title: '洞穴服务器',
-    key: 'caves',
-    render: (row) => {
-      const caves = row.world.caves
-      return caves ? renderShardStatusTag(caves) : '—'
-    },
+    title: '世界', key: 'worlds',
+    render: row => row.world.error ?? h('ul', { class: 'flex flex-wrap gap-x-4 gap-y-1' }, listedWorlds(row).map(world =>
+      h('li', { key: world.id }, [world.label, h('span', { class: 'ml-2 text-muted-foreground' }, world.status)]))),
   },
   {
     title: '操作',
@@ -227,17 +187,9 @@ onMounted(() => {
             </NTag>
           </div>
           <dl class="grid grid-cols-2 gap-x-3 gap-y-2 text-sm">
-            <div>
-              <dt class="text-muted-foreground">洞穴功能</dt>
-              <dd>{{ row.world.clusterShardEnabled === null ? '—' : row.world.clusterShardEnabled ? '已开启' : '未开启' }}</dd>
-            </div>
-            <div>
-              <dt class="text-muted-foreground">地上世界</dt>
-              <dd>{{ shardStatusText(row, 'master') }}</dd>
-            </div>
-            <div>
-              <dt class="text-muted-foreground">洞穴服务器</dt>
-              <dd>{{ shardStatusText(row, 'caves') }}</dd>
+            <div v-for="world in listedWorlds(row)" :key="world.id">
+              <dt class="text-muted-foreground">{{ world.label }}</dt>
+              <dd>{{ world.status }}</dd>
             </div>
             <div v-if="row.world.error" class="col-span-2 text-amber-600 dark:text-amber-400">
               {{ row.world.error }}

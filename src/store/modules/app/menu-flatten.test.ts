@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
 import type { MenuRecordRaw } from '@fantastic-admin/types'
 import { FRONTEND_ROUTE_PATHS } from '../../../../shared/constants/frontend-routes.ts'
@@ -126,6 +127,9 @@ describe('单栏菜单模式下的模块入口', () => {
       false,
       '「插件」是模块级 menu: false 的暂时隐藏项，不该被平铺逻辑重新放出来',
     )
+    // 模块级过滤由菜单 store 执行，平铺夹具只模拟了这一步。
+    const menuStore = readFileSync(new URL('./menu.ts', import.meta.url), 'utf8')
+    assert.match(menuStore, /\?\.menu\s*===\s*false\)\s*\{\s*return\b/)
   })
 
   it('side / head 模式输出与改造前一致：单页模块的页面继续隐藏', () => {

@@ -610,13 +610,13 @@ onActivated(() => {
               title="内存提示"
               :message="cavesMemoryAlert"
             />
-            <NFormItem label="启用洞穴">
+            <NFormItem v-if="!serverConfig?.managedWorlds" label="启用洞穴">
               <NSwitch aria-label="启用洞穴" v-model:value="formModel.shardEnabled" />
               <template #feedback>
                 开启后会准备洞穴配置；地图和端口可在「世界设置」调整。
               </template>
             </NFormItem>
-            <template v-if="formModel.shardEnabled">
+            <template v-if="formModel.shardEnabled && !serverConfig?.managedWorlds">
               <NFormItem label="内部通信端口" path="masterPort">
                 <NInputNumber :input-props="{ 'aria-label': '内部通信端口' }" v-model:value="formModel.masterPort" :min="1" :max="65535" class="w-40" />
                 <template #feedback>
@@ -637,7 +637,7 @@ onActivated(() => {
             </template>
             <!-- 目标页在「世界管理」模块下（world:read）：无权时这条路由根本没注册，按名跳转会在解析阶段抛 No match -->
             <NButton
-              v-if="formModel.shardEnabled && hasPermission('world:read')"
+              v-if="(serverConfig?.managedWorlds || formModel.shardEnabled) && hasPermission('world:read')"
               size="small"
               class="mt-3"
               @click="goWorldSettings"

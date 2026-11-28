@@ -1,7 +1,9 @@
 import { readBrandEnv } from '../../../../shared/brand-env'
 import type { ShardRole } from './types'
+import { worldIdSchema } from '../../../../shared/contracts/world'
 
 export function buildShardContainerName(instanceId: string, shard: ShardRole): string {
+  worldIdSchema.parse(shard)
   const safeId = instanceId.replace(/[^a-zA-Z0-9_.-]/g, '-')
   return `${resolveResourcePrefix()}-${safeId}-${shard}`
 }

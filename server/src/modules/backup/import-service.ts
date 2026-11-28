@@ -57,6 +57,11 @@ import { InstanceArchiveBusyError, withInstanceArchiveOperationLock } from './ar
 import { isModDownloadAutoStartEnabled, startModDownloadQueue } from '../mod/mod-download-service'
 import { syncInstanceModFilesFromDbUnlocked } from '../mod/mod-file-sync-service'
 import { MISSING_MOD_CONTENT_ERROR } from '../mod/mod-readiness-service'
+import { archiveWorldDefinitions, readArchiveMods, readArchiveWorlds } from '../../infra/game-adapter/dst/world-archive'
+import { hasInstanceWorldManifest } from '../../infra/game-adapter/dst/world-registry'
+import type { WorldDefinition } from '../../../../shared/contracts/world'
+import { withDstPortOperation } from '../../shared/instance/dst-port-operation'
+import { assertInstanceRuntimeStopped } from '../../infra/container/instance-stopped'
 
 /** 目录大小扫描上限：超出后停止累计（session 小文件可达数十万，防 probe/导入卡死） */
 const SIZE_SCAN_MAX_FILES = 50_000
@@ -227,6 +232,7 @@ function resolveShardDir(clusterPath: string, shard: 'Master' | 'Caves'): string
  * 创意工坊 Mod：留着会被当成一条"未下载"的订阅排进下载队列并永远失败，因此在源头滤掉。
  */
 function readSourceModEntries(clusterPath: string) {
+  if (fs.existsSync(path.join(clusterPath, '.bsp-worlds.json'))) return readArchiveMods(clusterPath)
   const readEntries = (shard: 'Master' | 'Caves') =>
     parseModOverridesEntries(path.join(clusterPath, shard, 'modoverrides.lua'))
       .filter(entry => !isWorldSeedModId(entry.workshopId))
@@ -239,9 +245,11 @@ function readSourceModEntries(clusterPath: string) {
 
 function buildCandidateDetail(candidate: ClusterCandidate): { detail: SaveImportCandidate } {
   const warnings: string[] = []
+  const registry = readArchiveWorlds(candidate.clusterPath)
+  const managed = registry.source === 'manifest'
   const masterDir = resolveShardDir(candidate.clusterPath, 'Master')
   const cavesDir = resolveShardDir(candidate.clusterPath, 'Caves')
-  if (!masterDir) {
+  if (!managed && !masterDir) {
     warnings.push('未找到 Master 分片目录，导入后主世界无法启动')
   }
 
@@ -257,16 +265,16 @@ function buildCandidateDetail(candidate: ClusterCandidate): { detail: SaveImport
   catch {
     warnings.push('房间配置文件解析失败，未能识别房间名与包含的世界')
   }
-  if (shardEnabled && !cavesDir) {
+  if (!managed && shardEnabled && !cavesDir) {
     warnings.push('源档包含洞穴但没找到洞穴目录，导入后请在「房间设置」重新保存以启用洞穴')
   }
 
   const extraShardDirs = fs
     .readdirSync(candidate.clusterPath, { withFileTypes: true })
-    .filter(entry => entry.isDirectory() && entry.name !== 'Master' && entry.name !== 'Caves')
+    .filter(entry => entry.isDirectory() && !(managed ? registry.worlds.some(world => world.directory === entry.name) : ['Master', 'Caves'].includes(entry.name)))
     .map(entry => entry.name)
   if (extraShardDirs.length > 0) {
-    warnings.push(`存在自定义分片目录（${extraShardDirs.slice(0, 3).join('、')}${extraShardDirs.length > 3 ? ' 等' : ''}），面板仅启动 Master/Caves，这些目录会原样复制`)
+    warnings.push(`存在未接管目录（${extraShardDirs.slice(0, 3).join('、')}${extraShardDirs.length > 3 ? ' 等' : ''}），这些目录会原样复制且不会启动`)
   }
 
   const sizeScan = scanDirectorySize(candidate.clusterPath)
@@ -280,7 +288,8 @@ function buildCandidateDetail(candidate: ClusterCandidate): { detail: SaveImport
         ...(masterDir ? ['master' as const] : []),
         ...(cavesDir ? ['caves' as const] : []),
       ],
-      worldGenerated: isSaveDirectoryGenerated(masterDir) || isSaveDirectoryGenerated(cavesDir),
+      ...(managed ? { worlds: archiveWorldDefinitions(candidate.clusterPath) } : {}),
+      worldGenerated: managed ? registry.worlds.some(world => isSaveDirectoryGenerated(path.join(candidate.clusterPath, world.directory))) : isSaveDirectoryGenerated(masterDir) || isSaveDirectoryGenerated(cavesDir),
       modCount: readSourceModEntries(candidate.clusterPath).length,
       migration: undefined as SaveImportCandidate['migration'],
       hasTokenFile: fs.existsSync(path.join(candidate.clusterPath, 'cluster_token.txt')),
@@ -314,14 +323,14 @@ export function probeSaveImportSource(rawSourcePath: string): ProbeSaveImportRes
   if (candidates.length === 0) {
     return { ok: false, message: '未在该目录下找到存档（缺少房间配置文件或房间目录）' }
   }
-  return {
+  try { return {
     ok: true,
     result: {
       sourcePath,
       candidates: candidates.map(buildCandidateDetail).map(item => item.detail),
       warnings: [],
     },
-  }
+  } } catch (error) { return { ok: false, message: error instanceof Error ? error.message : '源世界清单无效' } }
 }
 
 // ---------------------------------------------------------------------------
@@ -345,6 +354,7 @@ export interface ImportSaveToInstanceResult {
   message?: string
   result?: {
     importedShards: Array<'master' | 'caves'>
+    importedWorlds?: WorldDefinition[]
     modCount: number
     missingWorkshopContent: string[]
     tokenSource: 'provided' | 'existing' | 'source' | 'none'
@@ -437,7 +447,7 @@ export function resolveTargetShardPorts(instance: DbGameInstance, installPath: s
   return { master: masterFields, caves: cavesFields }
 }
 
-/** 用目标端口体系重写 staging 中的 shard server.ini（保留 shardName，修正 is_master） */
+/** 用目标端口体系重写 staging 配置，保留世界身份，互联改用目标 cluster.ini。 */
 export function rewriteStagedServerIni(
   stagedCluster: string,
   shard: 'Master' | 'Caves',
@@ -447,7 +457,8 @@ export function rewriteStagedServerIni(
   if (!fs.existsSync(iniPath)) {
     return false
   }
-  const stagedFields = parseServerIni(fs.readFileSync(iniPath, 'utf8'), shard === 'Master' ? 'master' : 'caves')
+  const originalIni = fs.readFileSync(iniPath, 'utf8')
+  const stagedFields = parseServerIni(originalIni, shard === 'Master' ? 'master' : 'caves')
   const next = {
     isMaster: shard === 'Master',
     shardName: stagedFields.fields.shardName,
@@ -456,7 +467,7 @@ export function rewriteStagedServerIni(
     steamMasterPort: target.steamMasterPort,
   }
   fs.mkdirSync(path.dirname(iniPath), { recursive: true })
-  fs.writeFileSync(iniPath, buildServerIni(next), 'utf8')
+  fs.writeFileSync(iniPath, buildServerIni(next, originalIni, { resetShardNetwork: true }), 'utf8')
   return true
 }
 
@@ -524,9 +535,10 @@ async function syncImportedModsToDb(options: {
 export async function importSaveToInstance(options: ImportSaveToInstanceOptions): Promise<ImportSaveToInstanceResult> {
   const { app, instanceId, createdBy } = options
   try {
-    return await withInstanceArchiveOperationLock(instanceId, async () => {
+    const instance = await getGameInstanceById(instanceId)
+    return await withDstPortOperation(instance?.nodeId ?? LOCAL_NODE_ID, () => withInstanceArchiveOperationLock(instanceId, async () => {
       return await importSaveToInstanceLocked(options)
-    })
+    }))
   }
   catch (error) {
     if (error instanceof InstanceArchiveBusyError) {
@@ -554,6 +566,7 @@ async function importSaveToInstanceLocked(options: ImportSaveToInstanceOptions):
   if (instance.status === 'running') {
     return { ok: false, message: '实例运行中，必须先停止实例再导入存档' }
   }
+  await assertInstanceRuntimeStopped(instanceId)
 
   const installPath = resolveInstanceInstallPath(instance)
   if (!fs.existsSync(installPath)) {
@@ -578,12 +591,13 @@ async function importSaveToInstanceLocked(options: ImportSaveToInstanceOptions):
 
   const stagedMasterDir = resolveShardDir(sourcePath, 'Master')
   const stagedCavesDir = resolveShardDir(sourcePath, 'Caves')
-  if (!stagedMasterDir && !stagedCavesDir) {
+  const sourceWorlds = readArchiveWorlds(sourcePath)
+  if (sourceWorlds.source !== 'manifest' && !stagedMasterDir && !stagedCavesDir) {
     return { ok: false, message: '源存档缺少 Master/Caves 分片目录，无法导入' }
   }
 
   const bundle = await readMigrationBundle(sourcePath)
-  if (bundle) {
+  if (bundle || sourceWorlds.source === 'manifest' || hasInstanceWorldManifest(installPath) || instance.lastStartupReport?.worlds) {
     if (instance.status !== 'stopped') return { ok: false, message: '请先停止实例再恢复迁移包' }
     return importMigrationBundle({ ...options, sourceClusterPath: sourcePath }, instance, installPath, bundle)
   }

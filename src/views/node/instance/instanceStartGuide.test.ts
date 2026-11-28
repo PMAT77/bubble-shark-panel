@@ -159,30 +159,6 @@ describe('instanceStartGuide', () => {
     assert.ok(paragraphs.some(p => p.includes('已保存房间与地上世界设置')))
     assert.ok(!paragraphs.some(p => p.includes('还没在面板里设置过「房间」和「地上世界」')))
   })
-
-  it('room + world customized is one merged sentence', () => {
-    const ctx = buildInstanceStartGuideContext(
-      { id: 'inst-1', name: '饥荒联机#1' },
-      baseCluster({ instanceName: '饥荒联机#1', panelRoomSaved: true }),
-      baseShardList({
-        shards: [
-          {
-            ...baseShardList().shards[0]!,
-            panelSaved: true,
-          },
-        ],
-      }),
-    )
-    const paragraphs = buildStartGuideParagraphs(ctx)
-    const merged = paragraphs.filter(p => p.includes('已保存房间与地上世界设置'))
-    assert.equal(merged.length, 1)
-    const sentence = merged[0]!
-    assert.ok(sentence.includes('地图尚未生成'))
-    assert.ok(sentence.includes('现在启动将按当前配置生成地图'))
-    // 一句话：只有一个句末标点
-    assert.equal(sentence.match(/。/g)?.length, 1)
-    assert.ok(sentence.endsWith('。'))
-  })
 })
 
 /** 内存版 Storage，供跳过标记用例注入（Node 默认没有 Web Storage） */

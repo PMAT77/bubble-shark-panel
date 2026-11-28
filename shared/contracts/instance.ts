@@ -1,7 +1,8 @@
 import { z } from 'zod'
+import { worldIdSchema } from './world'
 import { instanceStartupSnapshotSchema } from './instance-resources'
-
-export const instanceIdSchema = z.string().trim().min(1).max(128)
+import { instanceIdSchema } from './instance-id'
+export { instanceIdSchema } from './instance-id'
 
 export const instanceStatusSchema = z.enum([
   'pending_install',
@@ -260,8 +261,9 @@ export type InstanceSummaryItem = z.infer<typeof instanceSummaryItemSchema>
 /** 世界运行时状态查询（通过游戏内指令回读，仅运行中实例可用） */
 export const instanceWorldStateQuerySchema = z.object({
   instanceId: instanceIdSchema,
-  shard: z.enum(['master', 'caves']).default('master'),
-})
+  shard: z.enum(['master', 'caves']).optional(), worldId: worldIdSchema.optional(),
+}).refine(body => !(body.shard && body.worldId), '不能同时指定世界与旧分片目标')
+  .transform(body => ({ ...body, shard: body.worldId ? undefined : body.shard ?? 'master' as const }))
 export type InstanceWorldStateQuery = z.infer<typeof instanceWorldStateQuerySchema>
 
 export const instanceWorldStateSchema = z.object({

@@ -1,6 +1,7 @@
 import type { ClusterConfigDto, ClusterNetworkMode } from '@/api/modules/cluster'
 import type { InstanceItem } from '@/api/modules/instance'
 import type { ShardListDto } from '@/api/modules/shard'
+import type { ManagedWorldOverview } from '@/api/modules/world-config'
 
 import { GAME_CODES } from '@/constants/games'
 
@@ -88,11 +89,17 @@ export function isRoomSettingsCustomized(cluster: ClusterConfigDto): boolean {
   return false
 }
 
-export function isWorldSettingsCustomized(shardList: ShardListDto): boolean {
-  const master = shardList.shards.find(s => s.id === 'master')
+export function getStartGuidePrimaryWorld(worlds: ShardListDto | ManagedWorldOverview) {
+  return 'shards' in worlds ? worlds.shards.find(world => world.id === 'master')
+    : worlds.worlds.find(world => world.role === 'master')
+}
+
+export function isWorldSettingsCustomized(worlds: ShardListDto | ManagedWorldOverview): boolean {
+  const master = getStartGuidePrimaryWorld(worlds)
   if (!master) {
     return false
   }
+  if ('customized' in master) return master.customized
   if (master.panelSaved) {
     return true
   }
@@ -109,16 +116,16 @@ export function isWorldSettingsCustomized(shardList: ShardListDto): boolean {
 export function buildInstanceStartGuideContext(
   row: Pick<InstanceItem, 'id' | 'name'>,
   cluster: ClusterConfigDto,
-  shardList: ShardListDto,
+  worlds: ShardListDto | ManagedWorldOverview,
 ): InstanceStartGuideContext {
   return {
     instanceId: row.id,
     instanceName: row.name,
     networkMode: cluster.networkMode,
     clusterTokenConfigured: cluster.clusterTokenConfigured,
-    shardEnabled: shardList.clusterShardEnabled,
+    shardEnabled: 'shards' in worlds ? worlds.clusterShardEnabled : worlds.worlds.some(world => world.kind === 'caves' && world.enabled),
     roomCustomized: isRoomSettingsCustomized(cluster),
-    worldCustomized: isWorldSettingsCustomized(shardList),
+    worldCustomized: isWorldSettingsCustomized(worlds),
   }
 }
 

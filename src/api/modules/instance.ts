@@ -104,17 +104,20 @@ export default {
     id,
     ...(options?.autoAllocatePorts ? { autoAllocatePorts: true } : {}),
   }) as Promise<{ data: { taskId?: string } }>,
-  stopInstance: (id: string) => api.post('app/instance/stop', { id }),
+  stopInstance: (id: string, options?: { suppressErrorToast?: boolean }) => api.post('app/instance/stop', { id }, options),
   restartInstance: (id: string, options?: { autoAllocatePorts?: boolean }) => api.post('app/instance/restart', {
     id,
     ...(options?.autoAllocatePorts ? { autoAllocatePorts: true } : {}),
   }) as Promise<{ data: { taskId?: string } }>,
-  deleteInstance: (id: string) => api.post('app/instance/delete', { id }),
+  deleteInstance: (id: string, options?: { suppressErrorToast?: boolean }) => api.post('app/instance/delete', { id }, options),
   getInstanceConnectInfo: (instanceId: string) => api.get('app/instance/connect-info', {
     params: { instanceId },
   }) as Promise<{ data: InstanceConnectInfo }>,
-  getInstanceWorldState: (instanceId: string, shard: 'master' | 'caves' = 'master') => api.get('app/instance/world-state', {
-    params: { instanceId, shard },
+  getInstanceWorldState: (instanceId: string, shard: 'master' | 'caves' = 'master', background = false) => api.get('app/instance/world-state', {
+    params: { instanceId, shard }, suppressErrorToast: background,
+  }) as Promise<{ data: InstanceWorldStateDto }>,
+  getManagedWorldState: (instanceId: string, worldId: string, background = false) => api.get('app/instance/world-state', {
+    params: { instanceId, worldId }, suppressErrorToast: background,
   }) as Promise<{ data: InstanceWorldStateDto }>,
   getInstanceConsoleLogs: (instanceId: string, afterId = 0, stream: InstanceConsoleLogFilter = 'all') => api.get('app/instance/console/logs', {
     params: { instanceId, afterId, stream: stream === 'all' ? undefined : stream },
@@ -135,6 +138,9 @@ export default {
     instanceId,
     command,
     shard,
+  }),
+  sendInstanceWorldConsoleCommand: (instanceId: string, command: string, worldId: string) => api.post('app/instance/console/command', {
+    instanceId, command, worldId,
   }),
   createInstanceConsoleStreamTicket: (instanceId: string) => api.post('app/instance/console/stream-ticket', {
     instanceId,

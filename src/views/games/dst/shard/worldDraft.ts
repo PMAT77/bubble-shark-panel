@@ -1,4 +1,5 @@
-import type { ShardSavePayload, ShardSummaryDto } from '@/api/modules/shard'
+import type { ShardId, ShardSavePayload, ShardSummaryDto } from '@/api/modules/shard'
+import { buildLeveldataOverridesPayload } from './utils/leveldataOverrides'
 
 /** 表单草稿与服务器基线分开保存；已生成世界的种子不属于普通保存。 */
 export interface WorldDraft {
@@ -33,4 +34,20 @@ export function refreshWorldPorts(current: WorldDraft['form'], saved: WorldDraft
     if (current[key] === saved[key]) current[key] = value
     saved[key] = value
   }
+}
+
+export function buildWorldSavePayload(
+  instanceId: string, shard: ShardId, restart: boolean, draft: WorldDraft,
+  persisted: Record<string, string>, generated: boolean,
+): ShardSavePayload {
+  const payload: ShardSavePayload = {
+    instanceId, shard, ...draft.form,
+    worldRuleOverrides: buildLeveldataOverridesPayload(shard, 'rules', draft.rules, persisted),
+    restart,
+  }
+  if (!generated) {
+    payload.worldSeed = draft.seed.trim() || null
+    payload.worldgenOverrides = buildLeveldataOverridesPayload(shard, 'worldgen', draft.worldgen, persisted)
+  }
+  return payload
 }

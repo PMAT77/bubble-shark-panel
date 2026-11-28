@@ -144,84 +144,7 @@ export function runScheduledUpdate(
   const controller = new AbortController()
   const completion = Promise.resolve().then(async (): Promise<ScheduledUpdateResult> => {
     try {
-      return await withInstanceContentOperation(instanceId, async (): Promise<ScheduledUpdateResult> => {
-        const current = await getGameInstanceById(instanceId)
-        if (!current || current.nodeId !== 'local-node' || current.gameCode !== '343050') return { status: 'skipped', message: '实例不存在或不是本地 DST 实例' }
-        if (isInstallJobActive(instanceId) || ['pending_install', 'installing', 'updating'].includes(current.status)
-          || startupIsActive(getStartupSnapshot(instanceId, current.lastStartupReport))) {
-          return { status: 'skipped', message: '实例正在安装、更新或启动，已跳过本次执行' }
-        }
-        if (current.runtimeFailureKind === 'memory_protection' || current.lastStartupReport?.caves.protectionStop) {
-          return { status: 'skipped', message: '实例已内存保护停止，需要用户手动处理' }
-        }
-        let stage = '停止实例'
-        let attempt = 0
-        let stopped = false
-        try {
-          controller.signal.throwIfAborted()
-          await progress('正在停止实例（更新尝试 0/3）')
-          await scheduledUpdateOperations.stop(instanceId)
-          stopped = true
-          const delays = readBrandEnv('BSP_STEAMCMD_INSTALL_RETRY_DELAYS_MS')?.trim()
-            ? loadSteamcmdRuntimeConfig().installRetryDelaysMs : [5000, 10000]
-          let updateSucceeded = false
-          for (attempt = 1; attempt <= 3; attempt++) {
-            controller.signal.throwIfAborted()
-            stage = '更新服务端'
-            await progress(`正在更新服务端（第 ${attempt}/3 次尝试）`)
-            let failure = ''
-            try {
-              const installed = await scheduledUpdateOperations.install(app, instanceId, controller.signal)
-              if (installed.cleanupPending) throw new Error(`更新任务清理未完成：${installed.message}`)
-              if (installed.cancelled) {
-                controller.abort(new Error('更新已取消'))
-                controller.signal.throwIfAborted()
-              }
-              if (installed.ok) { updateSucceeded = true; break }
-              failure = installed.message
-            }
-            catch (error) {
-              if (controller.signal.aborted || /清理未完成|无法确认.*停止/.test(errorMessage(error))) throw error
-              failure = errorMessage(error)
-            }
-            if (attempt === 3) throw new Error(failure)
-            const delayMs = delays[attempt - 1] ?? delays.at(-1) ?? 10000
-            await progress(`第 ${attempt}/3 次更新失败：${failure}；${Math.ceil(delayMs / 1000)} 秒后重试`)
-            await scheduledUpdateOperations.retryDelay(delayMs, controller.signal)
-          }
-          if (!updateSucceeded) throw new Error('更新未完成')
-          controller.signal.throwIfAborted()
-          stage = '更新完成，启动失败'
-          const clearance = await scheduledUpdateOperations.waitForStartClearance(instanceId, controller.signal, {
-            onWait: blockers => progress(`更新完成，等待${blockers.join('、')}结束后启动实例`),
-          })
-          if (!clearance.ok) throw new Error(`启动前等待 SteamCMD 任务结束超时（${clearance.reason}）`)
-          await progress(`更新完成（第 ${attempt}/3 次），正在启动实例`)
-          const accepted = await start(instanceId)
-          if (!accepted.ok || !accepted.taskId) throw new Error(accepted.message ?? '未取得启动任务')
-          const startup = await scheduledUpdateOperations.waitForStartup(instanceId, accepted.taskId, controller.signal)
-          if (startup.status !== 'success' || startup.phase !== 'ready') throw new Error(startup.diagnosis?.message ?? '启动未就绪')
-          controller.signal.throwIfAborted()
-          return { status: 'ok', message: `服务端更新完成，实例已就绪（第 ${attempt}/3 次尝试）` }
-        }
-        catch (error) {
-          let cleanupError = ''
-          try {
-            await scheduledUpdateOperations.cancelInstall(instanceId)
-            await scheduledUpdateOperations.stop(instanceId)
-            stopped = true
-          }
-          catch (cleanup) { stopped = false; cleanupError = `；清理失败：${errorMessage(cleanup)}` }
-          const reason = controller.signal.aborted ? errorMessage(controller.signal.reason) : errorMessage(error)
-          if (stopped) await updateGameInstanceRuntime(instanceId, {
-            status: 'stopped', lastError: reason, lastErrorPhase: stage === '更新服务端' ? 'install' : 'runtime',
-          })
-          return {
-            status: controller.signal.aborted && stopped ? 'skipped' : 'failed', disableTask: true,
-            message: `${stage}：${reason}（更新尝试 ${attempt}/3）；${stopped ? '实例已停止' : '未能确认实例停止'}，任务已停用${cleanupError}`,
-          }
-        }
-      })
+      return await withInstanceContentOperation(instanceId, () => executeScheduledUpdate(app, instanceId, start, progress, controller))
     }
     catch (error) {
       if (error instanceof InstanceContentBusyError) return { status: 'skipped', message: error.message }
@@ -230,6 +153,92 @@ export function runScheduledUpdate(
   }).finally(() => { activeUpdates.delete(instanceId) })
   activeUpdates.set(instanceId, { controller, completion })
   return completion
+}
+
+async function attemptScheduledInstall(app: FastifyInstance, instanceId: string, controller: AbortController): Promise<string | null> {
+  try {
+    const installed = await scheduledUpdateOperations.install(app, instanceId, controller.signal)
+    if (installed.cleanupPending) throw new Error(`更新任务清理未完成：${installed.message}`)
+    if (installed.cancelled) {
+      controller.abort(new Error('更新已取消'))
+      controller.signal.throwIfAborted()
+    }
+    return installed.ok ? null : installed.message
+  }
+  catch (error) {
+    if (controller.signal.aborted || /清理未完成|无法确认.*停止/.test(errorMessage(error))) throw error
+    return errorMessage(error)
+  }
+}
+
+async function restartAfterUpdate(
+  instanceId: string, start: ScheduledUpdateStart, progress: (message: string) => Promise<void>, attempt: number, signal: AbortSignal,
+): Promise<void> {
+  const clearance = await scheduledUpdateOperations.waitForStartClearance(instanceId, signal, {
+    onWait: blockers => progress(`更新完成，等待${blockers.join('、')}结束后启动实例`),
+  })
+  if (!clearance.ok) throw new Error(`启动前等待 SteamCMD 任务结束超时（${clearance.reason}）`)
+  await progress(`更新完成（第 ${attempt}/3 次），正在启动实例`)
+  const accepted = await start(instanceId)
+  if (!accepted.ok || !accepted.taskId) throw new Error(accepted.message ?? '未取得启动任务')
+  const startup = await scheduledUpdateOperations.waitForStartup(instanceId, accepted.taskId, signal)
+  if (startup.status !== 'success' || startup.phase !== 'ready') throw new Error(startup.diagnosis?.message ?? '启动未就绪')
+}
+
+async function executeScheduledUpdate(
+  app: FastifyInstance, instanceId: string, start: ScheduledUpdateStart, progress: (message: string) => Promise<void>, controller: AbortController,
+): Promise<ScheduledUpdateResult> {
+  const current = await getGameInstanceById(instanceId)
+  if (!current || current.nodeId !== 'local-node' || current.gameCode !== '343050') return { status: 'skipped', message: '实例不存在或不是本地 DST 实例' }
+  if (isInstallJobActive(instanceId) || ['pending_install', 'installing', 'updating'].includes(current.status)
+    || startupIsActive(getStartupSnapshot(instanceId, current.lastStartupReport))) {
+    return { status: 'skipped', message: '实例正在安装、更新或启动，已跳过本次执行' }
+  }
+  if (current.runtimeFailureKind === 'memory_protection' || current.lastStartupReport?.caves.protectionStop) {
+    return { status: 'skipped', message: '实例已内存保护停止，需要用户手动处理' }
+  }
+  let stage = '停止实例'
+  let attempt = 0
+  try {
+    controller.signal.throwIfAborted()
+    await progress('正在停止实例（更新尝试 0/3）')
+    await scheduledUpdateOperations.stop(instanceId)
+    const delays = readBrandEnv('BSP_STEAMCMD_INSTALL_RETRY_DELAYS_MS')?.trim()
+      ? loadSteamcmdRuntimeConfig().installRetryDelaysMs : [5000, 10000]
+    for (attempt = 1; attempt <= 3; attempt++) {
+      controller.signal.throwIfAborted()
+      stage = '更新服务端'
+      await progress(`正在更新服务端（第 ${attempt}/3 次尝试）`)
+      const failure = await attemptScheduledInstall(app, instanceId, controller)
+      if (failure === null) break
+      if (attempt === 3) throw new Error(failure)
+      const delayMs = delays[attempt - 1] ?? delays.at(-1) ?? 10000
+      await progress(`第 ${attempt}/3 次更新失败：${failure}；${Math.ceil(delayMs / 1000)} 秒后重试`)
+      await scheduledUpdateOperations.retryDelay(delayMs, controller.signal)
+    }
+    controller.signal.throwIfAborted()
+    stage = '更新完成，启动失败'
+    await restartAfterUpdate(instanceId, start, progress, attempt, controller.signal)
+    controller.signal.throwIfAborted()
+    return { status: 'ok', message: `服务端更新完成，实例已就绪（第 ${attempt}/3 次尝试）` }
+  }
+  catch (error) {
+    let cleanupError = ''
+    try {
+      await scheduledUpdateOperations.cancelInstall(instanceId)
+      await scheduledUpdateOperations.stop(instanceId)
+    }
+    catch (cleanup) { cleanupError = `；清理失败：${errorMessage(cleanup)}` }
+    const stopped = !cleanupError
+    const reason = controller.signal.aborted ? errorMessage(controller.signal.reason) : errorMessage(error)
+    if (stopped) await updateGameInstanceRuntime(instanceId, {
+      status: 'stopped', lastError: reason, lastErrorPhase: stage === '更新服务端' ? 'install' : 'runtime',
+    })
+    return {
+      status: controller.signal.aborted && stopped ? 'skipped' : 'failed', disableTask: true,
+      message: `${stage}：${reason}（更新尝试 ${attempt}/3）；${stopped ? '实例已停止' : '未能确认实例停止'}，任务已停用${cleanupError}`,
+    }
+  }
 }
 
 function errorMessage(error: unknown): string { return error instanceof Error ? error.message : String(error) }

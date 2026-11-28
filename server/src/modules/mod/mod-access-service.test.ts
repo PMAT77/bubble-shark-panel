@@ -78,6 +78,17 @@ it('allows a scoped reader to observe without probing, rejects ungranted instanc
   const write = await app.inject({ method: 'POST', url: '/app/instances/access-instance/mods/download-queue/start', headers: { token }, payload: { retryFailed: false } })
   assert.ok(JSON.parse(write.body).error)
 })
+it('keeps the Mod list and passive access probe errors distinct for a missing installation', async () => {
+  const instanceId = 'missing-install'
+  await createGameInstance({ id: instanceId, nodeId: 'local-node', name: 'Missing', gameCode: '343050', status: 'stopped', installPath: path.join(root, instanceId) })
+  await addUserInstanceGrants('access-reader', [instanceId], null)
+  const url = `/app/instances/${instanceId}/mods`
+  const list = (await app.inject({ url, headers: { token } })).json()
+  const access = (await app.inject({ url: url + '/access-status', headers: { token } })).json()
+  assert.equal(list.error, '实例安装目录不存在，请先完成安装')
+  assert.equal(access.error, '实例安装目录不存在，请先在实例管理中完成安装')
+  assert.equal(fs.existsSync(path.join(root, instanceId)), false)
+})
 it('exposes independent outcomes and safe configuration booleans without credentials', () => {
   const keys = ['BSP_STEAM_HTTP_PROXY', 'BSP_STEAMCMD_HTTP_PROXY', 'BSP_STEAM_RELAY_TOKEN', 'BSP_STEAM_WEBAPI_KEY']
   const saved = keys.map(key => process.env[key])

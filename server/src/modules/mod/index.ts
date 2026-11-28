@@ -446,6 +446,12 @@ function logModReadinessResult(app: FastifyInstance, instanceId: string, result:
  * 所以统一在这里取参数——**不要用正则去切 URL**：`.../mods/install-jobs` 这类
  * 固定段会被误当成实例 ID，那样鉴权就查了一个不存在的实例。
  */
+const MOD_INSTANCE_MESSAGES = {
+  wrongNode: '当前仅支持本地节点实例 Mod 管理',
+  wrongGame: '当前仅支持 DST 实例 Mod 管理',
+  missingInstallPath: '实例安装目录不存在，请先完成安装',
+}
+
 function authorizeModInstance(request: FastifyRequest, permission: PermissionKey) {
   const params = request.params as { instanceId?: string } | undefined
   return authorizeInstance(request, params?.instanceId?.trim() ?? '', permission)
@@ -506,11 +512,7 @@ export function registerModModule(app: FastifyInstance) {
     const readList = async (allowCalibration: boolean) => {
       const resolved = await resolveLocalDstInstance(instanceId, request, {
         ensureClusterDirectory: allowCalibration,
-        messages: {
-          wrongNode: '当前仅支持本地节点实例 Mod 管理',
-          wrongGame: '当前仅支持 DST 实例 Mod 管理',
-          missingInstallPath: '实例安装目录不存在，请先完成安装',
-        },
+        messages: MOD_INSTANCE_MESSAGES,
       })
       if (!resolved.ok) return resolved.error
       if (allowCalibration) {
@@ -543,13 +545,7 @@ export function registerModModule(app: FastifyInstance) {
       return businessError('请求参数无效', request)
     }
     const instanceId = parsedParams.data.instanceId
-    const resolved = await resolveLocalDstInstance(instanceId, request, {
-      messages: {
-        wrongNode: '当前仅支持本地节点实例 Mod 管理',
-        wrongGame: '当前仅支持 DST 实例 Mod 管理',
-        missingInstallPath: '实例安装目录不存在，请先完成安装',
-      },
-    })
+    const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })
     if (!resolved.ok) {
       return resolved.error
     }
@@ -590,13 +586,7 @@ export function registerModModule(app: FastifyInstance) {
     if (!workshopId) {
       return businessError('创意工坊 ID 不能为空', request)
     }
-    const resolved = await resolveLocalDstInstance(instanceId, request, {
-      messages: {
-        wrongNode: '当前仅支持本地节点实例 Mod 管理',
-        wrongGame: '当前仅支持 DST 实例 Mod 管理',
-        missingInstallPath: '实例安装目录不存在，请先完成安装',
-      },
-    })
+    const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })
     if (!resolved.ok) {
       return resolved.error
     }
@@ -630,13 +620,7 @@ export function registerModModule(app: FastifyInstance) {
       return businessError('请求参数无效', request)
     }
     const instanceId = parsedParams.data.instanceId
-    const resolved = await resolveLocalDstInstance(instanceId, request, {
-      messages: {
-        wrongNode: '当前仅支持本地节点实例 Mod 管理',
-        wrongGame: '当前仅支持 DST 实例 Mod 管理',
-        missingInstallPath: '实例安装目录不存在，请先完成安装',
-      },
-    })
+    const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })
     if (!resolved.ok) {
       return resolved.error
     }
@@ -673,13 +657,7 @@ export function registerModModule(app: FastifyInstance) {
       return businessError('请求参数无效', request)
     }
     const instanceId = parsedParams.data.instanceId
-    const resolved = await resolveLocalDstInstance(instanceId, request, {
-      messages: {
-        wrongNode: '当前仅支持本地节点实例 Mod 管理',
-        wrongGame: '当前仅支持 DST 实例 Mod 管理',
-        missingInstallPath: '实例安装目录不存在，请先完成安装',
-      },
-    })
+    const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })
     if (!resolved.ok) {
       return resolved.error
     }
@@ -712,13 +690,7 @@ export function registerModModule(app: FastifyInstance) {
       return businessError('请求参数无效', request)
     }
     const instanceId = parsedParams.data.instanceId
-    const resolved = await resolveLocalDstInstance(instanceId, request, {
-      messages: {
-        wrongNode: '当前仅支持本地节点实例 Mod 管理',
-        wrongGame: '当前仅支持 DST 实例 Mod 管理',
-        missingInstallPath: '实例安装目录不存在，请先完成安装',
-      },
-    })
+    const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })
     if (!resolved.ok) {
       return resolved.error
     }
@@ -774,13 +746,7 @@ export function registerModModule(app: FastifyInstance) {
     }
     const instanceId = parsedParams.data.instanceId
     const workshopId = parsedParams.data.workshopId
-    const resolved = await resolveLocalDstInstance(instanceId, request, {
-      messages: {
-        wrongNode: '当前仅支持本地节点实例 Mod 管理',
-        wrongGame: '当前仅支持 DST 实例 Mod 管理',
-        missingInstallPath: '实例安装目录不存在，请先完成安装',
-      },
-    })
+    const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })
     if (!resolved.ok) {
       return resolved.error
     }
@@ -802,13 +768,7 @@ export function registerModModule(app: FastifyInstance) {
       return businessError('请求参数无效', request)
     }
     const instanceId = parsedParams.data.instanceId
-    const resolved = await resolveLocalDstInstance(instanceId, request, {
-      messages: {
-        wrongNode: '当前仅支持本地节点实例 Mod 管理',
-        wrongGame: '当前仅支持 DST 实例 Mod 管理',
-        missingInstallPath: '实例安装目录不存在，请先完成安装',
-      },
-    })
+    const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })
     if (!resolved.ok) {
       return resolved.error
     }
@@ -840,13 +800,7 @@ export function registerModModule(app: FastifyInstance) {
       return businessError('请求参数无效', request)
     }
     const instanceId = parsedParams.data.instanceId
-    const resolved = await resolveLocalDstInstance(instanceId, request, {
-      messages: {
-        wrongNode: '当前仅支持本地节点实例 Mod 管理',
-        wrongGame: '当前仅支持 DST 实例 Mod 管理',
-        missingInstallPath: '实例安装目录不存在，请先完成安装',
-      },
-    })
+    const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })
     if (!resolved.ok) {
       return resolved.error
     }
@@ -880,13 +834,7 @@ export function registerModModule(app: FastifyInstance) {
     const parsedBody = modDownloadQueueStartSchema.safeParse(request.body ?? {})
     if (!parsedBody.success) return businessError('请求参数无效', request)
     const instanceId = parsedParams.data.instanceId
-    const resolved = await resolveLocalDstInstance(instanceId, request, {
-      messages: {
-        wrongNode: '当前仅支持本地节点实例 Mod 管理',
-        wrongGame: '当前仅支持 DST 实例 Mod 管理',
-        missingInstallPath: '实例安装目录不存在，请先完成安装',
-      },
-    })
+    const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })
     if (!resolved.ok) {
       return resolved.error
     }
@@ -909,13 +857,7 @@ export function registerModModule(app: FastifyInstance) {
       return businessError('请求参数无效', request)
     }
     const instanceId = parsedParams.data.instanceId
-    const resolved = await resolveLocalDstInstance(instanceId, request, {
-      messages: {
-        wrongNode: '当前仅支持本地节点实例 Mod 管理',
-        wrongGame: '当前仅支持 DST 实例 Mod 管理',
-        missingInstallPath: '实例安装目录不存在，请先完成安装',
-      },
-    })
+    const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })
     if (!resolved.ok) {
       return resolved.error
     }
@@ -940,13 +882,7 @@ export function registerModModule(app: FastifyInstance) {
       return businessError('请求参数无效', request)
     }
     const instanceId = parsedParams.data.instanceId
-    const resolved = await resolveLocalDstInstance(instanceId, request, {
-      messages: {
-        wrongNode: '当前仅支持本地节点实例 Mod 管理',
-        wrongGame: '当前仅支持 DST 实例 Mod 管理',
-        missingInstallPath: '实例安装目录不存在，请先完成安装',
-      },
-    })
+    const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })
     if (!resolved.ok) {
       return resolved.error
     }
@@ -972,13 +908,7 @@ export function registerModModule(app: FastifyInstance) {
     }
     const instanceId = parsedParams.data.instanceId
     const modId = parsedParams.data.modId
-    const resolved = await resolveLocalDstInstance(instanceId, request, {
-      messages: {
-        wrongNode: '当前仅支持本地节点实例 Mod 管理',
-        wrongGame: '当前仅支持 DST 实例 Mod 管理',
-        missingInstallPath: '实例安装目录不存在，请先完成安装',
-      },
-    })
+    const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })
     if (!resolved.ok) {
       return resolved.error
     }
@@ -1027,13 +957,7 @@ export function registerModModule(app: FastifyInstance) {
       return businessError('请求参数无效', request)
     }
     const instanceId = parsedParams.data.instanceId
-    const resolved = await resolveLocalDstInstance(instanceId, request, {
-      messages: {
-        wrongNode: '当前仅支持本地节点实例 Mod 管理',
-        wrongGame: '当前仅支持 DST 实例 Mod 管理',
-        missingInstallPath: '实例安装目录不存在，请先完成安装',
-      },
-    })
+    const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })
     if (!resolved.ok) {
       return resolved.error
     }
@@ -1073,13 +997,7 @@ export function registerModModule(app: FastifyInstance) {
     }
     const instanceId = parsedParams.data.instanceId
     const workshopId = parsedParams.data.modId
-    const resolved = await resolveLocalDstInstance(instanceId, request, {
-      messages: {
-        wrongNode: '当前仅支持本地节点实例 Mod 管理',
-        wrongGame: '当前仅支持 DST 实例 Mod 管理',
-        missingInstallPath: '实例安装目录不存在，请先完成安装',
-      },
-    })
+    const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })
     if (!resolved.ok) {
       return resolved.error
     }
@@ -1106,13 +1024,7 @@ export function registerModModule(app: FastifyInstance) {
     }
     const instanceId = parsedParams.data.instanceId
     const workshopId = parsedParams.data.modId
-    const resolved = await resolveLocalDstInstance(instanceId, request, {
-      messages: {
-        wrongNode: '当前仅支持本地节点实例 Mod 管理',
-        wrongGame: '当前仅支持 DST 实例 Mod 管理',
-        missingInstallPath: '实例安装目录不存在，请先完成安装',
-      },
-    })
+    const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })
     if (!resolved.ok) {
       return resolved.error
     }
@@ -1151,13 +1063,7 @@ export function registerModModule(app: FastifyInstance) {
     }
     const instanceId = parsedParams.data.instanceId
     const modId = parsedParams.data.modId
-    const resolved = await resolveLocalDstInstance(instanceId, request, {
-      messages: {
-        wrongNode: '当前仅支持本地节点实例 Mod 管理',
-        wrongGame: '当前仅支持 DST 实例 Mod 管理',
-        missingInstallPath: '实例安装目录不存在，请先完成安装',
-      },
-    })
+    const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })
     if (!resolved.ok) {
       return resolved.error
     }

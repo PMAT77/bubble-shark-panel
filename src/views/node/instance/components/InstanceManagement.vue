@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { PermissionKey } from '../../../../../shared/constants/permissions'
 import type { DataTableColumns, DataTableRowKey, FormInst, FormRules } from 'naive-ui'
-import type { CreateInstancePayload, InstallableGameItem, InstanceItem, InstanceStatus, InstanceStatusCounts, InstanceUpdateCheckJobPayload } from '@/api/modules/instance'
+import type { CreateInstancePayload, InstallableGameItem, InstanceItem, InstanceListQuery, InstanceStatus, InstanceStatusCounts, InstanceUpdateCheckJobPayload } from '@/api/modules/instance'
 import type { NodeListItem } from '@/api/modules/node'
 import type { NotificationReactive } from 'naive-ui'
 import type { DropdownOption } from 'naive-ui'
@@ -265,13 +265,12 @@ const statusCounts = ref<InstanceStatusCounts>({
 })
 
 /** 拉取统计卡计数（跟随节点/关键词范围，刻意不含状态筛选） */
-async function fetchStatusCounts(generation = fetchGeneration) {
+async function fetchStatusCounts({ nodeId, keyword }: InstanceListQuery, generation: number) {
   try {
-    const res = await apiInstance.getInstanceStatusCounts({
-      nodeId: selectedNodeId.value !== 'all' ? selectedNodeId.value : undefined,
-      keyword: keywordFilter.value.trim() || undefined,
-    })
-    if (generation === fetchGeneration) statusCounts.value = res.data && typeof res.data === 'object' ? res.data : statusCounts.value
+    const res = await apiInstance.getInstanceStatusCounts({ nodeId, keyword })
+    if (generation === fetchGeneration && res.data && typeof res.data === 'object') {
+      statusCounts.value = res.data
+    }
   }
   catch {
     // 全局拦截器已提示错误原因；失败时保留旧计数
@@ -753,7 +752,7 @@ function closeCreateModal() {
 
 const {
   dirBrowseVisible, dirBrowseLoading, dirBrowsePath, dirBrowseParentPath, dirBrowseItems,
-  dirBrowseError, canApplyBrowseDirectory, openDirectoryBrowser: browseInstallPath, closeDirectoryBrowser,
+  dirBrowseError, isRootBrowsePath, canApplyBrowseDirectory, openDirectoryBrowser: browseInstallPath, closeDirectoryBrowser,
   enterBrowseDirectory, goBrowseParentDirectory, applyBrowseDirectory,
 } = useInstallDirectoryBrowser(toRef(createForm, 'installPath'), apiSystem.getDirectoryList)
 
@@ -915,12 +914,16 @@ async function fetchInstances(options?: { silent?: boolean }) {
   if (instanceRequest && instanceRequestKey === key) return instanceRequest
   const generation = ++fetchGeneration
   instanceRequestKey = key
+  instanceRequest = loadInstanceList(query, generation)
+  return instanceRequest
+}
+
+async function loadInstanceList(query: InstanceListQuery, generation: number) {
   const filtered = Boolean(query.nodeId || query.status || query.keyword)
-  instanceRequest = (async () => {
   try {
     const [res, , full] = await Promise.all([
       apiInstance.getInstanceList(query),
-      fetchStatusCounts(generation),
+      fetchStatusCounts(query, generation),
       filtered && installNotifyPendingIds.size ? apiInstance.getInstanceList() : Promise.resolve(null),
     ])
     if (generation !== fetchGeneration) return
@@ -940,8 +943,6 @@ async function fetchInstances(options?: { silent?: boolean }) {
       instanceRequest = undefined
     }
   }
-  })()
-  return instanceRequest
 }
 
 /** 关键词搜索：触发列表刷新 */

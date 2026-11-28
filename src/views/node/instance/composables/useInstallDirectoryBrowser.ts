@@ -93,7 +93,7 @@ export function useInstallDirectoryBrowser(
 
   return {
     dirBrowseVisible, dirBrowseLoading, dirBrowsePath, dirBrowseParentPath, dirBrowseItems,
-    dirBrowseError, canApplyBrowseDirectory, openDirectoryBrowser, closeDirectoryBrowser,
+    dirBrowseError, isRootBrowsePath, canApplyBrowseDirectory, openDirectoryBrowser, closeDirectoryBrowser,
     enterBrowseDirectory, goBrowseParentDirectory, applyBrowseDirectory,
   }
 }

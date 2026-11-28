@@ -43,4 +43,3 @@ it('shares a release check, caches the complete runtime status and allows a fres
     if (mode === 'native') assert.equal(result.updateKind, 'newer')
   }
 })
-

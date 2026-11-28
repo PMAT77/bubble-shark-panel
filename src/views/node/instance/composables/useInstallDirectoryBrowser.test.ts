@@ -30,4 +30,3 @@ it('falls back to locations, prevents selecting roots and keeps a failed directo
   assert.equal(installPath.value, '/qa')
   assert.equal(browser.dirBrowseVisible.value, false)
 })
-

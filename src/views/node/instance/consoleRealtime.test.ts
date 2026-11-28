@@ -69,4 +69,3 @@ it('drops stale tickets and events, reconnects once and stops both polling inter
   t.mock.timers.tick(30000)
   assert.deepEqual([tickets.length, logs, info], [3, 6, 1])
 })
-

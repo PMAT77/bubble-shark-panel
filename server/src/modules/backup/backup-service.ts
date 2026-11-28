@@ -23,7 +23,7 @@ import {
   newBackupId,
   updateBackupStatus,
 } from '../../shared/db/index'
-import type { DbBackup, DbBackupKind } from '../../shared/db/index'
+import type { DbBackup, DbBackupKind, DbGameInstance } from '../../shared/db/index'
 import { resolveDefaultInstanceInstallPath } from '../instance/container-lifecycle'
 import { InstanceArchiveBusyError, withInstanceArchiveOperationLock } from './archive-lock'
 
@@ -320,32 +320,7 @@ async function restoreInstanceBackupLocked(
   }
 
   try {
-    const cluster = path.join(prepared, DST_CONF_DIR, DST_CLUSTER_NAME)
-    const worlds = readArchiveWorlds(cluster)
-    await assertInstanceRuntimeStopped(instanceId, worlds.worlds.map(world => world.id))
-    await assertArchivePortsAvailable(cluster, instance)
-    const primary = worlds.worlds.find(world => world.role === 'master')
-    const ini = primary && path.join(cluster, primary.directory, 'server.ini')
-    const gamePort = ini && fs.existsSync(ini) ? readServerIni(fs.readFileSync(ini, 'utf8')).serverPort : instance.gamePort
-    const transaction = await beginContentTransaction(instanceId, installPath)
-    try {
-      const previous = new Map((await listInstanceMods(instanceId)).map(mod => [mod.workshopId, mod]))
-      const mods = readArchiveMods(cluster).map((mod, index) => {
-        const present = isDstWorkshopModPresent(installPath, mod.workshopId)
-        return makeModRecord(instanceId, mod.workshopId, { ...previous.get(mod.workshopId), enabled: mod.enabled, loadOrder: index,
-          config: JSON.stringify(mod.configurationOptions), installStatus: present ? 'ready' : 'pending', downloadIntent: null,
-          installError: present ? null : '备份不包含 Mod 文件，请在 Mod 页面补齐' })
-      })
-      await transaction.prepareDirectory(prepared, storageRoot)
-      transaction.apply()
-      replaceInstanceModRecords(instanceId, mods, gamePort ?? instance.gamePort, null)
-      transaction.commit()
-    }
-    catch (error) {
-      try { transaction.rollback(rollbackContentSnapshot) }
-      catch { markContentRecoveryFailed(instanceId, true) }
-      throw error
-    }
+    await restorePreparedStorage(instance, prepared, storageRoot)
   }
   catch (error) {
     fs.rmSync(stagingRoot, { recursive: true, force: true })
@@ -359,6 +334,37 @@ async function restoreInstanceBackupLocked(
   await enforceBackupRetention(app, instanceId, settings.perInstanceRetention, safetyBackup ? [safetyBackup.id] : [])
   app?.log.info({ instanceId, backupId }, '实例存档恢复完成')
   return { ok: true, safetyBackup }
+}
+
+async function restorePreparedStorage(instance: DbGameInstance, prepared: string, storageRoot: string): Promise<void> {
+  const instanceId = instance.id
+  const installPath = path.dirname(storageRoot)
+  const cluster = path.join(prepared, DST_CONF_DIR, DST_CLUSTER_NAME)
+  const worlds = readArchiveWorlds(cluster)
+  await assertInstanceRuntimeStopped(instanceId, worlds.worlds.map(world => world.id))
+  await assertArchivePortsAvailable(cluster, instance)
+  const primary = worlds.worlds.find(world => world.role === 'master')
+  const ini = primary && path.join(cluster, primary.directory, 'server.ini')
+  const gamePort = ini && fs.existsSync(ini) ? readServerIni(fs.readFileSync(ini, 'utf8')).serverPort : instance.gamePort
+  const transaction = await beginContentTransaction(instanceId, installPath)
+  try {
+    const previous = new Map((await listInstanceMods(instanceId)).map(mod => [mod.workshopId, mod]))
+    const mods = readArchiveMods(cluster).map((mod, index) => {
+      const present = isDstWorkshopModPresent(installPath, mod.workshopId)
+      return makeModRecord(instanceId, mod.workshopId, { ...previous.get(mod.workshopId), enabled: mod.enabled, loadOrder: index,
+        config: JSON.stringify(mod.configurationOptions), installStatus: present ? 'ready' : 'pending', downloadIntent: null,
+        installError: present ? null : '备份不包含 Mod 文件，请在 Mod 页面补齐' })
+    })
+    await transaction.prepareDirectory(prepared, storageRoot)
+    transaction.apply()
+    replaceInstanceModRecords(instanceId, mods, gamePort ?? instance.gamePort, null)
+    transaction.commit()
+  }
+  catch (error) {
+    try { transaction.rollback(rollbackContentSnapshot) }
+    catch { markContentRecoveryFailed(instanceId, true) }
+    throw error
+  }
 }
 
 export { RETENTION_KINDS }

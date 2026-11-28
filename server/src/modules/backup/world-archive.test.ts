@@ -9,6 +9,7 @@ import { resolveClusterRoot } from '../../infra/game-adapter/dst/shard-layout'
 import { buildServerIni, readServerIni } from '../../infra/game-adapter/dst/server-ini'
 import { buildWorldgenOverride } from '../../infra/game-adapter/dst/worldgen-override'
 import { inspectMigrationContents, writeMigrationBundle, readMigrationBundle } from '../../infra/game-adapter/dst/migration-bundle'
+import { readArchiveMods } from '../../infra/game-adapter/dst/world-archive'
 import { extractArchive } from '../../infra/backup/archive'
 import { getContainerRuntime, buildShardContainerName, type ContainerRef } from '../../infra/container'
 import { instanceConsoleLogStore as logs } from '../../shared/instance-runtime/console-log-store'
@@ -270,4 +271,14 @@ it('rejects a bundle whose world Mod configuration disagrees with its migration 
   const cluster = path.join(extracted, 'Cluster_7')
   for (const world of worlds.filter(world => world.enabled)) fs.writeFileSync(path.join(cluster, world.directory, 'modoverrides.lua'), 'return {["workshop-123"]={enabled=true,configuration_options={option="changed"}}}')
   await assert.rejects(readMigrationBundle(cluster), /迁移元数据与世界 Mod 配置不一致/)
+})
+
+it('compares enabled world Mods independently of order and restores the primary load order', () => {
+  const source = sourceCluster()
+  const entry = (id: string) => '["workshop-' + id + '"]={enabled=true}'
+  for (const world of worlds.filter(world => world.enabled)) {
+    const ids = world.role === 'master' ? ['9', '2'] : ['2', '9']
+    fs.writeFileSync(path.join(source, world.directory, 'modoverrides.lua'), 'return {' + ids.map(entry).join(',') + '}')
+  }
+  assert.deepEqual(readArchiveMods(source).map(mod => mod.workshopId), ['9', '2'])
 })

@@ -18,28 +18,33 @@ function normalize(value: unknown): string {
   return JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item)
 }
 
+function readWorldMods(clusterRoot: string, directory: string, strict: boolean) {
+  return parseModOverridesEntries(path.join(clusterRoot, directory, 'modoverrides.lua'), { strict })
+    .filter(entry => !isWorldSeedModId(entry.workshopId))
+}
+
 /** 首版 Mod 为实例级；有差异时报告，不能在导入或再次导出时悄悄覆盖。 */
 export function readArchiveMods(clusterRoot: string) {
   const registry = readArchiveWorlds(clusterRoot)
-  const entries = (directory: string) => parseModOverridesEntries(path.join(clusterRoot, directory, 'modoverrides.lua'), { strict: registry.source === 'manifest' }).filter(entry => !isWorldSeedModId(entry.workshopId))
-  if (registry.source === 'legacy') return entries('Master').length ? entries('Master') : entries('Caves')
-  return readMatchingWorldMods(clusterRoot, registry.worlds.filter(world => world.enabled))
+  if (registry.source === 'manifest') return readMatchingWorldMods(clusterRoot, registry.worlds.filter(world => world.enabled))
+  const masterMods = readWorldMods(clusterRoot, 'Master', false)
+  return masterMods.length ? masterMods : readWorldMods(clusterRoot, 'Caves', false)
 }
 
 export function readMatchingWorldMods(clusterRoot: string, worlds: WorldDefinition[]) {
-  const entries = (directory: string) => parseModOverridesEntries(path.join(clusterRoot, directory, 'modoverrides.lua'), { strict: true }).filter(entry => !isWorldSeedModId(entry.workshopId))
   const primary = worlds.find(world => world.role === 'master')!
-  const mods = entries(primary.directory)
-  const signature = (directory: string) => normalize(entries(directory).sort((a, b) => a.workshopId.localeCompare(b.workshopId)))
-  const expected = signature(primary.directory)
-  const different = worlds.filter(world => signature(world.directory) !== expected)
+  const mods = readWorldMods(clusterRoot, primary.directory, true)
+  const signature = (entries: typeof mods) => normalize([...entries].sort((a, b) => a.workshopId.localeCompare(b.workshopId)))
+  const expected = signature(mods)
+  const different = worlds.filter(world => world !== primary && signature(readWorldMods(clusterRoot, world.directory, true)) !== expected)
   if (different.length) throw new Error(`世界 Mod 配置存在差异：${different.map(world => world.displayName).join('、')}；请先核对，迁移不会自动覆盖这些差异`)
   return mods
 }
 
 export function assertArchiveModManifest(clusterRoot: string, mods: Array<{ workshopId: string, enabled: boolean, configurationOptions: unknown }>): void {
-  if (readArchiveWorlds(clusterRoot).source !== 'manifest') return
-  for (const source of readArchiveMods(clusterRoot)) {
+  const registry = readArchiveWorlds(clusterRoot)
+  if (registry.source !== 'manifest') return
+  for (const source of readMatchingWorldMods(clusterRoot, registry.worlds.filter(world => world.enabled))) {
     const declared = mods.find(mod => mod.workshopId === source.workshopId)
     if (!declared || declared.enabled !== source.enabled || normalize(declared.configurationOptions) !== normalize(source.configurationOptions)) throw new Error(`迁移元数据与世界 Mod 配置不一致：${source.workshopId}`)
   }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { downloadBlob } from '@/utils/downloadBlob'
 import WorldMaintenancePanel from '@/components/WorldMaintenancePanel.vue'
 import { createConsoleLogBuffer } from './consoleLogBuffer'
 import type { InstanceConnectInfo, InstanceConsoleLogFilter, InstanceConsoleLogLine, InstanceItem, InstanceMaintenancePushLog } from '@/api/modules/instance'
@@ -578,12 +579,7 @@ async function downloadLogs() {
   logDownloading.value = true
   try {
     const { data } = await apiInstance.downloadInstanceConsoleLog(instanceId.value)
-    const url = URL.createObjectURL(data)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `${instanceName.value || instanceId.value}-console.log`
-    link.click()
-    URL.revokeObjectURL(url)
+    downloadBlob(data, `${instanceName.value || instanceId.value}-console.log`)
   }
   catch {
     faToast.error('下载日志失败：实例还没启动过，或日志文件已被清理')

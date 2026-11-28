@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { downloadBlob } from '@/utils/downloadBlob'
 import type { InstanceInstallLogPayload } from '@/api/modules/instance'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import apiInstance from '@/api/modules/instance'
@@ -125,12 +126,7 @@ async function downloadLog() {
   downloading.value = true
   try {
     const { data } = await apiInstance.downloadInstanceInstallLog(props.instanceId)
-    const url = URL.createObjectURL(data)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `${props.instanceName || props.instanceId}-install.log`
-    link.click()
-    URL.revokeObjectURL(url)
+    downloadBlob(data, `${props.instanceName || props.instanceId}-install.log`)
   }
   catch { fetchError.value = '安装日志下载失败，请刷新后重试。' }
   finally { downloading.value = false }

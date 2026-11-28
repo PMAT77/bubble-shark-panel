@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { downloadBlob } from '@/utils/downloadBlob'
 import type { InstanceFileEntry, InstanceKeyFile } from '@/api/modules/instanceFile'
 import {
   NAlert,
@@ -218,12 +219,7 @@ async function downloadEntry(entry: InstanceFileEntry) {
   busy.value = true
   try {
     const { data } = await apiInstanceFile.downloadFile(props.instanceId, entry.path)
-    const url = URL.createObjectURL(data)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = entry.name
-    link.click()
-    URL.revokeObjectURL(url)
+    downloadBlob(data, entry.name)
   }
   catch {
     message.error('下载失败：文件可能已被移动或属于敏感文件。')

@@ -486,6 +486,22 @@ describe('mod-download-service', () => {
     assert.equal(upsertCalls.length, 0)
   })
 
+  it('only the single ready shortcut places existing files into the UGC layout', async () => {
+    installDbHooks()
+    const instanceId = 'ready-shortcuts'
+    const installPath = createInstallPath()
+    const ids = ['8091', '8092']
+    for (const id of ids) writeWorkshopMod(installPath, id)
+    listedMods = ids.map(workshopId => createMockMod({ instanceId, workshopId, name: workshopId }))
+    const single = await enqueueModDownload({ instanceId, installPath, payload: { workshopId: '8091' } })
+    const [batch] = await enqueueModDownloads({ instanceId, installPath, payloads: [{ workshopId: '8092' }] })
+    assert.equal(single.status, 'success')
+    assert.equal(batch?.status, 'success')
+    assert.equal(fs.existsSync(path.join(resolveDstUgcModDir(installPath, 'Master', '8091'), 'modinfo.lua')), true)
+    assert.equal(fs.existsSync(path.join(resolveDstUgcModDir(installPath, 'Master', '8092'), 'modinfo.lua')), false)
+    assert.deepEqual(upsertCalls, [])
+  })
+
   it('force re-downloads a ready mod even when files already exist', async () => {
     installDbHooks()
     const installPath = createInstallPath()

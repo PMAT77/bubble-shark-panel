@@ -1278,6 +1278,34 @@ async function prepareRequestedItems(instanceId: string, installPath: string, it
   return ordered.order.map(workshopId => explicit.get(workshopId) ?? { workshopId, force: false, source: 'backfill' as const })
 }
 
+async function registerRequestedDownload(
+  input: ModDownloadJobInput, downloadIds: string[], previousStatus: DbInstanceMod['installStatus'] | undefined,
+): Promise<ModDownloadQueueItem[]> {
+  const workshopId = input.payload.workshopId.trim()
+  if (previousStatus === 'failed') {
+    await patchMod(input.instanceId, workshopId, {
+      installStatus: 'pending',
+      installError: null,
+      retryCount: 0,
+      nextRetryAt: null,
+    })
+  }
+
+  await upsertPendingModRecord(input)
+  for (const id of downloadIds.filter(id => id !== workshopId)) {
+    const existing = await getInstanceModByWorkshopIdFn(input.instanceId, id)
+    if (existing?.installStatus === 'ready') continue
+    await upsertPendingModRecord({ ...input, force: false, payload: { workshopId: id, enabled: existing?.enabled ?? true } })
+  }
+  beginJobRecords(input.instanceId, [workshopId])
+  return downloadIds.map(id => ({
+    workshopId: id,
+    force: id === workshopId && input.force === true,
+    source: 'user',
+    payload: id === workshopId ? input.payload : undefined,
+  }))
+}
+
 export async function enqueueModDownload(input: ModDownloadJobInput): Promise<ModInstallJobDto> {
   const workshopId = input.payload.workshopId.trim()
   const downloadIds = collectDownloadWorkshopIds(input.payload)
@@ -1303,28 +1331,7 @@ export async function enqueueModDownload(input: ModDownloadJobInput): Promise<Mo
     }
   }
 
-  if (existingMod?.installStatus === 'failed') {
-    await patchMod(input.instanceId, workshopId, {
-      installStatus: 'pending',
-      installError: null,
-      retryCount: 0,
-      nextRetryAt: null,
-    })
-  }
-
-  await upsertPendingModRecord({ ...input, force })
-  for (const id of downloadIds.filter(id => id !== workshopId)) {
-    const existing = await getInstanceModByWorkshopIdFn(input.instanceId, id)
-    if (existing?.installStatus === 'ready') continue
-    await upsertPendingModRecord({ ...input, force: false, payload: { workshopId: id, enabled: existing?.enabled ?? true } })
-  }
-  beginJobRecords(input.instanceId, [workshopId])
-  const head: ModDownloadQueueItem[] = downloadIds.map(id => ({
-    workshopId: id,
-    force: id === workshopId && force,
-    source: 'user' as const,
-    payload: id === workshopId ? input.payload : undefined,
-  }))
+  const head = await registerRequestedDownload({ ...input, force }, downloadIds, existingMod?.installStatus)
   await startModDownloadQueue({
     instanceId: input.instanceId,
     installPath: input.installPath,
@@ -1367,34 +1374,10 @@ export async function enqueueModDownloads(input: {
       jobs.push(await resolveReadyWithoutQueue(input.instanceId, workshopId))
       continue
     }
-    if (existingMod?.installStatus === 'failed') {
-      await patchMod(input.instanceId, workshopId, {
-        installStatus: 'pending',
-        installError: null,
-        retryCount: 0,
-        nextRetryAt: null,
-      })
-    }
-    await upsertPendingModRecord({
-      instanceId: input.instanceId,
-      installPath: input.installPath,
-      payload,
-      force,
-    })
-    for (const id of downloadIds.filter(id => id !== workshopId)) {
-      const existing = await getInstanceModByWorkshopIdFn(input.instanceId, id)
-      if (existing?.installStatus === 'ready') continue
-      await upsertPendingModRecord({ ...input, force: false, payload: { workshopId: id, enabled: existing?.enabled ?? true } })
-    }
-    beginJobRecords(input.instanceId, [workshopId])
-    for (const id of downloadIds) {
-      head.push({
-        workshopId: id,
-        force: id === workshopId && force,
-        source: 'user',
-        payload: id === workshopId ? payload : undefined,
-      })
-    }
+    const items = await registerRequestedDownload({
+      instanceId: input.instanceId, installPath: input.installPath, payload, force,
+    }, downloadIds, existingMod?.installStatus)
+    for (const item of items) head.push(item)
     jobs.push(getModInstallJob(input.instanceId, workshopId))
   }
   if (head.length > 0) {

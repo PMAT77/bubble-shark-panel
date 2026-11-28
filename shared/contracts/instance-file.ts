@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { instanceIdSchema } from './instance'
+import { instanceIdSchema } from './instance-id'
 
 /** 实例目录内的相对路径（API 与界面统一用相对路径，不暴露宿主绝对路径） */
 export const instanceRelativePathSchema = z.string().max(1024)

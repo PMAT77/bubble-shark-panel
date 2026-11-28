@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { instanceIdSchema } from './instance'
+import { instanceIdSchema } from './instance-id'
 
 export type ModInstanceStatus = 'pending_install' | 'running' | 'stopped' | 'installing' | 'error'
 

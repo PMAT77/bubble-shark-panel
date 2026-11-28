@@ -1,6 +1,6 @@
 /** 实例维护公告草稿 */
 import { z } from 'zod'
-import { instanceIdSchema } from './instance'
+import { instanceIdSchema } from './instance-id'
 
 export interface InstanceMaintenanceDraftDto {
   message: string

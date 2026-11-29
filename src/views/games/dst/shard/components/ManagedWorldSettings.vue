@@ -55,6 +55,26 @@ watch(() => props.initial, value => {
 })
 const world = computed(() => data.value.worlds.find(world => world.id === selected.value))
 const draft = computed(() => drafts.value[selected.value])
+const configurationIssueSignature = computed(() => JSON.stringify(world.value?.configurationIssues ?? []))
+const configurationIssueDismissalKey = computed(() => world.value
+  ? `bsp:dst-world-config-issue-dismissed:${data.value.instanceId}:${world.value.id}`
+  : '')
+const configurationIssueDismissed = ref(false)
+watch([configurationIssueDismissalKey, configurationIssueSignature], ([key, signature]) => {
+  if (!key || signature === '[]') {
+    configurationIssueDismissed.value = false
+    return
+  }
+  try { configurationIssueDismissed.value = localStorage.getItem(key) === signature }
+  catch { configurationIssueDismissed.value = false }
+}, { immediate: true })
+function dismissConfigurationIssue() {
+  configurationIssueDismissed.value = true
+  const key = configurationIssueDismissalKey.value
+  if (!key) return
+  try { localStorage.setItem(key, configurationIssueSignature.value) }
+  catch { /* 当前页面仍允许关闭，浏览器存储不可用时不持久化。 */ }
+}
 const seedPending = computed(() => !!world.value?.worldGenerated && (draft.value?.seed !== saved.value[selected.value]?.seed
   || world.value.worldSeed !== null && world.value.worldSeed !== world.value.currentWorldSeed))
 const options = computed(() => data.value.worlds.map(world => ({ value: world.id, label: `${worldNameLabel(world)}${dirty(world.id) ? ' *' : ''}${!world.enabled ? '（已停用）' : ''}${!world.configurationEditable ? '（只读）' : ''}` })))
@@ -174,7 +194,7 @@ onActivated(refreshSelectedSeed)
       <span v-if="currentState" class="text-sm">{{ currentState }}</span>
     </div>
     <template v-if="world && draft">
-      <NAlert v-if="world.configurationIssues.length" type="warning" :bordered="false">
+      <NAlert v-if="world.configurationIssues.length && !configurationIssueDismissed" type="warning" :bordered="false" closable @close="dismissConfigurationIssue">
         <p>此世界包含面板暂不支持安全编辑的配置，已设为只读；原配置文件保持不变。</p>
         <ul class="mt-2 list-disc space-y-1 pl-5">
           <li v-for="issue in world.configurationIssues" :key="`${issue.file}:${issue.key ?? ''}:${issue.reason}`">{{ configIssueLabel(issue) }}</li>

@@ -3,8 +3,8 @@ import { assertInstanceRuntimeStopped } from '../../infra/container/instance-sto
 import path from 'node:path'
 import type { DbGameInstance } from '../../shared/db/types'
 import type { ImportSaveToInstanceOptions, ImportSaveToInstanceResult } from './import-service'
-import { resolveTargetShardPorts, rewriteStagedServerIni, alignClusterOwnership } from './import-service'
-import { readMigrationBundle } from '../../infra/game-adapter/dst/migration-bundle'
+import { rewriteImportedShardPorts, alignClusterOwnership } from './import-staging'
+import { readMigrationBundle, resolveInstanceMigrationModSource } from '../../infra/game-adapter/dst/migration-bundle'
 import { resolveClusterPaths } from '../../infra/game-adapter/dst/cluster-service'
 import { DST_STORAGE_DIR, DST_CONF_DIR, DST_CLUSTER_NAME, resolveDstSteamWorkshopModDir } from '../../infra/game-adapter/dst/constants'
 import { resolveDstLegacyModDir, resolveDstUgcModDir, type DstShardFolder } from '../../infra/game-adapter/dst/ugc-mod-install'
@@ -22,7 +22,6 @@ import type { MigrationMod } from '../../../../shared/contracts/migration'
 import { readArchiveWorlds, readArchiveMods, archiveWorldDefinitions } from '../../infra/game-adapter/dst/world-archive'
 import { rewriteArchiveWorldPorts } from './world-archive'
 import { readInstanceWorldRegistry, hasInstanceWorldManifest } from '../../infra/game-adapter/dst/world-registry'
-import { resolveInstanceMigrationModSource } from '../../infra/game-adapter/dst/migration-bundle'
 
 /** 已持有实例独占锁；全部校验先于旧数据替换，禁止在线补齐。 */
 export async function importMigrationBundle(options: ImportSaveToInstanceOptions, instance: DbGameInstance, installPath: string, bundle: NonNullable<Awaited<ReturnType<typeof readMigrationBundle>>> | null): Promise<ImportSaveToInstanceResult> {
@@ -41,7 +40,8 @@ export async function importMigrationBundle(options: ImportSaveToInstanceOptions
   const modBytes = manifestMods.reduce((sum, mod) => sum + (mod.content?.sizeBytes ?? 0), 0)
   assertFreeSpace(installPath, world.sizeBytes * 3 + modBytes * 4)
   const provided = options.clusterToken?.trim()
-  if (provided && validateClusterToken(provided)) throw new Error(validateClusterToken(provided)!)
+  const tokenError = provided && validateClusterToken(provided)
+  if (tokenError) throw new Error(tokenError)
   let safetyBackupId: string | undefined
   if (fs.existsSync(path.join(installPath, DST_STORAGE_DIR))) {
     const safety = await createInstanceBackupUnlocked({ app: options.app, instanceId, kind: 'pre_import', note: `导入 ${options.sourceLabel || path.basename(source)} 前的自动安全备份`, createdBy: options.createdBy ?? '', saveBeforeArchive: false })
@@ -54,18 +54,7 @@ export async function importMigrationBundle(options: ImportSaveToInstanceOptions
     const stagedCluster = path.join(stagedInstall, DST_STORAGE_DIR, DST_CONF_DIR, DST_CLUSTER_NAME)
     await fs.promises.cp(source, stagedCluster, { recursive: true, preserveTimestamps: true })
     if ((await inspectContentTree(stagedCluster)).sha256 !== world.sha256 || (await inspectContentTree(source)).sha256 !== world.sha256) throw new Error('复制期间源存档发生变化，请停止源服务器后重试')
-    let gamePort: number
-    const importedShards: Array<'master' | 'caves'> = []
-    if (registry.source === 'manifest' || hasInstanceWorldManifest(installPath)) {
-      gamePort = await rewriteArchiveWorldPorts(stagedCluster, instance)
-      for (const id of ['master', 'caves'] as const) if (registry.worlds.some(world => world.id === id && world.configured)) importedShards.push(id)
-    }
-    else {
-      const ports = resolveTargetShardPorts(instance, installPath)
-      if (rewriteStagedServerIni(stagedCluster, 'Master', ports.master)) importedShards.push('master')
-      if (rewriteStagedServerIni(stagedCluster, 'Caves', ports.caves)) importedShards.push('caves')
-      gamePort = ports.master.serverPort
-    }
+    const { gamePort, importedShards } = await rewriteMigrationPorts(stagedCluster, instance, installPath, registry)
     const token = path.join(stagedCluster, 'cluster_token.txt')
     const existing = readClusterTokenFile(path.join(clusterRoot, 'cluster_token.txt'))
     let tokenSource: 'provided' | 'existing' | 'source' | 'none' = 'none'
@@ -88,10 +77,9 @@ export async function importMigrationBundle(options: ImportSaveToInstanceOptions
     }))
     const shards: DstShardFolder[] = registry.worlds.filter(world => world.enabled && world.configured).map(world => world.directory)
     const folders = new Set(['Master', 'Caves', ...oldWorlds.map(world => world.directory), ...registry.worlds.map(world => world.directory)])
-    const included = new Set(sources.keys())
     const previous = await listInstanceMods(instanceId)
     for (const id of new Set([...previous.map(mod => mod.workshopId), ...mods.map(mod => mod.workshopId)])) {
-      if (included.has(id)) continue
+      if (sources.has(id)) continue
       for (const target of [resolveDstSteamWorkshopModDir(installPath, id), resolveDstLegacyModDir(installPath, id), ...[...folders].map(folder => resolveDstUgcModDir(installPath, folder, id))]) transaction.remove(target)
     }
     for (const [id, content] of sources) {
@@ -115,4 +103,15 @@ export async function importMigrationBundle(options: ImportSaveToInstanceOptions
     catch (rollbackError) { markContentRecoveryFailed(instanceId, true); throw new Error(`迁移失败且回滚未完成，请重启面板恢复：${String(rollbackError)}`) }
     throw error
   }
+}
+
+async function rewriteMigrationPorts(
+  stagedCluster: string, instance: DbGameInstance, installPath: string, registry: ReturnType<typeof readArchiveWorlds>,
+) {
+  if (registry.source !== 'manifest' && !hasInstanceWorldManifest(installPath)) {
+    return rewriteImportedShardPorts(stagedCluster, instance, installPath)
+  }
+  const gamePort = await rewriteArchiveWorldPorts(stagedCluster, instance)
+  const importedShards = (['master', 'caves'] as const).filter(id => registry.worlds.some(world => world.id === id && world.configured))
+  return { gamePort, importedShards }
 }

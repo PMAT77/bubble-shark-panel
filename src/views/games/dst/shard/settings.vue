@@ -59,13 +59,10 @@ import WorldMaintenanceStatus from '@/components/WorldMaintenanceStatus.vue'
 import { useWorldMaintenance } from '@/composables/useWorldMaintenance'
 import ShardModsSection from './components/ShardModsSection.vue'
 import ShardWorldRulesSection from './components/ShardWorldRulesSection.vue'
-import { refreshWorldPorts, savedWorldDraft, worldDraftChanged, type WorldDraft } from './worldDraft'
+import { buildWorldSavePayload, refreshWorldPorts, savedWorldDraft, worldDraftChanged, type WorldDraft } from './worldDraft'
 import ShardWorldgenSection from './components/ShardWorldgenSection.vue'
 import ShardMapPanel from './components/ShardMapPanel.vue'
-import {
-  applyLeveldataOverridesFromServer,
-  buildLeveldataOverridesPayload,
-} from './utils/leveldataOverrides'
+import { applyLeveldataOverridesFromServer } from './utils/leveldataOverrides'
 
 type ShardSubTab = 'rules' | 'worldgen' | 'network' | 'map'
 type ShardSaveOperation = `${ShardId}:${'save' | 'restart'}`
@@ -143,16 +140,16 @@ const pageTitle = computed(() => managedConfig.value || shardList.value
   ? `世界设置 · ${(managedConfig.value ?? shardList.value)!.instanceName}`
   : '世界设置')
 
+const shardForms = {
+  master: { form: masterForm, formRef: masterFormRef, rules: masterWorldRules, worldgen: masterWorldgenConfig, seed: masterWorldSeed, overrides: persistedMasterOverrides },
+  caves: { form: cavesForm, formRef: cavesFormRef, rules: cavesWorldRules, worldgen: cavesWorldgenConfig, seed: cavesWorldSeed, overrides: persistedCavesOverrides },
+}
+
 const savedDrafts = ref<Partial<Record<ShardId, WorldDraft>>>({})
 
 function captureDraft(shard: ShardId): WorldDraft {
-  const master = shard === 'master'
-  return {
-    form: { ...(master ? masterForm : cavesForm) },
-    rules: { ...(master ? masterWorldRules.value : cavesWorldRules.value) },
-    worldgen: { ...(master ? masterWorldgenConfig.value : cavesWorldgenConfig.value) },
-    seed: master ? masterWorldSeed.value : cavesWorldSeed.value,
-  }
+  const { form, rules, worldgen, seed } = shardForms[shard]
+  return { form: { ...form }, rules: { ...rules.value }, worldgen: { ...worldgen.value }, seed: seed.value }
 }
 
 function shardDirty(shard: ShardId, configOnly = false) {
@@ -228,32 +225,22 @@ const masterShardStatus = computed(() => resolveShardDisplayStatus(masterShard.v
 const cavesShardStatus = computed(() => resolveShardDisplayStatus(cavesShard.value))
 
 function resetLocalWorldRules() {
-  masterWorldRules.value = {}
-  cavesWorldRules.value = {}
-  masterWorldgenConfig.value = {}
-  cavesWorldgenConfig.value = {}
-  masterWorldSeed.value = ''
-  cavesWorldSeed.value = ''
+  for (const state of Object.values(shardForms)) {
+    state.rules.value = {}
+    state.worldgen.value = {}
+    state.seed.value = ''
+    state.overrides.value = {}
+  }
   editedSeedShards.clear()
   autoProbedShards.clear()
-  persistedMasterOverrides.value = {}
-  persistedCavesOverrides.value = {}
 }
 
 function applyShardToForm(shard: ShardSummaryDto) {
-  const persisted = { ...shard.overrides }
-  if (shard.id === 'master') {
-    persistedMasterOverrides.value = persisted
-    masterWorldSeed.value = shard.currentWorldSeed ?? shard.worldSeed ?? ''
-    applyLeveldataOverridesFromServer(masterWorldRules.value, 'rules', 'master', shard.overrides)
-    applyLeveldataOverridesFromServer(masterWorldgenConfig.value, 'worldgen', 'master', shard.overrides)
-  }
-  else {
-    persistedCavesOverrides.value = persisted
-    cavesWorldSeed.value = shard.currentWorldSeed ?? shard.worldSeed ?? ''
-    applyLeveldataOverridesFromServer(cavesWorldRules.value, 'rules', 'caves', shard.overrides)
-    applyLeveldataOverridesFromServer(cavesWorldgenConfig.value, 'worldgen', 'caves', shard.overrides)
-  }
+  const state = shardForms[shard.id]
+  state.overrides.value = { ...shard.overrides }
+  state.seed.value = shard.currentWorldSeed ?? shard.worldSeed ?? ''
+  applyLeveldataOverridesFromServer(state.rules.value, 'rules', shard.id, shard.overrides)
+  applyLeveldataOverridesFromServer(state.worldgen.value, 'worldgen', shard.id, shard.overrides)
   if (shard.serverPort != null) {
     if (shard.id === 'master') {
       masterForm.serverPort = shard.serverPort
@@ -316,54 +303,19 @@ async function loadConfig() {
 
 function updateWorldSeedDraft(shard: ShardId, value: string) {
   editedSeedShards.add(shard)
-  const draft = shard === 'master' ? masterWorldSeed : cavesWorldSeed
-  draft.value = value
+  shardForms[shard].seed.value = value
 }
 
 /** 自动回写真实种子不产生未保存修改，也不覆盖用户新种子或留空选择。 */
 function adoptCurrentWorldSeed(shard: ShardId, seed: string) {
   if (editedSeedShards.has(shard)) return
-  const draft = shard === 'master' ? masterWorldSeed : cavesWorldSeed
-  draft.value = seed
+  shardForms[shard].seed.value = seed
   if (savedDrafts.value[shard]) savedDrafts.value[shard]!.seed = seed
 }
 
-/** 世界种子草稿；空串 = 用户选择随机，点击重置前不改变当前存档。 */
-function resolveWorldSeedPayload(shard: ShardId): string | null {
-  const raw = (shard === 'master' ? masterSeedDisplay.value : cavesSeedDisplay.value).trim()
-  return raw === '' ? null : raw
-}
-
 function buildSavePayload(shard: ShardId, restart: boolean): ShardSavePayload {
-  const form = shard === 'master' ? masterForm : cavesForm
-  const worldRules = shard === 'master' ? masterWorldRules.value : cavesWorldRules.value
-  const worldgenConfig = shard === 'master' ? masterWorldgenConfig.value : cavesWorldgenConfig.value
-  const summary = shard === 'master' ? masterShard.value : cavesShard.value
-  const payload: ShardSavePayload = {
-    instanceId: instanceId.value,
-    shard,
-    serverPort: form.serverPort,
-    steamAuthPort: form.steamAuthPort,
-    steamMasterPort: form.steamMasterPort,
-    worldgenPreset: form.worldgenPreset,
-    worldRuleOverrides: buildLeveldataOverridesPayload(
-      shard,
-      'rules',
-      worldRules,
-      shard === 'master' ? persistedMasterOverrides.value : persistedCavesOverrides.value,
-    ),
-    restart,
-  }
-  if (!summary?.worldGenerated) {
-    payload.worldSeed = resolveWorldSeedPayload(shard)
-    payload.worldgenOverrides = buildLeveldataOverridesPayload(
-      shard,
-      'worldgen',
-      worldgenConfig,
-      shard === 'master' ? persistedMasterOverrides.value : persistedCavesOverrides.value,
-    )
-  }
-  return payload
+  const summary = shardList.value?.shards.find(item => item.id === shard)
+  return buildWorldSavePayload(instanceId.value, shard, restart, captureDraft(shard), shardForms[shard].overrides.value, Boolean(summary?.worldGenerated))
 }
 
 /** 保存前客户端预校验：把 zod 问题翻译成可定位的提示，避免后端原始报错直出 */
@@ -534,7 +486,7 @@ async function saveShard(shard: ShardId, restart: boolean) {
   if (isSaving.value || allocatingPorts.value || maintenanceBusy.value) {
     return
   }
-  const formRef = shard === 'master' ? masterFormRef.value : cavesFormRef.value
+  const formRef = shardForms[shard].formRef.value
   try {
     await formRef?.validate()
   }
@@ -560,7 +512,7 @@ async function saveShard(shard: ShardId, restart: boolean) {
     const previous = savedDrafts.value[shard]
     if (targetId !== instanceId.value || !previous) return
     savedDrafts.value[shard] = savedWorldDraft(submitted, previous, generated)
-    const overrides = shard === 'master' ? persistedMasterOverrides : persistedCavesOverrides
+    const { overrides } = shardForms[shard]
     overrides.value = { ...overrides.value, ...payload.worldRuleOverrides, ...payload.worldgenOverrides }
   }
   async function refreshSavedStatus(syncAllocatedPorts = false) {
@@ -570,7 +522,7 @@ async function saveShard(shard: ShardId, restart: boolean) {
       if (syncAllocatedPorts) {
         for (const remote of latest.shards) {
           const saved = savedDrafts.value[remote.id]
-          if (saved) refreshWorldPorts(remote.id === 'master' ? masterForm : cavesForm, saved.form, remote)
+          if (saved) refreshWorldPorts(shardForms[remote.id].form, saved.form, remote)
         }
       }
       shardList.value = latest

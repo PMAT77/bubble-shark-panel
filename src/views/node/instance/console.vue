@@ -1,11 +1,13 @@
 <script setup lang="ts">
+import { downloadBlob } from '@/utils/downloadBlob'
 import WorldMaintenancePanel from '@/components/WorldMaintenancePanel.vue'
+import { createConsoleRealtime } from './consoleRealtime'
 import { createConsoleLogBuffer } from './consoleLogBuffer'
 import type { InstanceConnectInfo, InstanceConsoleLogFilter, InstanceConsoleLogLine, InstanceItem, InstanceMaintenancePushLog } from '@/api/modules/instance'
 import apiInstance from '@/api/modules/instance'
 import { routeToNodeInstance } from '@/navigation/game-routes'
 import { copyTextToClipboard } from '@/utils/copyToClipboard'
-import { consoleLogWorldLabel, filterConsoleLines, formatConsoleLogLineForCopy, isCommandEcho } from './consoleLogDisplay'
+import { consoleLogStreamClass, consoleLogWorldLabel, filterConsoleLines, formatConsoleLogLineForCopy, isCommandEcho } from './consoleLogDisplay'
 import { formatDateTime } from './utils'
 import { getInstanceState, resolveRuntimeReadinessView } from './instanceDisplay'
 import { useInstanceStartup } from './composables/useInstanceStartup'
@@ -72,14 +74,8 @@ const maintenancePushing = ref(false)
 const autoScroll = ref(true)
 const logViewportRef = ref<HTMLElement | null>(null)
 
-let eventSource: EventSource | null = null
-let pollTimer: ReturnType<typeof setInterval> | undefined
-let connectInfoTimer: ReturnType<typeof setInterval> | undefined
-let reconnectTimer: ReturnType<typeof setTimeout> | undefined
-let streamRequestVersion = 0
 let connectInfoRequest: Promise<void> | null = null
 let logsRefreshRequest: Promise<void> | null = null
-let realtimeActive = false
 let initializing = false
 
 /**
@@ -121,24 +117,6 @@ const commandTargetAvailable = computed(() => !!connectInfo.value && commandWorl
 const logWorldOptions = computed(() => commandWorldOptions.value.map(world => ({ value: world.value, label: worldNames.value[world.value] ?? world.label })))
 
 const emptyLogHint = '暂无日志，启动实例后显示'
-
-/**
- * 命令回显用琥珀色加粗突出：合并视图里游戏日志很吵，
- * 用户需要能一眼定位「这条是我刚发的命令」，紧随其后的就是它的输出。
- */
-function streamClass(line: InstanceConsoleLogLine) {
-  if (isCommandEcho(line)) {
-    return 'text-amber-300 font-medium'
-  }
-  switch (line.stream) {
-    case 'stderr':
-      return 'text-rose-400'
-    case 'system':
-      return 'text-sky-400'
-    default:
-      return 'text-foreground/90'
-  }
-}
 
 function scrollToBottom(force = false) {
   if (!force && !autoScroll.value) {
@@ -334,116 +312,21 @@ async function refreshLogs() {
   }
 }
 
-async function connectStream() {
-  if (!appAccountStore.isLogin || !instanceId.value) {
-    return
-  }
-  const requestVersion = ++streamRequestVersion
-  const targetInstanceId = instanceId.value
-  eventSource?.close()
-  eventSource = null
-  let streamTicket: string
-  try {
-    const response = await apiInstance.createInstanceConsoleStreamTicket(targetInstanceId)
-    streamTicket = response.data.ticket
-  }
-  catch {
-    scheduleStreamReconnect()
-    return
-  }
-  if (requestVersion !== streamRequestVersion || instanceId.value !== targetInstanceId) {
-    return
-  }
-  let source: EventSource
-  try {
-    source = new EventSource(apiInstance.buildInstanceConsoleStreamUrl(targetInstanceId, streamTicket))
-  }
-  catch {
-    // 地址构造失败（例如构建期未注入接口前缀）不能让实时日志静默消失：
-    // 退回轮询并安排重连，用户至少能看到日志在刷新
-    scheduleStreamReconnect()
-    return
-  }
-  eventSource = source
-  source.addEventListener('ready', (event) => {
-    if (eventSource !== source || requestVersion !== streamRequestVersion) return
-    clearStreamReconnect()
-    try {
-      const payload = JSON.parse((event as MessageEvent<string>).data) as { running?: boolean }
-      running.value = Boolean(payload.running)
-    }
-    catch {
-      // ignore malformed payload
-    }
-  })
-  source.addEventListener('log', (event) => {
-    if (eventSource !== source || requestVersion !== streamRequestVersion) return
-    try {
-      const line = JSON.parse((event as MessageEvent<string>).data) as InstanceConsoleLogLine
-      appendLines([line])
-    }
-    catch {
-      // ignore malformed payload
-    }
-  })
-  source.onerror = () => {
-    if (eventSource !== source) {
-      return
-    }
-    source.close()
-    eventSource = null
-    scheduleStreamReconnect()
-  }
-}
-
-function clearStreamReconnect() {
-  if (reconnectTimer) {
-    clearTimeout(reconnectTimer)
-    reconnectTimer = undefined
-  }
-}
-
-function scheduleStreamReconnect() {
-  if (!realtimeActive || reconnectTimer || !appAccountStore.isLogin || !instanceId.value) {
-    return
-  }
-  reconnectTimer = setTimeout(() => {
-    reconnectTimer = undefined
-    void connectStream()
-  }, 3000)
-}
-
-function startRealtimeJobs() {
-  realtimeActive = true
-  if (hasPermission('instance:read')) syncStartupPolling()
-  if (!pollTimer) {
-    pollTimer = setInterval(() => {
-      void refreshLogs().catch(() => undefined)
-    }, 5000)
-  }
-  if (!connectInfoTimer) {
-    connectInfoTimer = setInterval(() => {
-      void loadConnectInfo({ silent: true })
-    }, 30000)
-  }
-}
+const realtime = createConsoleRealtime({
+  api: apiInstance,
+  instanceId: () => instanceId.value,
+  isLoggedIn: () => appAccountStore.isLogin,
+  setRunning: value => { running.value = value },
+  appendLine: line => appendLines([line]),
+  refreshLogs,
+  refreshConnectInfo: () => loadConnectInfo({ silent: true }),
+  syncStartup: () => { if (hasPermission('instance:read')) syncStartupPolling() },
+})
 
 function stopRealtimeJobs() {
   stopStartupPolling()
   logBuffer.flush()
-  realtimeActive = false
-  clearStreamReconnect()
-  streamRequestVersion += 1
-  eventSource?.close()
-  eventSource = null
-  if (pollTimer) {
-    clearInterval(pollTimer)
-    pollTimer = undefined
-  }
-  if (connectInfoTimer) {
-    clearInterval(connectInfoTimer)
-    connectInfoTimer = undefined
-  }
+  realtime.stop()
 }
 
 function resetInstanceRuntimeState() {
@@ -480,7 +363,7 @@ async function initInstanceConsole() {
 }
 
 async function activateConsole() {
-  if (realtimeActive || initializing || !instanceId.value) {
+  if (realtime.active || initializing || !instanceId.value) {
     return
   }
   initializing = true
@@ -490,8 +373,7 @@ async function activateConsole() {
     if (!ownsCurrentPage()) {
       return
     }
-    void connectStream()
-    startRealtimeJobs()
+    realtime.start()
   }
   finally {
     initializing = false
@@ -578,12 +460,7 @@ async function downloadLogs() {
   logDownloading.value = true
   try {
     const { data } = await apiInstance.downloadInstanceConsoleLog(instanceId.value)
-    const url = URL.createObjectURL(data)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `${instanceName.value || instanceId.value}-console.log`
-    link.click()
-    URL.revokeObjectURL(url)
+    downloadBlob(data, `${instanceName.value || instanceId.value}-console.log`)
   }
   catch {
     faToast.error('下载日志失败：实例还没启动过，或日志文件已被清理')
@@ -730,31 +607,23 @@ watch(instanceId, async (nextId, prevId) => {
  * 路由变化是唯一不会漏的信号：当前路由不再是本页，立刻停掉重连与轮询。
  */
 watch(() => route.name, (name) => {
-  if (name !== 'nodeInstanceConsole') {
-    pageActive = false
-    stopRealtimeJobs()
-  }
+  if (name !== 'nodeInstanceConsole') deactivate()
 })
 
-onMounted(() => {
+function activate() {
   pageActive = true
   void activateConsole()
-})
+}
 
-onActivated(() => {
-  pageActive = true
-  void activateConsole()
-})
-
-onDeactivated(() => {
+function deactivate() {
   pageActive = false
   stopRealtimeJobs()
-})
+}
 
-onBeforeUnmount(() => {
-  pageActive = false
-  stopRealtimeJobs()
-})
+onMounted(activate)
+onActivated(activate)
+onDeactivated(deactivate)
+onBeforeUnmount(deactivate)
 </script>
 
 <template>
@@ -884,7 +753,7 @@ onBeforeUnmount(() => {
                   v-if="line.worldId || line.shard"
                   class="text-amber-400/90 mr-1.5"
                 >[{{ consoleLogWorldLabel(line, worldNames) }}]</span>
-                <span :class="streamClass(line)">{{ line.text }}</span>
+                <span :class="consoleLogStreamClass(line)">{{ line.text }}</span>
               </div>
             </div>
             <FaButton v-if="displayedLogs.length" size="sm" class="absolute bottom-3 right-3" @click="scrollToBottom(true)">

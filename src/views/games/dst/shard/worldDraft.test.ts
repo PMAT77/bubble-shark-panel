@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { refreshWorldPorts, savedWorldDraft, worldDraftChanged, type WorldDraft } from './worldDraft'
+import { buildWorldSavePayload, refreshWorldPorts, savedWorldDraft, worldDraftChanged, type WorldDraft } from './worldDraft'
 
 function draft(): WorldDraft {
   return {
@@ -71,4 +71,20 @@ test('重启自动避让端口后同步未修改字段，保留另一世界的�
   assert.equal(baseline.form.steamAuthPort, 9766)
   assert.equal(current.form.steamMasterPort, 12346)
   assert.equal(worldDraftChanged(current, baseline), true)
+})
+
+test('生成前提交空种子，生成后保存或重启都省略种子和生成配置', () => {
+  const current = draft()
+  current.seed = '  '
+  for (const restart of [true, false]) {
+    const fresh = buildWorldSavePayload('room', 'master', restart, current, {}, false)
+    assert.equal(fresh.worldSeed, null)
+    assert.ok(fresh.worldgenOverrides)
+    const saved = buildWorldSavePayload('room', 'master', restart, current, fresh.worldRuleOverrides!, true)
+    assert.equal(Object.hasOwn(saved, 'worldSeed'), false)
+    assert.equal(Object.hasOwn(saved, 'worldgenOverrides'), false)
+    assert.deepEqual(saved.worldRuleOverrides, {})
+    assert.equal(saved.restart, restart)
+    assert.equal(saved.serverPort, current.form.serverPort)
+  }
 })

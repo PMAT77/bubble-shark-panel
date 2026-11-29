@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { downloadBlob } from '@/utils/downloadBlob'
 import { NAlert, NButton, NCard, NCheckbox, NSpin, useMessage } from 'naive-ui'
 import { computed, ref, watch } from 'vue'
 import type { MigrationContentSummary } from '../../../../../../shared/contracts/migration'
@@ -75,13 +76,8 @@ async function exportPack() {
   const pending = message.loading('正在打包存档，实例越大越慢，请不要关闭页面…', { duration: 0 })
   try {
     const { data, headers } = await apiBackup.exportMigrationPack(props.instanceId, includeMods.value)
-    const url = URL.createObjectURL(data)
-    const link = document.createElement('a')
-    link.href = url
     const disposition = headers['content-disposition'] ?? ''
-    link.download = /filename="([^"]+)"/.exec(disposition)?.[1] || fileName.value || 'migration-pack.tar.gz'
-    link.click()
-    URL.revokeObjectURL(url)
+    downloadBlob(data, /filename="([^"]+)"/.exec(disposition)?.[1] || fileName.value || 'migration-pack.tar.gz')
     pending.destroy()
     message.success('迁移包已开始下载，包内包含迁移报告；服务端保留校验和 24 小时')
     // 打包成功后顺手刷新报告，让界面上的风险项与刚导出的包一致

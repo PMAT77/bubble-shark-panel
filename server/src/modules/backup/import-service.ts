@@ -1,5 +1,6 @@
 import { readMigrationBundle } from '../../infra/game-adapter/dst/migration-bundle'
 import { importMigrationBundle } from './migration-import-service'
+import { alignClusterOwnership, rewriteImportedShardPorts } from './import-staging'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { FastifyInstance } from 'fastify'
@@ -32,17 +33,9 @@ import {
 import { isDstWorkshopModPresent } from '../../infra/game-adapter/dst/mod-download'
 import { removeDstLegacyModLinks } from '../../infra/game-adapter/dst/ugc-mod-install'
 import { isWorldSeedModId } from '../../infra/game-adapter/dst/world-seed'
-import {
-  buildServerIni,
-  defaultCavesServerIniFields,
-  defaultMasterServerIniFields,
-  parseServerIni,
-} from '../../infra/game-adapter/dst/server-ini'
 import { findDstServerBinary } from '../../infra/game-adapter/dst/cluster-config'
 import { normalizeDirectoryPath } from '../../infra/filesystem-browse'
 import { replaceDirectory } from '../../infra/backup/archive'
-import { resolveSteamcmdContainerUidGid } from '../../infra/container/steamcmd-container-user'
-import { getServerContainerConfig } from '../../shared/config/container'
 import { LOCAL_NODE_ID } from '../../shared/dst/local-dst-instance'
 import {
   deleteInstanceModsByInstanceId,
@@ -51,7 +44,6 @@ import {
   updateGameInstanceRuntime,
   upsertInstanceMod,
 } from '../../shared/db/index'
-import type { DbGameInstance } from '../../shared/db/index'
 import { createInstanceBackupUnlocked } from './backup-service'
 import { InstanceArchiveBusyError, withInstanceArchiveOperationLock } from './archive-lock'
 import { isModDownloadAutoStartEnabled, startModDownloadQueue } from '../mod/mod-download-service'
@@ -381,96 +373,6 @@ export function validateSourceTargetDisjoint(sourcePath: string, installPath: st
   return undefined
 }
 
-/**
- * 递归对齐存档目录属主（Docker 模式 best-effort）：
- * 导入的文件属主是面板进程用户，与安装链路 chown 到 SteamCMD 容器用户的约定对齐，
- * 防游戏镜像未来收紧权限或自定义 BSP_STEAMCMD_RUN_USER 后出现只读写入失败。
- */
-export function alignClusterOwnership(clusterRoot: string): void {
-  if (getServerContainerConfig().runtimeMode !== 'docker') {
-    return
-  }
-  const { uid, gid } = resolveSteamcmdContainerUidGid()
-  const chownBestEffort = (targetPath: string, isDirectory: boolean) => {
-    try {
-      fs.chownSync(targetPath, uid, gid)
-    }
-    catch {
-      // best-effort（Windows 为 no-op；宿主环境失败不阻断导入）
-    }
-    if (isDirectory) {
-      try {
-        fs.chmodSync(targetPath, 0o775)
-      }
-      catch {
-        // best-effort
-      }
-    }
-  }
-  const visit = (current: string) => {
-    chownBestEffort(current, true)
-    let entries: fs.Dirent[] = []
-    try {
-      entries = fs.readdirSync(current, { withFileTypes: true })
-    }
-    catch {
-      return
-    }
-    for (const entry of entries) {
-      const entryPath = path.join(current, entry.name)
-      if (entry.isDirectory()) {
-        visit(entryPath)
-      }
-      else if (entry.isFile()) {
-        chownBestEffort(entryPath, false)
-      }
-    }
-  }
-  visit(clusterRoot)
-}
-
-/** 读取实例当前磁盘 server.ini 的端口体系作为导入重写目标；无磁盘配置时从 DB gamePort 推导 */
-export function resolveTargetShardPorts(instance: DbGameInstance, installPath: string): {
-  master: ReturnType<typeof defaultMasterServerIniFields>
-  caves: ReturnType<typeof defaultCavesServerIniFields>
-} {
-  const masterIniPath = path.join(installPath, DST_STORAGE_DIR, DST_CONF_DIR, DST_CLUSTER_NAME, 'Master', 'server.ini')
-  let masterFields = defaultMasterServerIniFields(instance.gamePort ?? undefined)
-  if (fs.existsSync(masterIniPath)) {
-    masterFields = parseServerIni(fs.readFileSync(masterIniPath, 'utf8'), 'master').fields
-  }
-  const cavesIniPath = path.join(installPath, DST_STORAGE_DIR, DST_CONF_DIR, DST_CLUSTER_NAME, 'Caves', 'server.ini')
-  let cavesFields = defaultCavesServerIniFields(masterFields)
-  if (fs.existsSync(cavesIniPath)) {
-    cavesFields = parseServerIni(fs.readFileSync(cavesIniPath, 'utf8'), 'caves').fields
-  }
-  return { master: masterFields, caves: cavesFields }
-}
-
-/** 用目标端口体系重写 staging 配置，保留世界身份，互联改用目标 cluster.ini。 */
-export function rewriteStagedServerIni(
-  stagedCluster: string,
-  shard: 'Master' | 'Caves',
-  target: ReturnType<typeof defaultMasterServerIniFields>,
-): boolean {
-  const iniPath = path.join(stagedCluster, shard, 'server.ini')
-  if (!fs.existsSync(iniPath)) {
-    return false
-  }
-  const originalIni = fs.readFileSync(iniPath, 'utf8')
-  const stagedFields = parseServerIni(originalIni, shard === 'Master' ? 'master' : 'caves')
-  const next = {
-    isMaster: shard === 'Master',
-    shardName: stagedFields.fields.shardName,
-    serverPort: target.serverPort,
-    steamAuthPort: target.steamAuthPort,
-    steamMasterPort: target.steamMasterPort,
-  }
-  fs.mkdirSync(path.dirname(iniPath), { recursive: true })
-  fs.writeFileSync(iniPath, buildServerIni(next, originalIni, { resetShardNetwork: true }), 'utf8')
-  return true
-}
-
 /** 清扫同实例历史导入/恢复残留 staging（进程崩溃遗留） */
 function cleanStaleStagingDirectories(installPath: string): void {
   try {
@@ -643,21 +545,16 @@ async function importSaveToInstanceLocked(options: ImportSaveToInstanceOptions):
 
   try {
     // 端口重写：世界数据与端口无关，统一为实例当前端口体系，避免与其它实例冲突
-    const targetPorts = resolveTargetShardPorts(instance, installPath)
-    const importedShards: Array<'master' | 'caves'> = []
-    if (stagedMasterDir && rewriteStagedServerIni(stagedCluster, 'Master', targetPorts.master)) {
-      importedShards.push('master')
-    }
-    if (stagedCavesDir && rewriteStagedServerIni(stagedCluster, 'Caves', targetPorts.caves)) {
-      importedShards.push('caves')
-    }
+    const { gamePort, importedShards } = rewriteImportedShardPorts(stagedCluster, instance, installPath, {
+      master: Boolean(stagedMasterDir), caves: Boolean(stagedCavesDir),
+    })
 
     // DB 端口对齐：磁盘目标端口与 DB 记录不一致时同步 DB
     let gamePortSynced = false
-    if (instance.gamePort !== null && targetPorts.master.serverPort !== instance.gamePort) {
-      await updateGameInstanceRuntime(instanceId, { gamePort: targetPorts.master.serverPort })
+    if (instance.gamePort !== null && gamePort !== instance.gamePort) {
+      await updateGameInstanceRuntime(instanceId, { gamePort: gamePort })
       gamePortSynced = true
-      warnings.push(`实例游戏端口已按本机配置重写为 ${targetPorts.master.serverPort}（原档端口 ${instance.gamePort}）`)
+      warnings.push(`实例游戏端口已按本机配置重写为 ${gamePort}（原档端口 ${instance.gamePort}）`)
     }
 
     // 集群令牌：表单提供 > 实例已有 > 源档自带
@@ -749,3 +646,5 @@ async function importSaveToInstanceLocked(options: ImportSaveToInstanceOptions):
     return { ok: false, message: `存档导入失败: ${message}` }
   }
 }
+
+export { alignClusterOwnership, resolveTargetShardPorts, rewriteStagedServerIni } from './import-staging'

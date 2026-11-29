@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { DbGameInstance } from '../../../shared/db'
-import type { WorldConfig, WorldConfigList, WorldConfigSave } from '../../../../../shared/contracts/world-config'
+import type { WorldConfig, WorldConfigIssue, WorldConfigList, WorldConfigSave } from '../../../../../shared/contracts/world-config'
 import { worldConfigSaveSchema } from '../../../../../shared/contracts/world-config'
 import type { WorldDefinition } from '../../../../../shared/contracts/world'
 import { WORLD_CONFIG_KEYS } from '../../../../../shared/constants/world-config-keys'
@@ -71,22 +71,77 @@ function literalConfig(content: string | null): Map<string, { value: LuaValue, s
   catch { throw new Error('世界配置含自定义 Lua，无法安全修改，请先核对配置') }
 }
 
-function supportedOverrides(content: string | null): Record<string, string> {
-  const value = literalConfig(content).get('overrides')?.value
-  if (value === undefined) return {}
-  if (!isLuaTable(value)) throw new Error('世界覆盖项必须是配置表')
-  const result: [string, string][] = []
-  for (const [key, option] of value.entries) {
-    if (typeof key !== 'string' || !isValidOverrideKey(key) || typeof option !== 'string' || (option !== '' && !isValidOverrideValue(option))) throw new Error('世界覆盖项含不支持的配置，无法安全修改，请先核对配置')
-    result.push([key, option])
-  }
-  return Object.fromEntries(result)
+interface InspectedWorldConfigFile {
+  overrides: Record<string, string>
+  preset: string | null
+  issues: WorldConfigIssue[]
 }
 
-function readPreset(content: string | null): string | null {
-  const fields = literalConfig(content)
+const MAX_WORLD_CONFIG_ISSUES = 16
+
+function configIssueKey(key: string | number): string | null {
+  if (typeof key !== 'string') return null
+  const display = key.replace(/[\u0000-\u001f\u007f]/g, ' ')
+  return display.length <= 128 ? display : `${display.slice(0, 127)}…`
+}
+
+function appendConfigIssue(issues: WorldConfigIssue[], issue: WorldConfigIssue): void {
+  if (issues.length < MAX_WORLD_CONFIG_ISSUES) {
+    issues.push(issue)
+  }
+  else if (issues.length === MAX_WORLD_CONFIG_ISSUES) {
+    issues.push({ file: issue.file, key: null, reason: '还有其他不支持的配置项，已省略其余详情' })
+  }
+}
+
+function inspectWorldConfigFile(content: string | null, file: WorldConfigIssue['file']): InspectedWorldConfigFile {
+  const issues: WorldConfigIssue[] = []
+  let fields: Map<string, { value: LuaValue, start: number, end: number }>
+  try {
+    fields = literalConfig(content)
+  }
+  catch {
+    return { overrides: {}, preset: null, issues: [{ file, key: null, reason: '文件含面板无法安全解析的 Lua' }] }
+  }
+
+  const overrideValue = fields.get('overrides')?.value
+  const overrides: Record<string, string> = {}
+  if (overrideValue !== undefined) {
+    if (!isLuaTable(overrideValue)) {
+      appendConfigIssue(issues, { file, key: null, reason: 'overrides 不是配置表' })
+    }
+    else {
+      for (const [key, option] of overrideValue.entries) {
+        const diagnosticKey = configIssueKey(key)
+        if (typeof key !== 'string' || !isValidOverrideKey(key)) {
+          appendConfigIssue(issues, { file, key: diagnosticKey, reason: typeof key === 'string'
+            ? '键名需以小写字母开头，只含小写字母、数字、下划线，且不超过 64 个字符'
+            : '键名不是字符串' })
+          continue
+        }
+        if (typeof option !== 'string') {
+          appendConfigIssue(issues, { file, key: diagnosticKey, reason: '值不是字符串' })
+          continue
+        }
+        if (option !== '' && !isValidOverrideValue(option)) {
+          appendConfigIssue(issues, { file, key: diagnosticKey,
+            reason: '值含面板当前不支持的字符或超过 64 个字符' })
+          continue
+        }
+        overrides[key] = option
+      }
+    }
+  }
+
   const preset = fields.get('preset') ?? fields.get('worldgen_preset') ?? fields.get('settings_preset')
-  return typeof preset?.value === 'string' ? preset.value : null
+  return { overrides, preset: typeof preset?.value === 'string' ? preset.value : null, issues }
+}
+
+function assertWorldConfigFilesEditable(issues: WorldConfigIssue[]): void {
+  if (!issues.length) return
+  const details = issues.slice(0, 4).map(issue => `${issue.file}${issue.key !== null ? `（${issue.key || '空键名'}）` : ''}：${issue.reason}`).join('；')
+  const remainder = issues.length > 4 ? `；另有 ${issues.length - 4} 项` : ''
+  throw new Error(`此世界包含面板无法安全修改的配置，已阻止保存：${details}${remainder}`)
 }
 
 /** 预设与主从角色独立；读取不迁移文件，不创建缺失世界。 */
@@ -99,7 +154,8 @@ export async function readWorldConfigurations(instance: DbGameInstance & { insta
     const root = resolveWorldDirectory(instance.installPath, world)
     const ini = readConfig(path.join(root, 'server.ini'))
     const fields = readServerIni(ini ?? '')
-    const preset = readPreset(readConfig(path.join(root, 'worldgenoverride.lua')))
+    const leveldataConfig = inspectWorldConfigFile(readConfig(path.join(root, 'leveldataoverride.lua')), 'leveldataoverride.lua')
+    const worldgenConfig = inspectWorldConfigFile(readConfig(path.join(root, 'worldgenoverride.lua')), 'worldgenoverride.lua')
     const observed = readObservedWorldSeed(instance.installPath, world.id)
     let containerStatus: WorldConfig['containerStatus'] = 'not_created'
     try {
@@ -111,11 +167,13 @@ export async function readWorldConfigurations(instance: DbGameInstance & { insta
     }
     catch { containerStatus = 'unknown' }
     const kind = world.kind === 'surface' ? 'master' : 'caves'
+    const configurationIssues = [...leveldataConfig.issues, ...worldgenConfig.issues]
     return { id: world.id, directory: world.directory, displayName: world.displayName, role: world.role, kind: world.kind,
       enabled: world.enabled, resources: world.resources, configured: ini !== null, containerStatus,
       serverPort: fields.serverPort, steamAuthPort: fields.steamAuthPort, steamMasterPort: fields.steamMasterPort,
-      worldgenPreset: preset && isValidWorldgenPreset(kind, preset) ? preset : null,
-      overrides: { ...supportedOverrides(readConfig(path.join(root, 'leveldataoverride.lua'))), ...supportedOverrides(readConfig(path.join(root, 'worldgenoverride.lua'))) },
+      worldgenPreset: worldgenConfig.preset && isValidWorldgenPreset(kind, worldgenConfig.preset) ? worldgenConfig.preset : null,
+      overrides: { ...leveldataConfig.overrides, ...worldgenConfig.overrides },
+      configurationEditable: configurationIssues.length === 0, configurationIssues,
       worldSeed: readWorldSeeds(instance.installPath)[world.id] ?? null,
       currentWorldSeed: observed && !observed.stale ? observed.seed : null, worldGenerated: hasGeneratedWorld(root) }
   }))
@@ -149,6 +207,10 @@ export async function saveWorldConfiguration(instance: DbGameInstance & { instal
   const world: WorldDefinition = resolveInstanceWorld(instance.id, instance.installPath, payload.worldId)
   const root = resolveWorldDirectory(instance.installPath, world)
   const iniPath = path.join(root, 'server.ini'); const worldgenPath = path.join(root, 'worldgenoverride.lua')
+  const leveldataConfig = inspectWorldConfigFile(readConfig(path.join(root, 'leveldataoverride.lua')), 'leveldataoverride.lua')
+  const originalWorldgen = readConfig(worldgenPath)
+  const worldgenConfig = inspectWorldConfigFile(originalWorldgen, 'worldgenoverride.lua')
+  assertWorldConfigFilesEditable([...leveldataConfig.issues, ...worldgenConfig.issues])
   const originalIni = readConfig(iniPath)
   if (originalIni === null) throw new Error('世界配置缺失，不能自动创建或覆盖世界')
   const fields = readServerIni(originalIni)
@@ -158,8 +220,7 @@ export async function saveWorldConfiguration(instance: DbGameInstance & { instal
     const allowed = new Set<string>(WORLD_CONFIG_KEYS[world.kind][tab])
     if (Object.keys(overrides ?? {}).some(key => !allowed.has(key))) throw new Error('规则项不属于所选世界或配置分组')
   }
-  const originalWorldgen = readConfig(worldgenPath)
-  if (hasGeneratedWorld(root) && (readPreset(originalWorldgen) !== payload.worldgenPreset || Object.keys(payload.worldgenOverrides ?? {}).length)) throw new Error('世界已生成，不能修改预设或地图生成参数')
+  if (hasGeneratedWorld(root) && (worldgenConfig.preset !== payload.worldgenPreset || Object.keys(payload.worldgenOverrides ?? {}).length)) throw new Error('世界已生成，不能修改预设或地图生成参数')
   if (payload.serverPort !== undefined) {
     if (!['stopped', 'error'].includes(instance.status)) throw new Error('修改端口前请停止整个实例')
     const inspections = inspectClusterWorlds(resolveClusterPaths(instance.installPath).clusterRoot)
@@ -177,7 +238,7 @@ export async function saveWorldConfiguration(instance: DbGameInstance & { instal
   const ini = buildServerIni({ isMaster: fields.isMaster!, shardName: fields.shardName ?? world.directory,
     serverPort: payload.serverPort ?? fields.serverPort!, steamAuthPort: payload.steamAuthPort ?? fields.steamAuthPort!, steamMasterPort: payload.steamMasterPort ?? fields.steamMasterPort! }, originalIni)
   if ([payload.serverPort ?? fields.serverPort, payload.steamAuthPort ?? fields.steamAuthPort, payload.steamMasterPort ?? fields.steamMasterPort].some(value => value == null)) throw new Error('世界端口配置不完整')
-  const overrides = { ...supportedOverrides(readConfig(path.join(root, 'leveldataoverride.lua'))), ...supportedOverrides(originalWorldgen),
+  const overrides = { ...leveldataConfig.overrides, ...worldgenConfig.overrides,
     ...payload.worldRuleOverrides, ...payload.worldgenOverrides }
   const worldgen = updateWorldgen(originalWorldgen, payload.worldgenPreset, overrides)
   const meta = path.join(resolveClusterPaths(instance.installPath).clusterRoot, '.bsp-panel-config.json')

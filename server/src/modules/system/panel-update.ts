@@ -733,6 +733,64 @@ export function getCachedPanelUpdateStatus(): PanelUpdateStatus {
   return cachedStatus ?? buildEmptyStatus()
 }
 
+function buildNativeImageUpdateInfo(config: ServerConfig, envReleaseVersion: string | null, release: GitHubReleaseSummary | null): HubImageUpdateInfo {
+  const currentVersion = envReleaseVersion || null
+  const latestVersion = release?.tagName ?? null
+  const nativeUpdateAvailable = isReleaseNewer(currentVersion, latestVersion)
+  // Native 的状态有两个来源：本进程刚发起的下载/安装（内存态），以及 root 执行器写的
+  // state.json（跨面板重启存活）。合并规则见 mergeNativeUpdateRuntime。
+  const nativeSupport = resolveNativeUpdateSupport(config)
+  const targetTag = nativeUpdateAvailable ? latestVersion : null
+  const nativeState = nativeSupport.supported ? readNativeUpdateState(nativeSupport.dir) : null
+  const prefetchedReady = nativeSupport.supported && targetTag
+    ? resolvePrefetchedArchive(nativeSupport.dir, targetTag) !== null
+    : false
+  const merged = mergeNativeUpdateRuntime({
+    runtimePhase: runtime.phase,
+    runtimeMessage: runtime.message,
+    runtimeError: runtime.error,
+    runtimeTargetTag: runtime.targetImage,
+    runtimeTargetReady: runtime.targetImageReady,
+    state: nativeState,
+    targetTag,
+    prefetchedReady,
+    updateAvailable: nativeUpdateAvailable,
+  })
+  // 合并结果回写内存态：字段语义与 Docker 分支保持一致，前端无需分模式处理进度
+  runtime = {
+    phase: merged.phase,
+    message: merged.message,
+    error: merged.error,
+    startedAt: runtime.startedAt,
+    targetImage: merged.targetTag,
+    targetImageReady: merged.targetReady,
+    downloadBytes: runtime.downloadBytes,
+    downloadTotalBytes: runtime.downloadTotalBytes,
+  }
+  return {
+    image: 'native-release',
+    tag: currentVersion || 'unknown',
+    releaseVersion: currentVersion,
+    localDigest: config.buildSha || null,
+    localDigestShort: config.buildSha ? config.buildSha.slice(0, 12) : null,
+    remoteDigest: null,
+    remoteDigestShort: null,
+    updateAvailable: nativeUpdateAvailable,
+    localPresent: true,
+    checkError: release ? null : '无法读取最新 GitHub Release',
+  }
+}
+
+function buildDockerImageUpdateInfo(config: ServerConfig, envReleaseVersion: string | null, release: GitHubReleaseSummary | null) {
+  // 固定 tag 自比自恒为“无更新”，新版本发布后面板不会提示跨版本升级。
+  // 只要读取到 Release 版本，就以该版本解析出的目标镜像作为远端基准重新比对；
+  // Release 拉取失败时退回 panelImage 固定 tag，维持原行为。
+  const targetImage = release?.tagName
+    ? resolveTargetImageRef(release.tagName, config.panelImage)
+    : config.panelImage
+  return buildImageUpdateInfo(config.panelImage, envReleaseVersion, targetImage)
+}
+
 export async function refreshPanelUpdateStatus(): Promise<PanelUpdateStatus> {
   if (checkInFlight) {
     return checkInFlight
@@ -742,80 +800,10 @@ export async function refreshPanelUpdateStatus(): Promise<PanelUpdateStatus> {
     const config = loadServerConfig()
     const applySupport = resolveApplySupport(config)
     const envReleaseVersion = resolveReleaseVersionFromEnv()
-    if (config.runtimeMode === 'native') {
-      const release = await fetchLatestGitHubRelease(config.githubRepo)
-      const currentVersion = envReleaseVersion || null
-      const latestVersion = release?.tagName ?? null
-      const nativeUpdateAvailable = isReleaseNewer(currentVersion, latestVersion)
-      // Native 的状态有两个来源：本进程刚发起的下载/安装（内存态），以及 root 执行器写的
-      // state.json（跨面板重启存活）。合并规则见 mergeNativeUpdateRuntime。
-      const nativeSupport = resolveNativeUpdateSupport(config)
-      const targetTag = nativeUpdateAvailable ? latestVersion : null
-      const nativeState = nativeSupport.supported ? readNativeUpdateState(nativeSupport.dir) : null
-      const prefetchedReady = nativeSupport.supported && targetTag
-        ? resolvePrefetchedArchive(nativeSupport.dir, targetTag) !== null
-        : false
-      const merged = mergeNativeUpdateRuntime({
-        runtimePhase: runtime.phase,
-        runtimeMessage: runtime.message,
-        runtimeError: runtime.error,
-        runtimeTargetTag: runtime.targetImage,
-        runtimeTargetReady: runtime.targetImageReady,
-        state: nativeState,
-        targetTag,
-        prefetchedReady,
-        updateAvailable: nativeUpdateAvailable,
-      })
-      // 合并结果回写内存态：字段语义与 Docker 分支保持一致，前端无需分模式处理进度
-      runtime = {
-        phase: merged.phase,
-        message: merged.message,
-        error: merged.error,
-        startedAt: runtime.startedAt,
-        targetImage: merged.targetTag,
-        targetImageReady: merged.targetReady,
-        downloadBytes: runtime.downloadBytes,
-        downloadTotalBytes: runtime.downloadTotalBytes,
-      }
-      const image: HubImageUpdateInfo = {
-        image: 'native-release',
-        tag: currentVersion || 'unknown',
-        releaseVersion: currentVersion,
-        localDigest: config.buildSha || null,
-        localDigestShort: config.buildSha ? config.buildSha.slice(0, 12) : null,
-        remoteDigest: null,
-        remoteDigestShort: null,
-        updateAvailable: nativeUpdateAvailable,
-        localPresent: true,
-        checkError: release ? null : '无法读取最新 GitHub Release',
-      }
-      const nextStatus: PanelUpdateStatus = {
-        runtimeMode: config.runtimeMode,
-        image,
-        release,
-        lastCheckedAt: new Date().toISOString(),
-        checking: false,
-        ...buildRuntimeFields(),
-        ...buildApplyFields(applySupport, latestVersion),
-        updateKind: resolveUpdateKind({
-          runtimeMode: 'native',
-          updateAvailable: nativeUpdateAvailable,
-          currentVersion,
-          latestVersion,
-        }),
-        checkError: image.checkError,
-      }
-      cachedStatus = nextStatus
-      return nextStatus
-    }
     const release = await fetchLatestGitHubRelease(config.githubRepo)
-    // 固定 tag 自比自恒为“无更新”，新版本发布后面板不会提示跨版本升级。
-    // 只要读取到 Release 版本，就以该版本解析出的目标镜像作为远端基准重新比对；
-    // Release 拉取失败时退回 panelImage 固定 tag，维持原行为。
-    const targetImage = release?.tagName
-      ? resolveTargetImageRef(release.tagName, config.panelImage)
-      : config.panelImage
-    const image = await buildImageUpdateInfo(config.panelImage, envReleaseVersion, targetImage)
+    const image = config.runtimeMode === 'native'
+      ? buildNativeImageUpdateInfo(config, envReleaseVersion, release)
+      : await buildDockerImageUpdateInfo(config, envReleaseVersion, release)
 
     const nextStatus: PanelUpdateStatus = {
       runtimeMode: config.runtimeMode,
@@ -826,7 +814,7 @@ export async function refreshPanelUpdateStatus(): Promise<PanelUpdateStatus> {
       ...buildRuntimeFields(),
       ...buildApplyFields(applySupport, release?.tagName),
       updateKind: resolveUpdateKind({
-        runtimeMode: 'docker',
+        runtimeMode: config.runtimeMode,
         updateAvailable: image.updateAvailable,
         currentVersion: image.releaseVersion,
         latestVersion: release?.tagName ?? null,

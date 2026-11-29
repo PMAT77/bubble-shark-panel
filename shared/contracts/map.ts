@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { instanceIdSchema } from './instance'
+import { instanceIdSchema } from './instance-id'
 import { shardIdSchema } from './shard'
 import { worldIdSchema } from './world'
 

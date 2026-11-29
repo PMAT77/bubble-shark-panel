@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useModMarket } from './useModMarket'
+import { getErrorMessage, isAuthUnauthorizedError } from './modRequestError'
 import { createInstanceActionScope, updateModSubscription } from './modSubscriptionActions'
 /** 当前账号的权限判定；按钮级隐藏用，后端仍是唯一的安全边界 */
 const { auth: hasPermission } = useAppAuth()
@@ -9,8 +11,6 @@ import type {
   ModItemDto,
   SteamModListQueryResultItem,
   SteamModListMeta,
-  SteamModSort,
-  SteamModTrendDays,
 } from '@/api/modules/mod'
 import type { InstanceSummaryItem } from '@/api/modules/instance'
 import { useDebounceFn, useElementSize } from '@vueuse/core'
@@ -63,16 +63,7 @@ const addModOpen = ref(false)
 const subscribeGuideNotificationRef = ref<NotificationReactive | null>(null)
 /** 服务端下发的 Mod 风险提示横幅（加载列表/切换开关时更新） */
 const riskTipBanner = ref<string | null>(null)
-/** 面板请求失败与上游不可达分别展示，避免把连接问题当成搜索无结果。 */
-const steamLoadError = ref<string | null>(null)
-
-interface BusinessErrorLike {
-  error?: string
-  code?: string
-}
-
 const loadingInstances = ref(false)
-const loadingSteam = ref(false)
 const loadingInstalled = ref(false)
 /** 「检查更新」进行中：期间禁用按钮，避免并发打 Steam */
 const checkingUpdates = ref(false)
@@ -86,9 +77,6 @@ const reorderingMods = ref(false)
 const configModalShow = ref(false)
 const localImportShow = ref(false)
 let listRequest = 0
-let renderedSteamQuery = ''
-let attemptedSteamQuery = ''
-let pendingSteamQuery = ''
 let pageActive = true
 const modInstanceStatus = ref('')
 const configTarget = ref<{ workshopId: string, name: string } | null>(null)
@@ -122,17 +110,19 @@ const {
   resetState,
 } = useInstanceModState(() => selectedInstanceId.value)
 const activeTab = ref<'market' | 'subscribed'>(route.query.tab === 'market' ? 'market' : 'subscribed')
-const steamKeyword = ref('')
-const steamSort = ref<SteamModSort>('trend')
-const steamTrendDays = ref<SteamModTrendDays>(7)
-const steamPage = ref(1)
-const steamPageSize = ref(20)
-const steamHasMore = ref(false)
-const steamTotalCount = ref<number | null>(null)
-const steamTotalPages = ref<number | null>(null)
-const steamSourceUrl = ref('')
-const steamMods = ref<SteamModListQueryResultItem[]>([])
 const installedMods = ref<ModItemDto[]>([])
+const {
+  steamKeyword, steamSort, steamTrendDays, steamPage, steamMods, steamSourceUrl, steamMeta,
+  steamLoadError, loadingSteam, pagination, resolvedPageCount, changeSteamPage, steamPagingSummary,
+  loadSteamMods, abortMarketRequest, resetMarket,
+} = useModMarket({
+  canLoad: () => pageActive && activeTab.value === 'market',
+  capture: actionScope.capture,
+  mergeInstalled: rows => mergeSteamRowsWithInstalled(rows, installedMods.value),
+  syncPending: (ids, isCurrent) => syncPendingWorkshopIds(ids, {
+    onTerminal: job => { if (isCurrent()) void handleInstallJobTerminal(job) },
+  }),
+})
 const taskRows = computed<TaskRowProgress[]>(() => {
   const queue = downloadQueue.value
   if (!queue || queue.instanceId !== selectedInstanceId.value) return []
@@ -145,8 +135,6 @@ const modRowProgress = useTaskRowProgress(taskRows)
 function bindModProgressSurface(element: unknown) { modRowProgress.surface.value = element as HTMLElement | null }
 watch(selectedInstanceId, modRowProgress.reset, { flush: 'sync' })
 watch([activeTab, isMobileMode], async () => { await nextTick(); modRowProgress.scheduleMeasure() }, { flush: 'post' })
-const steamMeta = ref<SteamModListMeta | null>(null)
-const steamAbortController = shallowRef<AbortController | null>(null)
 const accessStatusPanel = ref<InstanceType<typeof ModAccessStatusPanel> | null>(null)
 
 /** 离线兜底数据展示用：把 ISO 时间转成本地可读格式 */
@@ -180,61 +168,6 @@ function renderModRating(rating: number | null) {
     size: 'small',
     value: rating,
   })
-}
-
-const resolvedPageCount = computed(() => {
-  if (steamTotalPages.value !== null) {
-    return steamTotalPages.value
-  }
-  if (steamTotalCount.value !== null && steamPageSize.value > 0) {
-    return steamTotalCount.value === 0
-      ? 0
-      : Math.max(1, Math.ceil(steamTotalCount.value / steamPageSize.value))
-  }
-  return steamHasMore.value ? steamPage.value + 1 : steamPage.value
-})
-
-const steamPagingSummary = computed(() => {
-  if (steamTotalCount.value === null && steamTotalPages.value === null) {
-    return ''
-  }
-  const parts: string[] = []
-  if (steamTotalCount.value !== null) {
-    parts.push(`共 ${steamTotalCount.value} 条`)
-  }
-  if (resolvedPageCount.value > 0) {
-    parts.push(`${resolvedPageCount.value} 页`)
-  }
-  return parts.join(' · ')
-})
-
-const pagination = computed(() => ({
-  page: steamPage.value,
-  pageSize: steamPageSize.value,
-  pageCount: resolvedPageCount.value,
-  itemCount: steamTotalCount.value ?? undefined,
-  showSizePicker: false,
-  onChange: (page: number) => {
-    if (page === steamPage.value) {
-      return
-    }
-    const maxPage = resolvedPageCount.value
-    if (maxPage > 0 && (page < 1 || page > maxPage)) {
-      return
-    }
-    if (maxPage === 0) {
-      return
-    }
-    if (steamTotalPages.value === null && steamTotalCount.value === null && page > steamPage.value && !steamHasMore.value) {
-      return
-    }
-    steamPage.value = page
-    void loadSteamMods(false)
-  },
-}))
-
-function changeSteamPage(page: number) {
-  pagination.value.onChange(page)
 }
 
 const instanceOptions = computed(() => {
@@ -452,9 +385,7 @@ function subscribedStatusType(row: ModItemDto): 'success' | 'warning' | 'error' 
  * pending 的口径取决于队列有没有在跑：没跑就只是「待下载」（迁移包导入后默认如此），
  * 说成「下载中」会让用户以为正在下。
  */
-const pendingStatusLabel = computed(() => {
-  return '未就绪'
-})
+const pendingStatusLabel = '未就绪'
 
 function mergeSteamRowsWithInstalled(
   items: SteamModListQueryResultItem[],
@@ -513,9 +444,6 @@ function applyJobResultToInstalledMods(workshopId: string, mod?: ModItemDto, err
     }
   }
 }
-/** 列表里是否已经有渲染过的内容：失败/降级时用它决定「保留」还是「清空」 */
-const hasRenderedSteamRows = computed(() => steamMods.value.length > 0)
-
 /** 离线兜底的横幅：说清「为什么是旧的」以及「怎么办」 */
 function resolveSteamOfflineHint(meta: SteamModListMeta): string {
   const fetchedAt = meta.dataFetchedAt ? formatDateTime(meta.dataFetchedAt) : null
@@ -561,48 +489,6 @@ const steamTrendDaysOptions = [
   { label: '一年', value: 365 },
   { label: '有史以来', value: -1 },
 ]
-
-const TECHNICAL_STEAM_ERROR_PATTERNS = [
-  /^Command failed:/i,
-  /powershell/i,
-  /ParserError/i,
-  /CategoryInfo/i,
-  /FullyQualifiedErrorId/i,
-  /At line:\d+/i,
-  /Invoke-WebRequest/i,
-]
-
-function isTechnicalSteamErrorMessage(message: string): boolean {
-  const normalized = message.trim()
-  return !normalized || TECHNICAL_STEAM_ERROR_PATTERNS.some(pattern => pattern.test(normalized))
-}
-
-function getErrorMessage(error: unknown, fallback: string): string {
-  if (error instanceof Error && error.message) {
-    return isTechnicalSteamErrorMessage(error.message) ? fallback : error.message
-  }
-  if (typeof error === 'object' && error && 'error' in error) {
-    const apiError = error as BusinessErrorLike
-    if (apiError.error) {
-      return isTechnicalSteamErrorMessage(apiError.error) ? fallback : apiError.error
-    }
-  }
-  return fallback
-}
-
-function isAuthUnauthorizedError(error: unknown): boolean {
-  return typeof error === 'object'
-    && error !== null
-    && 'code' in error
-    && (error as BusinessErrorLike).code === 'AUTH_UNAUTHORIZED'
-}
-
-function isRequestCanceled(error: unknown): boolean {
-  return typeof error === 'object'
-    && error !== null
-    && 'code' in error
-    && (error as { code?: string }).code === 'ERR_CANCELED'
-}
 
 function showSubscribeSuccessGuide() {
   subscribeGuideNotificationRef.value?.destroy()
@@ -1318,7 +1204,7 @@ watch([selectedInstanceId, isMobileMode, activeTab], () => {
 onBeforeUnmount(() => {
   pageActive = false
   actionScope.invalidate()
-  steamAbortController.value?.abort()
+  abortMarketRequest()
   if (dragSnapshot.value) restoreDragDom(dragSnapshot.value)
   dragSnapshot.value = null
 })
@@ -1370,117 +1256,6 @@ async function saveModLoadOrder(workshopIds: string[], fromId: string) {
       if (refresh) await loadInstalledMods()
       await nextTick()
       if (action.isCurrent()) sortElement.value?.querySelector<HTMLButtonElement>(`[data-mod-id="${CSS.escape(fromId)}"] .mod-sort-handle`)?.focus()
-    }
-  }
-}
-
-async function loadSteamMods(
-  resetPage = false,
-  automatic = false,
-) {
-  if (!pageActive || activeTab.value !== 'market') return
-  const action = actionScope.capture()
-  if (!selectedInstanceId.value) {
-    steamMods.value = []
-    steamHasMore.value = false
-    steamTotalCount.value = null
-    steamTotalPages.value = null
-    steamMeta.value = null
-    return
-  }
-  if (resetPage) {
-    steamPage.value = 1
-  }
-  const queryIdentity = JSON.stringify([selectedInstanceId.value, steamKeyword.value.trim(), steamPage.value, steamPageSize.value, steamSort.value, steamTrendDays.value])
-  if (pendingSteamQuery === queryIdentity || (automatic && attemptedSteamQuery === queryIdentity)) return
-  steamAbortController.value?.abort()
-  const controller = new AbortController()
-  steamAbortController.value = controller
-  pendingSteamQuery = queryIdentity
-  attemptedSteamQuery = queryIdentity
-  loadingSteam.value = true
-  steamLoadError.value = null
-  const sameQuery = queryIdentity === renderedSteamQuery
-  const previousMeta = steamMeta.value
-  const previousSourceUrl = steamSourceUrl.value
-  if (!sameQuery) {
-    steamMods.value = []
-    steamHasMore.value = false
-    steamTotalCount.value = null
-    steamTotalPages.value = null
-    steamMeta.value = null
-    steamSourceUrl.value = ''
-    renderedSteamQuery = ''
-  }
-  try {
-    const response = await apiMod.getSteamModList(action.instanceId, {
-      keyword: steamKeyword.value.trim() || undefined,
-      page: steamPage.value,
-      pageSize: steamPageSize.value,
-      sort: steamSort.value,
-      trendDays: steamTrendDays.value,
-    }, {
-      signal: controller.signal,
-    })
-    if (controller.signal.aborted || !action.isCurrent() || !pageActive) {
-      return
-    }
-    if (response.data.meta?.upstreamUnavailable) {
-      // 后端给的是「连不上上游且一条缓存都没有」，此时确实没有内容可显示。
-      // 但如果本地还留着上一次成功的列表，就保留它——空白页比一份明确标注的
-      // 离线列表更没用（用户连自己订阅过什么都想不起来）。
-      if (!sameQuery || !hasRenderedSteamRows.value) {
-        steamMods.value = []
-        steamHasMore.value = false
-        steamTotalCount.value = null
-        steamTotalPages.value = null
-      }
-      steamSourceUrl.value = sameQuery && hasRenderedSteamRows.value ? previousSourceUrl : response.data.sourceUrl
-      steamPage.value = response.data.page
-      steamPageSize.value = response.data.pageSize > 0 ? response.data.pageSize : steamPageSize.value
-      steamMeta.value = sameQuery && hasRenderedSteamRows.value && previousMeta
-        ? { ...previousMeta, cached: true, stale: true, offline: true, source: 'cache-stale' }
-        : response.data.meta
-      return
-    }
-    steamLoadError.value = null
-    renderedSteamQuery = queryIdentity
-    steamMods.value = mergeSteamRowsWithInstalled(response.data.items, installedMods.value)
-    steamSourceUrl.value = response.data.sourceUrl
-    steamHasMore.value = response.data.hasMore
-    steamTotalCount.value = response.data.totalCount
-    steamTotalPages.value = response.data.totalPages
-    steamPage.value = response.data.page
-    steamPageSize.value = response.data.pageSize > 0 ? response.data.pageSize : steamPageSize.value
-    steamMeta.value = response.data.meta
-    syncPendingWorkshopIds(response.data.pendingWorkshopIds ?? [], {
-      onTerminal: job => { if (action.isCurrent()) void handleInstallJobTerminal(job) },
-    })
-  }
-  catch (error: unknown) {
-    if (isRequestCanceled(error) || controller.signal.aborted || !action.isCurrent() || !pageActive) {
-      return
-    }
-    // 请求整个失败了（超时/网络中断）：有内容就留着，只在确实空白时清空。
-    // 之前无论有没有内容都清空，用户看到的是「列表自己消失了」。
-    if (!sameQuery || !hasRenderedSteamRows.value) {
-      steamMods.value = []
-      steamHasMore.value = false
-      steamTotalCount.value = null
-      steamTotalPages.value = null
-    }
-    steamSourceUrl.value = sameQuery && hasRenderedSteamRows.value ? previousSourceUrl : ''
-    steamMeta.value = sameQuery && hasRenderedSteamRows.value && previousMeta ? { ...previousMeta, cached: true, stale: true, offline: true, source: 'cache-stale' } : null
-    if (isAuthUnauthorizedError(error) || (error as BusinessErrorLike)?.code === 'AUTH_FORBIDDEN' || (error as BusinessErrorLike)?.code === 'AUTH_FORCE_PASSWORD_CHANGE') {
-      return
-    }
-    steamLoadError.value = getErrorMessage(error, '请稍后重试，或检查面板连接。')
-  }
-  finally {
-    if (steamAbortController.value === controller) {
-      steamAbortController.value = null
-      pendingSteamQuery = ''
-      loadingSteam.value = false
     }
   }
 }
@@ -1706,20 +1481,7 @@ async function subscribeManualWorkshop() {
 
 function onInstanceChange(value: string) {
   selectedInstanceId.value = value
-  steamAbortController.value?.abort()
-  steamAbortController.value = null
-  pendingSteamQuery = ''
-  attemptedSteamQuery = ''
-  loadingSteam.value = false
-  steamMods.value = []
-  steamMeta.value = null
-  steamLoadError.value = null
-  renderedSteamQuery = ''
-  steamPage.value = 1
-  steamSourceUrl.value = ''
-  steamHasMore.value = false
-  steamTotalCount.value = null
-  steamTotalPages.value = null
+  resetMarket()
   checkedRowKeys.value = []
   installedMods.value = []
   modInstanceStatus.value = ''

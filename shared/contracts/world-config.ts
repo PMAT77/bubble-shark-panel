@@ -6,10 +6,17 @@ import { shardContainerStatusSchema, shardListSchema, shardWorldgenPresetSchema,
 const port = z.number().int().min(1).max(65535)
 export const worldConfigQuerySchema = z.object({ instanceId: instanceIdSchema })
 export const worldTargetSchema = worldConfigQuerySchema.extend({ worldId: worldIdSchema })
+export const worldConfigIssueSchema = z.object({
+  file: z.enum(['leveldataoverride.lua', 'worldgenoverride.lua']),
+  key: z.string().max(128).nullable(),
+  reason: z.string(),
+})
+export type WorldConfigIssue = z.infer<typeof worldConfigIssueSchema>
 export const worldConfigSchema = worldDefinitionSchema.extend({
   configured: z.boolean(), containerStatus: shardContainerStatusSchema,
   serverPort: port.nullable(), steamAuthPort: port.nullable(), steamMasterPort: port.nullable(),
   worldgenPreset: shardWorldgenPresetSchema.nullable(), overrides: z.record(z.string(), z.string()),
+  configurationEditable: z.boolean(), configurationIssues: z.array(worldConfigIssueSchema),
   worldSeed: worldSeedSchema.nullable(), currentWorldSeed: worldSeedSchema.nullable(), worldGenerated: z.boolean(),
 })
 export type WorldConfig = z.infer<typeof worldConfigSchema>

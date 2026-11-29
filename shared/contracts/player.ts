@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { PLAYER_KU_ID_PATTERN } from '../constants/player'
-import { instanceIdSchema } from './instance'
+import { instanceIdSchema } from './instance-id'
 import { worldIdSchema, worldRuntimeViewSchema } from './world'
 
 /** DST 玩家名单文件：管理员、封禁、白名单 */

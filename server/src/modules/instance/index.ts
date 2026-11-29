@@ -92,7 +92,7 @@ import {
   getInstallTaskId,
   projectInstanceInstallTask,
 } from './install-service'
-import { prepareInstallPathForRuntime } from './install-path'
+import { prepareStartDirectory } from './install-path'
 import { registerInstanceScheduledOps } from './scheduled-entry'
 import { cancelScheduledUpdate, cleanupInterruptedScheduledUpdate, isScheduledUpdateActive, runScheduledUpdate } from './scheduled-update'
 import { registerWorldMaintenanceStart } from './world-maintenance-entry'
@@ -803,8 +803,9 @@ function registerInstanceRouteHandlers(app: FastifyInstance) {
     if (startupIsActive(getStartupSnapshot(id, current.lastStartupReport))) {
       return businessError('该实例正在排队或启动中', request)
     }
+    const source = options?.skipAuth || instanceStartSource.getStore() === 'automatic' ? 'automatic' : 'manual'
     const pendingCleanup = currentStartupTask(id)
-    if (current.runtimeFailureKind === 'memory_protection' && (options?.skipAuth || instanceStartSource.getStore() === 'automatic')) return businessError('实例已内存保护停止，需要用户手动检查资源后启动', request)
+    if (current.runtimeFailureKind === 'memory_protection' && source === 'automatic') return businessError('实例已内存保护停止，需要用户手动检查资源后启动', request)
     if (current.runtimeFailureKind === 'memory_protection' && !current.lastStartupReport?.protectionStop?.cleanupCompleted) return businessError('内存保护清理未完成，请先再次停止实例', request)
     if (pendingCleanup?.snapshot.status === 'failed' && !pendingCleanup.controller.signal.aborted) {
       return businessError('上一轮启动正在清理，请稍后再试', request)
@@ -820,78 +821,31 @@ function registerInstanceRouteHandlers(app: FastifyInstance) {
       app.log.info({ instanceId: id, ownInstall, anyInstall, steamcmdBusy }, '实例启动被 SteamCMD/安装互斥拒绝')
       return businessError('当前有实例正在安装或更新游戏文件（SteamCMD），请等待完成后再启动', request)
     }
-    if (current.lastStartupReport?.worlds || current.installPath && hasInstanceWorldManifest(current.installPath)) {
-      const updateBlockMessage = await resolveStartBlockedByPendingUpdate(current)
-      if (updateBlockMessage) return businessError(updateBlockMessage, request)
-      const started = await startInstanceContainer(app, {
-        instanceId: id, gameCode: current.gameCode, installPath: current.installPath ?? '', instanceName: current.name,
-        gamePort: current.gamePort, target: options?.target ?? 'all',
-        source: options?.skipAuth || instanceStartSource.getStore() === 'automatic' ? 'automatic' : 'manual',
-      })
-      return started.ok ? success({ isSuccess: true, taskId: started.taskId }, request) : businessError(started.message, request)
-    }
-    if (await isInstanceContainerRunning(id)) {
-      if (options?.target === 'master') return businessError('主世界已经运行', request)
-      if (!options?.target && (!current.installPath || !readClusterShardEnabledFromInstall(current.installPath) || await isInstanceContainerRunning(id, 'caves'))) return success({ isSuccess: true }, request)
-      const started = await startInstanceContainer(app, {
-        instanceId: id, gameCode: current.gameCode, installPath: current.installPath ?? '', instanceName: current.name,
-        gamePort: current.gamePort, target: options?.target ?? 'all',
-        source: options?.skipAuth || instanceStartSource.getStore() === 'automatic' ? 'automatic' : 'manual',
-      })
+    const startRuntime = (installPath = current.installPath ?? '', gamePort = current.gamePort) => startInstanceContainer(app, {
+      instanceId: id, gameCode: current.gameCode, installPath, instanceName: current.name,
+      gamePort, target: options?.target ?? 'all', source,
+    })
+    const managedWorlds = current.lastStartupReport?.worlds || (current.installPath && hasInstanceWorldManifest(current.installPath))
+    if (managedWorlds || await isInstanceContainerRunning(id)) {
+      if (managedWorlds) {
+        const updateBlockMessage = await resolveStartBlockedByPendingUpdate(current)
+        if (updateBlockMessage) return businessError(updateBlockMessage, request)
+      }
+      else {
+        if (options?.target === 'master') return businessError('主世界已经运行', request)
+        if (!options?.target && (!current.installPath || !readClusterShardEnabledFromInstall(current.installPath) || await isInstanceContainerRunning(id, 'caves'))) return success({ isSuccess: true }, request)
+      }
+      const started = await startRuntime()
       return started.ok ? success({ isSuccess: true, taskId: started.taskId }, request) : businessError(started.message, request)
     }
     if (options?.target === 'caves') return businessError('请先启动主世界并等待就绪', request)
     const installPath = normalizeInstallPath(current.installPath ?? undefined) || await getDefaultSteamInstallPath(current.gameCode, current.id)
-    const installPathError = validateInstallPath(installPath)
-    if (installPathError) {
-      await updateGameInstanceRuntime(id, {
-        status: 'error',
-        lastError: installPathError,
-        lastErrorPhase: 'install',
-      })
-      return businessError(installPathError, request)
+    const failStart = async (message: string, phase: 'install' | 'runtime') => {
+      await updateGameInstanceRuntime(id, { status: 'error', lastError: message, lastErrorPhase: phase })
+      return businessError(message, request)
     }
-    const ensureDirError = prepareInstallPathForRuntime(installPath)
-    if (ensureDirError) {
-      const errorMessage = `安装目录创建失败: ${ensureDirError}`
-      await updateGameInstanceRuntime(id, {
-        status: 'error',
-        lastError: errorMessage,
-        lastErrorPhase: 'install',
-      })
-      return businessError(errorMessage, request)
-    }
-    if (!fs.existsSync(installPath)) {
-      const errorMessage = '安装路径不存在，请重新执行实例安装'
-      await updateGameInstanceRuntime(id, {
-        status: 'error',
-        lastError: errorMessage,
-        lastErrorPhase: 'install',
-      })
-      return businessError(errorMessage, request)
-    }
-    let installPathStat: fs.Stats
-    try {
-      installPathStat = fs.statSync(installPath)
-    }
-    catch {
-      const errorMessage = `安装路径不存在或不可访问: ${installPath}`
-      await updateGameInstanceRuntime(id, {
-        status: 'error',
-        lastError: errorMessage,
-        lastErrorPhase: 'install',
-      })
-      return businessError(errorMessage, request)
-    }
-    if (!installPathStat.isDirectory()) {
-      const errorMessage = `安装路径不是目录: ${installPath}`
-      await updateGameInstanceRuntime(id, {
-        status: 'error',
-        lastError: errorMessage,
-        lastErrorPhase: 'install',
-      })
-      return businessError(errorMessage, request)
-    }
+    const directoryError = prepareStartDirectory(installPath)
+    if (directoryError) return failStart(directoryError, 'install')
     const steamcmdImageReady = await isSteamcmdImagePresent()
     const installReadiness = current.gameCode.trim() === DST_APP_ID
       ? diagnoseDstInstallReadiness(installPath)
@@ -900,90 +854,59 @@ function registerInstanceRouteHandlers(app: FastifyInstance) {
         code: 'missing_game_files' as const,
         message: '当前仅支持饥荒（343050）实例启动',
       }
+    const installContext = {
+      installLogStatus: current.installLogStatus,
+      instanceStatus: current.status,
+      lastError: current.lastError,
+      lastErrorPhase: current.lastErrorPhase,
+    }
     if (!installReadiness.ready) {
-      const errorMessage = buildDstStartBlockedMessage(installReadiness, steamcmdImageReady, {
-        installLogStatus: current.installLogStatus,
-        instanceStatus: current.status,
-        lastError: current.lastError,
-        lastErrorPhase: current.lastErrorPhase,
-      })
-      await updateGameInstanceRuntime(id, {
-        status: 'error',
-        lastError: errorMessage,
-        lastErrorPhase: 'install',
-      })
-      return businessError(errorMessage, request)
+      const errorMessage = buildDstStartBlockedMessage(installReadiness, steamcmdImageReady, installContext)
+      return failStart(errorMessage, 'install')
     }
-    let gamePort = current.gamePort
-    if (current.gameCode.trim() === DST_APP_ID) {
-      const portResult = await resolveDstGamePortForStart({
-        instanceId: id,
-        nodeId: current.nodeId,
-        gameCode: current.gameCode,
-        installPath,
-        gamePort: current.gamePort,
-        autoAllocatePorts: body.data.autoAllocatePorts === true,
-      })
-      if (!portResult.ok) {
-        if (portResult.kind === 'port_conflict') {
-          return businessError(
-            portResult.probe.userMessage,
-            request,
-            ErrorCode.INSTANCE_PORT_CONFLICT,
-            {
-              conflictingPorts: portResult.probe.conflictingPorts,
-              suggestedGamePort: portResult.probe.suggestedGamePort,
-              currentGamePort: portResult.probe.currentGamePort,
-            },
-          )
-        }
-        await updateGameInstanceRuntime(id, {
-          status: 'error',
-          lastError: portResult.message,
-          lastErrorPhase: 'runtime',
-        })
-        return businessError(portResult.message, request)
+    const portResult = await resolveDstGamePortForStart({
+      instanceId: id,
+      nodeId: current.nodeId,
+      gameCode: current.gameCode,
+      installPath,
+      gamePort: current.gamePort,
+      autoAllocatePorts: body.data.autoAllocatePorts === true,
+    })
+    if (!portResult.ok) {
+      if (portResult.kind === 'port_conflict') {
+        return businessError(
+          portResult.probe.userMessage,
+          request,
+          ErrorCode.INSTANCE_PORT_CONFLICT,
+          {
+            conflictingPorts: portResult.probe.conflictingPorts,
+            suggestedGamePort: portResult.probe.suggestedGamePort,
+            currentGamePort: portResult.probe.currentGamePort,
+          },
+        )
       }
-      gamePort = portResult.gamePort
+      return failStart(portResult.message, 'runtime')
     }
-    const layoutResult = current.gameCode.trim() === DST_APP_ID
-      ? await withDstPortOperation(current.nodeId, async () => ensureDstLayout(installPath, {
-        instanceName: current.name,
-        gamePort,
-      }))
-      : { ok: false, message: '当前仅支持饥荒（343050）实例启动' }
+    const gamePort = portResult.gamePort
+    const layoutResult = await withDstPortOperation(current.nodeId, async () => ensureDstLayout(installPath, {
+      instanceName: current.name,
+      gamePort,
+    }))
     if (!layoutResult.ok) {
       const layoutReadiness = diagnoseDstInstallReadiness(installPath)
       const errorMessage = buildDstStartBlockedMessage(
         layoutReadiness.ready ? installReadiness : layoutReadiness,
         steamcmdImageReady,
-        {
-          installLogStatus: current.installLogStatus,
-          instanceStatus: current.status,
-          lastError: current.lastError,
-          lastErrorPhase: current.lastErrorPhase,
-        },
+        installContext,
       )
-      await updateGameInstanceRuntime(id, {
-        status: 'error',
-        lastError: errorMessage,
-        lastErrorPhase: 'install',
-      })
-      return businessError(errorMessage, request)
+      return failStart(errorMessage, 'install')
     }
-    if (current.gameCode.trim() === DST_APP_ID) {
-      try {
-        await syncInstanceModFilesFromDb(id, installPath)
-      }
-      catch (error) {
-        const message = error instanceof Error ? error.message : '同步 Mod 配置失败'
-        await updateGameInstanceRuntime(id, {
-          status: 'error',
-          lastError: message,
-          lastErrorPhase: 'runtime',
-        })
-        return businessError(message, request)
-      }
+    try {
+      await syncInstanceModFilesFromDb(id, installPath)
+    }
+    catch (error) {
+      const message = error instanceof Error ? error.message : '同步 Mod 配置失败'
+      return failStart(message, 'runtime')
     }
     const updateBlockMessage = await resolveStartBlockedByPendingUpdate(current)
     if (updateBlockMessage) {
@@ -1018,22 +941,9 @@ function registerInstanceRouteHandlers(app: FastifyInstance) {
         lastCommand: '正在准备 DST 运行镜像（若本地缺失将自动拉取）…',
         lastError: null,
       })
-      const started = await startInstanceContainer(app, {
-        target: options?.target ?? 'all',
-        source: options?.skipAuth || instanceStartSource.getStore() === 'automatic' ? 'automatic' : 'manual',
-        instanceId: id,
-        gameCode: current.gameCode,
-        installPath,
-        instanceName: current.name,
-        gamePort,
-      })
+      const started = await startRuntime(installPath, gamePort)
       if (!started.ok) {
-        await updateGameInstanceRuntime(id, {
-          status: 'error',
-          lastError: started.message,
-          lastErrorPhase: 'runtime',
-        })
-        return businessError(started.message, request)
+        return await failStart(started.message, 'runtime')
       }
       return success({ isSuccess: true, taskId: started.taskId }, request)
     }

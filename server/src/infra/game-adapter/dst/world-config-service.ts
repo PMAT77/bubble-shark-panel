@@ -4,6 +4,7 @@ import type { DbGameInstance } from '../../../shared/db'
 import type { WorldConfig, WorldConfigIssue, WorldConfigList, WorldConfigSave } from '../../../../../shared/contracts/world-config'
 import { worldConfigSaveSchema } from '../../../../../shared/contracts/world-config'
 import type { WorldDefinition } from '../../../../../shared/contracts/world'
+import { worldSeedPattern } from '../../../../../shared/contracts/shard'
 import { WORLD_CONFIG_KEYS } from '../../../../../shared/constants/world-config-keys'
 import { getContainerRuntime } from '../../container'
 import { buildShardContainerName } from '../../container/naming'
@@ -117,6 +118,15 @@ function inspectWorldConfigFile(content: string | null, file: WorldConfigIssue['
           appendConfigIssue(issues, { file, key: diagnosticKey, reason: typeof key === 'string'
             ? '键名需以小写字母开头，只含小写字母、数字、下划线，且不超过 64 个字符'
             : '键名不是字符串' })
+          continue
+        }
+        if (key === 'worldseed' && typeof option === 'number') {
+          const seed = String(option)
+          if (Number.isSafeInteger(option) && worldSeedPattern.test(seed)) {
+            overrides[key] = seed
+            continue
+          }
+          appendConfigIssue(issues, { file, key: diagnosticKey, reason: '数字型世界种子必须是 1–15 位非负整数' })
           continue
         }
         if (typeof option !== 'string') {

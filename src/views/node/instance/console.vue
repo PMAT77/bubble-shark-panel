@@ -7,7 +7,7 @@ import type { InstanceConnectInfo, InstanceConsoleLogFilter, InstanceConsoleLogL
 import apiInstance from '@/api/modules/instance'
 import { routeToNodeInstance } from '@/navigation/game-routes'
 import { copyTextToClipboard } from '@/utils/copyToClipboard'
-import { consoleLogWorldLabel, filterConsoleLines, formatConsoleLogLineForCopy, isCommandEcho } from './consoleLogDisplay'
+import { consoleLogStreamClass, consoleLogWorldLabel, filterConsoleLines, formatConsoleLogLineForCopy, isCommandEcho } from './consoleLogDisplay'
 import { formatDateTime } from './utils'
 import { getInstanceState, resolveRuntimeReadinessView } from './instanceDisplay'
 import { useInstanceStartup } from './composables/useInstanceStartup'
@@ -117,24 +117,6 @@ const commandTargetAvailable = computed(() => !!connectInfo.value && commandWorl
 const logWorldOptions = computed(() => commandWorldOptions.value.map(world => ({ value: world.value, label: worldNames.value[world.value] ?? world.label })))
 
 const emptyLogHint = '暂无日志，启动实例后显示'
-
-/**
- * 命令回显用琥珀色加粗突出：合并视图里游戏日志很吵，
- * 用户需要能一眼定位「这条是我刚发的命令」，紧随其后的就是它的输出。
- */
-function streamClass(line: InstanceConsoleLogLine) {
-  if (isCommandEcho(line)) {
-    return 'text-amber-300 font-medium'
-  }
-  switch (line.stream) {
-    case 'stderr':
-      return 'text-rose-400'
-    case 'system':
-      return 'text-sky-400'
-    default:
-      return 'text-foreground/90'
-  }
-}
 
 function scrollToBottom(force = false) {
   if (!force && !autoScroll.value) {
@@ -771,7 +753,7 @@ onBeforeUnmount(deactivate)
                   v-if="line.worldId || line.shard"
                   class="text-amber-400/90 mr-1.5"
                 >[{{ consoleLogWorldLabel(line, worldNames) }}]</span>
-                <span :class="streamClass(line)">{{ line.text }}</span>
+                <span :class="consoleLogStreamClass(line)">{{ line.text }}</span>
               </div>
             </div>
             <FaButton v-if="displayedLogs.length" size="sm" class="absolute bottom-3 right-3" @click="scrollToBottom(true)">

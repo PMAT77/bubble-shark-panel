@@ -37,6 +37,24 @@ export function isCommandEcho(line: InstanceConsoleLogLine): boolean {
 }
 
 /**
+ * 日志视口始终使用深色终端背景，因此普通输出也必须使用固定浅色文字，
+ * 避免浅色页面主题把 `foreground` 解析成与终端背景近似的深色。
+ */
+export function consoleLogStreamClass(line: InstanceConsoleLogLine): string {
+  if (isCommandEcho(line)) {
+    return 'text-amber-300 font-medium'
+  }
+  switch (line.stream) {
+    case 'stderr':
+      return 'text-rose-400'
+    case 'system':
+      return 'text-sky-400'
+    default:
+      return 'text-zinc-100'
+  }
+}
+
+/**
  * 控制台视图的日志流过滤。
  *
  * 实时日志流推的是全量行，过滤放在前端做：语义必须与后端

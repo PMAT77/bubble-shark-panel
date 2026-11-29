@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { InstanceConsoleLogLine } from '@/api/modules/instance'
-import { consoleLogWorldLabel, filterConsoleLines, formatConsoleLogLineForCopy, isCommandEcho } from './consoleLogDisplay.ts'
+import { consoleLogStreamClass, consoleLogWorldLabel, filterConsoleLines, formatConsoleLogLineForCopy, isCommandEcho } from './consoleLogDisplay.ts'
 
 function makeLine(partial: Partial<InstanceConsoleLogLine> & { text: string }): InstanceConsoleLogLine {
   return {
@@ -91,6 +91,18 @@ describe('isCommandEcho', () => {
 
   it('requires the separator after the marker', () => {
     assert.equal(isCommandEcho(makeLine({ stream: 'system', text: '>' })), false)
+  })
+})
+
+describe('consoleLogStreamClass', () => {
+  it('keeps ordinary game output readable on the dark console surface in either theme', () => {
+    assert.equal(consoleLogStreamClass(makeLine({ stream: 'stdout', text: 'Mods registered.' })), 'text-zinc-100')
+  })
+
+  it('preserves the existing colors for errors, system messages, and command echoes', () => {
+    assert.equal(consoleLogStreamClass(makeLine({ stream: 'stderr', text: 'failed' })), 'text-rose-400')
+    assert.equal(consoleLogStreamClass(makeLine({ stream: 'system', text: 'connected' })), 'text-sky-400')
+    assert.equal(consoleLogStreamClass(makeLine({ stream: 'system', text: '> c_save()' })), 'text-amber-300 font-medium')
   })
 })
 

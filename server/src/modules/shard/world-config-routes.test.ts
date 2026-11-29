@@ -109,7 +109,7 @@ it('reads and edits an additional surface world without changing its secondary r
   assert.equal(fs.readFileSync(path.join(f.root, 'Caves', 'worldgenoverride.lua'), 'utf8'), caves)
 })
 
-it('reads and saves the Klei plain-text format while keeping its preset fields and rejecting scripts', async t => {
+it('reads and saves the Klei plain-text format while keeping preset fields and reporting unsupported scripts', async t => {
   const f = await fixture(t)
   const lua = path.join(f.root, 'ForestTwo', 'worldgenoverride.lua')
   const content = 'KLEI     1 return {\n  override_enabled = true,\n  worldgen_preset = "SURVIVAL_TOGETHER",\n  settings_preset = "SURVIVAL_TOGETHER",\n  overrides = {},\n}\n'
@@ -126,8 +126,13 @@ it('reads and saves the Klei plain-text format while keeping its preset fields a
 
   for (const unsafe of [content.replace('KLEI     1', 'KLEI     2'), content.replace('overrides = {}', 'overrides = buildOptions()')]) {
     fs.writeFileSync(lua, unsafe)
-    assert.match((await f.get()).error, /自定义 Lua/)
-    assert.match((await f.save({ worldRuleOverrides: { autumn: 'long' } })).error, /自定义 Lua/)
+    const read = await f.get()
+    assert.equal(read.error, '')
+    const world = read.data.worlds.find((item: { id: string }) => item.id === 'forest-two')
+    assert.ok(world)
+    assert.equal(world.configurationEditable, false)
+    assert.ok(world.configurationIssues.some((issue: { file: string }) => issue.file === 'worldgenoverride.lua'))
+    assert.match((await f.save({ worldRuleOverrides: { autumn: 'long' } })).error, /包含面板无法安全修改的配置/)
     assert.equal(fs.readFileSync(lua, 'utf8'), unsafe)
   }
 })
@@ -145,7 +150,12 @@ it('reads managed world status without requiring editable Lua or sending game co
   const overview = async (instanceId = f.instance.id) => (await f.app.inject({
     url: `/app/instance/worlds/overview?instanceId=${instanceId}`, headers: { token: f.token },
   })).json()
-  assert.match((await f.get()).error, /自定义 Lua/)
+  const config = await f.get()
+  assert.equal(config.error, '')
+  const masterConfig = config.data.worlds.find((world: { id: string }) => world.id === 'master')
+  assert.ok(masterConfig)
+  assert.equal(masterConfig.configurationEditable, false)
+  assert.ok(masterConfig.configurationIssues.some((issue: { file: string }) => issue.file === 'worldgenoverride.lua'))
   const result = await overview()
   assert.equal(result.error, '')
   const data = instanceWorldOverviewSchema.parse(result.data)

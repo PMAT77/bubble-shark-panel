@@ -22,6 +22,8 @@ const props = defineProps<{
   reading?: boolean
   /** 正在按新种子重置世界 */
   resetting?: boolean
+  /** 当前世界配置无法安全编辑时锁定配置输入 */
+  disabled?: boolean
   busy?: boolean
   worldGenerated?: boolean
   seedPending?: boolean
@@ -37,7 +39,7 @@ const emit = defineEmits<{
   'reset': []
 }>()
 
-const worldgenLocked = computed(() => Boolean(props.worldGenerated || props.busy || !hasPermission('world:write')))
+const worldgenLocked = computed(() => Boolean(props.disabled || props.worldGenerated || props.busy || !hasPermission('world:write')))
 
 const isMaster = computed(() => props.shard === 'master')
 
@@ -110,7 +112,7 @@ const seedHint = computed(() => props.worldGenerated
     <section class="flex flex-col gap-3">
       <h3 class="text-sm font-medium">世界种子</h3>
       <div class="flex flex-wrap items-center gap-3">
-        <NInput :value="worldSeed" class="w-full! sm:w-80!" :disabled="busy || (allowRegenerate === false ? !hasPermission('world:write') : (worldGenerated ? !hasPermission('world:reset') : !hasPermission('world:write') && !hasPermission('world:reset')))" :input-props="{ inputmode: 'numeric', 'aria-label': '世界种子' }" placeholder="留空使用随机种子" @update:value="updateWorldSeed" />
+        <NInput :value="worldSeed" class="w-full! sm:w-80!" :disabled="disabled || busy || (allowRegenerate === false ? !hasPermission('world:write') : (worldGenerated ? !hasPermission('world:reset') : !hasPermission('world:write') && !hasPermission('world:reset')))" :input-props="{ inputmode: 'numeric', 'aria-label': '世界种子' }" placeholder="留空使用随机种子" @update:value="updateWorldSeed" />
         <div class="flex flex-wrap items-center gap-2">
           <NButton v-if="instanceRunning && hasPermission('world:read')" :loading="reading" :disabled="reading || busy" @click="emit('read')">读取当前种子</NButton>
           <NButton v-if="allowRegenerate !== false && hasPermission('world:reset')" type="error" secondary :loading="resetting" :disabled="busy" @click="emit('reset')">{{ isMaster ? '重新生成地上' : '重新生成洞穴' }}</NButton>

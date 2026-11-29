@@ -2,7 +2,7 @@ import api from '../index'
 import type { InstanceWorldOverview, WorldConfigList, WorldConfigSave, WorldSeedProbe } from '../../../shared/contracts/world-config'
 import type { WorldChange, PortalPair, WorldPortalList } from '../../../shared/contracts/world-management'
 import type { WorldRegistryDto } from '../../../shared/contracts/world'
-export type { InstanceWorldOverview, ManagedWorldOverview, WorldConfig, WorldConfigList, WorldConfigSave } from '../../../shared/contracts/world-config'
+export type { InstanceWorldOverview, ManagedWorldOverview, WorldConfig, WorldConfigIssue, WorldConfigList, WorldConfigSave } from '../../../shared/contracts/world-config'
 
 export default {
   previewAdoption: (input: { instanceId: string, directory: string }) => api.post('app/instance/worlds/adopt/preview', input, { suppressErrorToast: true }),

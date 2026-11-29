@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onActivated, ref, watch } from 'vue'
 import { NAlert, NButton, NFormItem, NInputNumber, NSelect, NTabPane, NTabs, NTag, useDialog, useMessage } from 'naive-ui'
-import apiWorld, { type WorldConfig, type WorldConfigList, type WorldConfigSave } from '@/api/modules/world-config'
+import apiWorld, { type WorldConfig, type WorldConfigIssue, type WorldConfigList, type WorldConfigSave } from '@/api/modules/world-config'
 import apiInstance from '@/api/modules/instance'
 import { useNarrowFormLayout } from '@/composables/useNarrowFormLayout'
 import { ROUTE_NAMES, routeToInstanceDetail } from '@/navigation/game-routes'
@@ -57,8 +57,8 @@ const world = computed(() => data.value.worlds.find(world => world.id === select
 const draft = computed(() => drafts.value[selected.value])
 const seedPending = computed(() => !!world.value?.worldGenerated && (draft.value?.seed !== saved.value[selected.value]?.seed
   || world.value.worldSeed !== null && world.value.worldSeed !== world.value.currentWorldSeed))
-const options = computed(() => data.value.worlds.map(world => ({ value: world.id, label: `${worldNameLabel(world)}${dirty(world.id) ? ' *' : ''}${!world.enabled ? '（已停用）' : ''}` })))
-const canWrite = computed(() => hasPermission('world:write') && !!world.value?.configured && !!draft.value?.preset)
+const options = computed(() => data.value.worlds.map(world => ({ value: world.id, label: `${worldNameLabel(world)}${dirty(world.id) ? ' *' : ''}${!world.enabled ? '（已停用）' : ''}${!world.configurationEditable ? '（只读）' : ''}` })))
+const canWrite = computed(() => hasPermission('world:write') && !!world.value?.configured && !!world.value.configurationEditable && !!draft.value?.preset)
 const portsEditable = computed(() => canWrite.value && hasPermission('instance:ports') && ['stopped', 'error'].includes(data.value.instanceStatus))
 const currentState = ref('')
 let stateVersion = 0
@@ -78,6 +78,9 @@ watch(selected, async id => {
 
 function changes(current: Record<string, string>, baseline: Record<string, string>) {
   return Object.fromEntries(Object.entries(current).filter(([key, value]) => baseline[key] !== value))
+}
+function configIssueLabel(issue: WorldConfigIssue) {
+  return `${issue.file}${issue.key !== null ? ` · ${issue.key || '空键名'}` : ''}：${issue.reason}`
 }
 function configDirty(id: string) {
   const current = world.value
@@ -171,14 +174,20 @@ onActivated(refreshSelectedSeed)
       <span v-if="currentState" class="text-sm">{{ currentState }}</span>
     </div>
     <template v-if="world && draft">
-      <NAlert v-if="!world.configured || !draft.preset" type="warning" :bordered="false">该世界配置缺失或预设无法识别，请先核对文件。</NAlert>
+      <NAlert v-if="world.configurationIssues.length" type="warning" :bordered="false">
+        <p>此世界包含面板暂不支持安全编辑的配置，已设为只读；原配置文件保持不变。</p>
+        <ul class="mt-2 list-disc space-y-1 pl-5">
+          <li v-for="issue in world.configurationIssues" :key="`${issue.file}:${issue.key ?? ''}:${issue.reason}`">{{ configIssueLabel(issue) }}</li>
+        </ul>
+      </NAlert>
+      <NAlert v-else-if="!world.configured || !draft.preset" type="warning" :bordered="false">该世界配置缺失或预设无法识别，请先核对文件。</NAlert>
       <NTabs v-model:value="tab" type="line" :placement="isNarrowViewport ? 'top' : 'left'" size="small" class="world-settings-tabs mt-2">
         <NTabPane :tab-props="keyboardTabProps(tab === 'rules')" name="rules" tab="世界规则">
           <ShardWorldRulesSection v-model="draft.rules" :shard="kindFor(world)" :disabled="!canWrite || busy" />
         </NTabPane>
         <NTabPane :tab-props="keyboardTabProps(tab === 'worldgen')" name="worldgen" tab="世界生成">
           <ShardWorldgenSection v-if="draft.preset" v-model="draft.preset" v-model:worldgen-config="draft.worldgen" v-model:world-seed="draft.seed"
-            :shard="kindFor(world)" :shard-folder="world.directory" :world-generated="world.worldGenerated"
+            :shard="kindFor(world)" :shard-folder="world.directory" :world-generated="world.worldGenerated" :disabled="!canWrite"
             :allow-regenerate="false" :busy="busy" :reading="reading" :instance-running="world.enabled && world.containerStatus === 'running'"
             :seed-pending="seedPending" @read="readSeed()" />
           <NButton v-if="world.worldGenerated && hasPermission('world:write')" class="mt-4" :disabled="!canWrite || busy || draft.seed === saved[world.id]?.seed" @click="save(false, true)">保存下次生成种子</NButton>
@@ -186,7 +195,7 @@ onActivated(refreshSelectedSeed)
             class="inline-block mt-4 ml-3 text-sm text-primary underline" :to="routeToInstanceDetail(data.instanceId, 'commands')">前往世界维护</RouterLink>
         </NTabPane>
         <NTabPane :tab-props="keyboardTabProps(tab === 'network')" name="network" tab="端口">
-          <p v-if="!portsEditable" class="mb-4 text-sm">修改端口需要端口权限，并先停止全部世界。</p>
+          <p v-if="!portsEditable" class="mb-4 text-sm">{{ world.configurationIssues.length ? '该世界存在无法安全编辑的配置，端口也暂不可修改。' : '修改端口需要端口权限，并先停止全部世界。' }}</p>
           <div class="max-w-60 space-y-2">
             <NFormItem label="游戏端口"><NInputNumber v-model:value="draft.serverPort" :min="1" :max="65535" :disabled="!portsEditable || busy" /></NFormItem>
             <NFormItem label="Steam 认证端口"><NInputNumber v-model:value="draft.steamAuthPort" :min="1" :max="65535" :disabled="!portsEditable || busy" /></NFormItem>

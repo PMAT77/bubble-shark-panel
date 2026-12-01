@@ -10,21 +10,30 @@ function world(id: string, portals: WorldPortal[], live = true): WorldPortalList
   return { worldId: id, displayName: id, live, message: null, snapshot: { gameId: id, session: 'current', portals } }
 }
 
-it('shows a reciprocal route once and retains both selectable endpoints and numeric entrance order', () => {
+it('shows a reciprocal route once and retains all endpoints for pairing in numeric entrance order', () => {
   const view = describeWorldPortals({ worlds: [world('A', [portal('10'), portal('1', 'B', '7'), portal('2')]), world('B', [portal('7', 'A', '1')])] })
   assert.deepEqual(view.routes.map(route => [route.label, route.route, route.state]), [['A #1', 'B #7', '双向已配对']])
-  assert.deepEqual(view.worlds[0]?.unpaired.map(entry => entry.endpoint.id), ['2', '10'])
+  assert.deepEqual(view.entries.filter(entry => entry.live).map(entry => entry.endpoint.id), ['1', '2', '10', '7'])
   assert.equal(view.entries.length, 4)
 })
 
-it('keeps unconfirmed directions, cached endpoints and offline destinations distinguishable', () => {
+it('hides one-way and unpaired routes but keeps offline reciprocal routes visible', () => {
   const view = describeWorldPortals({ worlds: [
-    world('A', [portal('1', 'B', '7'), { ...portal('2', 'C', '3'), available: false }]),
-    world('B', [portal('7', 'A', '1')], false),
+    world('A', [portal('1', 'B', '7'), { ...portal('2', 'C', '3'), available: false }, portal('4')]),
+    world('B', [{ ...portal('7', 'A', '1'), available: false }], false),
   ] })
-  assert.deepEqual(view.routes.map(route => route.state), ['回程待确认', '目标离线', '上次记录'])
-  assert.ok(view.routes.every(route => !route.reciprocal))
-  assert.equal(view.entries.filter(entry => entry.live).length, 2)
+  assert.deepEqual(view.routes.map(route => [route.label, route.state, route.bothLive]), [['A #1', '目标离线', false]])
+  assert.ok(view.routes.every(route => route.reciprocal))
+  assert.equal(view.entries.filter(entry => entry.live).length, 3)
+  assert.equal(view.entries.length, 4)
+})
+
+it('marks a cached pair offline when its displayed source world is stopped', () => {
+  const view = describeWorldPortals({ worlds: [
+    world('A', [portal('1', 'B', '7')], false),
+    world('B', [portal('7', 'A', '1')]),
+  ] })
+  assert.deepEqual(view.routes.map(route => [route.state, route.bothLive]), [['世界离线', false]])
 })
 
 it('localizes default portal labels while retaining endpoint IDs and custom world names', () => {

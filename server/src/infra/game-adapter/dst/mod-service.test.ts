@@ -114,6 +114,29 @@ describe('mod-service', () => {
     assert.equal(fs.readFileSync(path.join(installPath, 'mods', 'dedicated_server_mods_setup.lua'), 'utf8'), '')
   })
 
+  it('loads the portal runtime for a managed two-world instance without configured seeds', () => {
+    const installPath = createInstallPath()
+    const clusterRoot = resolveClusterRoot(installPath)
+    fs.mkdirSync(clusterRoot, { recursive: true })
+    fs.writeFileSync(path.join(clusterRoot, WORLD_MANIFEST_FILE), JSON.stringify({ version: 1, worlds: [
+      { id: 'master', directory: 'Master', displayName: '主世界', kind: 'surface', role: 'master', enabled: true },
+      { id: 'caves', directory: 'Caves', displayName: '洞穴', kind: 'caves', role: 'secondary', enabled: true },
+    ] }))
+
+    writeInstanceModFiles(installPath, [])
+
+    const overrides = (folder: string) => parseModOverridesEntries(path.join(clusterRoot, folder, 'modoverrides.lua'), { strict: true })[0]
+    for (const folder of ['Master', 'Caves']) {
+      assert.deepEqual(overrides(folder)?.configurationOptions, { refresh_portals: true })
+      assert.equal(overrides(folder)?.workshopId, BSP_WORLD_SEED_MOD_ID)
+      assert.equal(overrides(folder)?.enabled, true)
+      const runtime = fs.readFileSync(path.join(resolveWorldSeedModDir(installPath, folder), 'modmain.lua'), 'utf8')
+      assert.match(runtime, /_bsp_portal_state_guarded/)
+      assert.match(runtime, /IsCancelled\(self\) and permanent ~= true/)
+      assert.match(runtime, /IsCancelled\(migrator\)/)
+    }
+  })
+
   it('reads mod dependencies from the panel record and from modinfo.lua', () => {
     const installPath = createInstallPath()
     // 面板记录的依赖（订阅时写入）

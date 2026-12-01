@@ -36,3 +36,5 @@ export type PortalEndpoint = z.infer<typeof portalEndpointSchema>
 export const portalPairSchema = worldRegistryQuerySchema.extend({ from: portalEndpointSchema, to: portalEndpointSchema }).strict()
   .refine(body => body.from.worldId !== body.to.worldId, '请选择不同世界的两个入口')
 export type PortalPair = z.infer<typeof portalPairSchema>
+export const portalUnpairSchema = portalPairSchema
+export type PortalUnpair = z.infer<typeof portalUnpairSchema>

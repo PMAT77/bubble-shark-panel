@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { after, before, it, type TestContext } from 'node:test'
 import Fastify from 'fastify'
+import { eq } from 'drizzle-orm'
 import { getContainerRuntime } from '../../infra/container'
 import { ensureDstCavesShardConfig, ensureDstClusterConfig } from '../../infra/game-adapter/dst/cluster-config'
 import { resolveClusterRoot } from '../../infra/game-adapter/dst/shard-layout'
@@ -13,6 +14,8 @@ import { extractArchive } from '../../infra/backup/archive'
 import { readInstanceWorldRegistry, WORLD_MANIFEST_FILE } from '../../infra/game-adapter/dst/world-registry'
 import { ErrorCode } from '../../../../shared/constants/error-code'
 import { addUserInstanceGrants, closeDatabase, createGameInstance, deleteGameInstanceById, findUserByAccount, initDatabase } from '../../shared/db'
+import { ensureDb, nowIso } from '../../shared/db/connection'
+import { userPermissions } from '../../shared/db/schema'
 import { beginInstanceContentActivity } from '../../shared/instance-content/operation'
 import { registerAuthModule } from '../auth'
 import { registerWorldManagementRoutes } from './world-management-routes'
@@ -38,6 +41,12 @@ after(async () => {
   closeDatabase()
   fs.rmSync(temp, { recursive: true, force: true })
 })
+
+async function setPermissions(keys: string[]) {
+  const { drizzleDb } = ensureDb()
+  await drizzleDb.delete(userPermissions).where(eq(userPermissions.userId, userId))
+  if (keys.length) await drizzleDb.insert(userPermissions).values(keys.map(permission => ({ userId, permission, createdAt: nowIso() })))
+}
 
 function gameLog(gameId: string, sessionId = session, name = 'Caves') {
   return [
@@ -89,6 +98,20 @@ it('returns a retryable busy response for pairing before reading or changing wor
     release()
   }
   assert.match((await pair()).json().error, /先将实例纳入世界管理/)
+})
+
+it('requires world:write for the unpair endpoint', async t => {
+  const room = await legacyRoom(t)
+  const endpoint = { id: '1', session, destination: '7', receives: '1', automatic: false }
+  const payload = { instanceId: room.instanceId,
+    from: { ...endpoint, worldId: 'master' },
+    to: { ...endpoint, id: '7', worldId: 'caves', destination: '1', receives: '7' },
+  }
+
+  await setPermissions(['world:read'])
+  const denied = await app.inject({ method: 'PUT', url: '/app/instance/worlds/portals/unpair', headers: { token }, payload })
+  assert.equal(denied.json().code, ErrorCode.FORBIDDEN)
+  await setPermissions(['world:read', 'world:write'])
 })
 
 it('adds a second surface to a saved legacy room using the original cave identity', async t => {

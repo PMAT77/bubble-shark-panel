@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, h, onActivated, onMounted, ref } from 'vue'
-import { NAlert, NButton, NEmpty, NFormItem, NModal, NSelect, NSpin, NTag, useMessage } from 'naive-ui'
+import { NAlert, NButton, NEmpty, NFormItem, NModal, NPopconfirm, NSelect, NSpin, NTag, useMessage } from 'naive-ui'
 import type { SelectRenderLabel } from 'naive-ui'
 import { ErrorCode } from '../../../../../../shared/constants/error-code'
-import type { WorldPortalList } from '../../../../../../shared/contracts/world-management'
+import type { PortalUnpair, WorldPortalList } from '../../../../../../shared/contracts/world-management'
 import apiWorld from '@/api/modules/world-config'
 import { ROUTE_NAMES } from '@/navigation/game-routes'
 import { apiErrorMessage } from '@/utils/apiErrorMessage'
@@ -20,11 +20,14 @@ const saving = ref(false)
 const editing = ref(false)
 const error = ref('')
 const pairError = ref('')
+const unpairError = ref('')
+const pendingUnpair = ref<{ body: PortalUnpair, label: string } | null>(null)
 const left = ref<string | null>(null)
 const right = ref<string | null>(null)
 const view = computed(() => describeWorldPortals(inventory.value ?? { worlds: [] }))
 const liveEntries = computed(() => view.value.entries.filter(entry => entry.live))
-const canPair = computed(() => hasPermission('world:write') && new Set(liveEntries.value.map(entry => entry.worldId)).size >= 2)
+const canWrite = computed(() => hasPermission('world:write'))
+const canPair = computed(() => canWrite.value && new Set(liveEntries.value.map(entry => entry.worldId)).size >= 2)
 const first = computed(() => liveEntries.value.find(entry => entry.value === left.value))
 const second = computed(() => liveEntries.value.find(entry => entry.value === right.value))
 const returnOptions = computed(() => liveEntries.value.filter(entry => entry.worldId !== first.value?.worldId))
@@ -44,8 +47,12 @@ function observe(list: WorldPortalList) {
   inventory.value = list
   emit('observed', list)
 }
-async function refresh() {
+async function refresh(clearPendingUnpair = false) {
   if (reading.value) return
+  if (clearPendingUnpair) {
+    pendingUnpair.value = null
+    unpairError.value = ''
+  }
   reading.value = true
   error.value = ''
   try { observe((await apiWorld.portals(props.instanceId)).data) }
@@ -94,14 +101,38 @@ async function savePair() {
     right.value = null
   } finally { saving.value = false }
 }
+
+async function executeUnpair() {
+  const pending = pendingUnpair.value
+  if (!pending || !canWrite.value || saving.value) return
+  saving.value = true
+  unpairError.value = ''
+  try {
+    observe((await apiWorld.unpair(pending.body)).data)
+    pendingUnpair.value = null
+    message.success('入口配对已取消并保存')
+  } catch (cause) {
+    unpairError.value = apiErrorMessage(cause, '取消配对失败')
+    await refresh()
+  } finally { saving.value = false }
+}
+
+function requestUnpair(route: (typeof view.value.routes)[number]) {
+  if (!canWrite.value || saving.value || !route.bothLive || !route.peerEndpoint) return
+  pendingUnpair.value = {
+    body: { instanceId: props.instanceId, from: route.endpoint, to: route.peerEndpoint },
+    label: `${route.label} ↔ ${route.route}`,
+  }
+  void executeUnpair()
+}
 </script>
 
 <template>
-  <section class="space-y-3">
+  <section class="portal-panel space-y-3">
     <header class="flex flex-wrap items-center justify-between gap-2">
       <h3 class="text-base font-medium">游戏内入口</h3>
       <div class="flex items-center gap-2">
-        <NButton size="small" :loading="reading" :disabled="reading || saving" @click="refresh">
+        <NButton size="small" :loading="reading" :disabled="reading || saving" @click="refresh(true)">
           <template #icon><FaIcon name="i-lucide:refresh-cw" /></template>
           刷新入口
         </NButton>
@@ -111,6 +142,12 @@ async function savePair() {
         </NButton>
       </div>
     </header>
+    <NAlert v-if="pendingUnpair && unpairError" type="error" :title="`取消配对失败：${pendingUnpair.label}`">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span>{{ unpairError }}</span>
+        <NButton size="small" type="error" secondary :loading="saving" :disabled="reading || saving" @click="executeUnpair">重试取消</NButton>
+      </div>
+    </NAlert>
     <NAlert v-if="error" type="warning">{{ error }}</NAlert>
     <div v-else-if="reading && !view.worlds.length" class="flex min-h-28 flex-col items-center justify-center gap-2 text-sm text-muted-foreground" role="status">
       <NSpin size="small" />
@@ -118,38 +155,27 @@ async function savePair() {
     </div>
     <NEmpty v-else-if="!view.worlds.length" size="small" description="暂无入口数据" class="min-h-28 justify-center" />
     <template v-else>
-      <ul v-if="view.routes.length" aria-label="已设定的入口路线" class="divide-y divide-border overflow-hidden rounded-lg border border-border">
-        <li v-for="route in view.routes" :key="route.value" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 bg-muted/30 px-3 py-2.5">
-          <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-sm font-medium">
+      <ul v-if="view.routes.length" aria-label="已设定的入口路线" class="portal-routes">
+        <li v-for="route in view.routes" :key="route.value" class="portal-route flex flex-wrap items-center justify-between gap-x-2 gap-y-2 rounded-lg border border-border bg-muted/30 px-3 py-2">
+          <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm font-medium">
             <span class="break-all">{{ route.label }}</span>
             <span class="text-muted-foreground" :aria-label="route.reciprocal ? '双向' : '前往'">{{ route.reciprocal ? '↔' : '→' }}</span>
             <span class="break-all">{{ route.route }}</span>
           </div>
-          <NTag size="small" round :bordered="false" :type="route.reciprocal ? 'success' : route.state === '上次记录' ? 'default' : 'warning'">{{ route.state }}</NTag>
+          <div class="flex flex-wrap items-center gap-2">
+            <NTag size="small" round :bordered="false" :type="route.state.includes('离线') ? 'warning' : 'success'">{{ route.state }}</NTag>
+            <NPopconfirm v-if="canWrite" :disabled="!route.bothLive || reading || saving" @positive-click="requestUnpair(route)">
+              <template #trigger>
+                <NButton size="tiny" secondary :loading="saving && pendingUnpair?.body.from.id === route.endpoint.id && pendingUnpair?.body.from.worldId === route.endpoint.worldId"
+                  :disabled="!route.bothLive || reading || saving">取消配对</NButton>
+              </template>
+              <span>确定取消 {{ route.label }} ↔ {{ route.route }} 的配对？地图中的入口会保留。</span>
+            </NPopconfirm>
+            <span v-if="canWrite && !route.bothLive" class="text-xs text-muted-foreground">两端运行后可取消</span>
+          </div>
         </li>
       </ul>
-      <div class="grid items-start gap-2 sm:grid-cols-2">
-        <div v-for="world in view.worlds" :key="world.worldId" class="min-w-0 rounded-md border border-border px-3 py-2">
-          <details v-if="world.unpaired.length" class="group">
-            <summary class="flex cursor-pointer list-none items-center gap-2 rounded-sm text-sm focus-visible:outline-primary">
-              <FaIcon name="i-lucide:chevron-right" class="size-4 shrink-0 text-muted-foreground group-open:rotate-90" />
-              <span class="min-w-0 flex-1 break-all font-medium">{{ world.displayName }}</span>
-              <span class="text-xs text-muted-foreground">{{ world.unpaired.length }} 个待配对</span>
-            </summary>
-            <div class="mt-2 flex flex-wrap gap-1.5">
-              <template v-for="entry in world.unpaired" :key="entry.value">
-                <NButton v-if="canPair && world.live" size="tiny" secondary :aria-label="'从 ' + entry.label + ' 配对'" :disabled="reading" @click="openPair(entry.value)">#{{ entry.endpoint.id }}</NButton>
-                <span v-else class="rounded bg-muted px-2 py-0.5 text-xs tabular-nums">#{{ entry.endpoint.id }}</span>
-              </template>
-            </div>
-          </details>
-          <div v-else class="flex flex-wrap items-center justify-between gap-2 text-sm">
-            <span class="break-all font-medium">{{ world.displayName }}</span>
-            <span v-if="world.live" class="text-xs text-muted-foreground">{{ world.entries.length ? '无待配对入口' : '地图中没有洞口或楼梯' }}</span>
-          </div>
-          <p v-if="world.message" class="mt-1 text-xs text-muted-foreground">{{ world.message }}{{ world.snapshot ? ' · 上次记录' : '' }}</p>
-        </div>
-      </div>
+      <NEmpty v-else size="small" description="暂无已配对的双向入口" class="min-h-20 justify-center" />
     </template>
     <NModal v-model:show="editing" preset="card" title="配对入口" class="max-w-[calc(100vw-2rem)]" style="width: 32rem" :closable="!saving" :mask-closable="!saving" :close-on-esc="!saving">
       <form @submit.prevent="savePair">
@@ -174,3 +200,39 @@ async function savePair() {
     </NModal>
   </section>
 </template>
+
+<style scoped>
+.portal-panel {
+  container-name: portal-panel;
+  container-type: inline-size;
+}
+
+.portal-routes {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.portal-routes {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.portal-route {
+  min-width: 0;
+}
+
+@container portal-panel (min-width: 40rem) {
+  .portal-routes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@container portal-panel (min-width: 62rem) {
+  .portal-routes { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@container portal-panel (min-width: 84rem) {
+  .portal-routes { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+@container portal-panel (min-width: 106rem) {
+  .portal-routes { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}
+</style>

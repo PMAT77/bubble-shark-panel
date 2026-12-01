@@ -180,7 +180,7 @@ export const useAppMenuStore = defineStore(
     const auth = useAppAuth()
     // 根据权限过滤导航
     function filterAsyncMenus<T extends MenuRecordMainRaw[] | MenuRecordRaw[]>(menus: T): T {
-      const res: any = []
+      const res: Array<MenuRecordMainRaw | MenuRecordRaw> = []
       menus.forEach((menu) => {
         /**
          * 菜单的可见性只看 `auth`：一个菜单项由它**自己的**读权限决定
@@ -200,7 +200,7 @@ export const useAppMenuStore = defineStore(
           }
         }
       })
-      return res
+      return res as T
     }
     // 设置主导航
     function isPathMatchMenu(path: string, menuPath: string) {

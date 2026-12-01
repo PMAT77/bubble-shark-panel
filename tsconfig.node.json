@@ -22,6 +22,7 @@
   "include": [
     "package.json",
     "vite.config.ts",
+    "vitest.config.ts",
     "uno.config.ts",
     "vite/**/*.ts",
     "server/src/**/*.ts",

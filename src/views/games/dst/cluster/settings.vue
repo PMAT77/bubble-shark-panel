@@ -444,9 +444,9 @@ onActivated(() => {
           {{ pageTitle }}
         </h1>
 
-        <FaButton variant="outline" size="sm" @click="goBack">
+        <NButton size="small" @click="goBack">
           返回房间列表
-        </FaButton>
+        </NButton>
       </div>
     </template>
 

@@ -90,7 +90,7 @@ it('the real Mod page defers Steam, deduplicates loads, presents failures inline
     plugins: [{ name: 'mod-page-fixture', setup(builder) {
       builder.onLoad({ filter: /\.vue$/ }, args => {
         const mainPage = args.path.endsWith(`${path.sep}mod${path.sep}index.vue`)
-        if (!mainPage && !/[/\\](ModEnabledControl|SubscribedModActions|SubscribedModStatus)\.vue$/.test(args.path)) return { contents: 'import {h} from "vue"; export default {render:()=>h("div")}', loader: 'js' }
+        if (!mainPage && !/[/\\](AddModPopover|ModMarketTab|SubscribedModsTab|ModEnabledControl|SubscribedModActions|SubscribedModStatus)\.vue$/.test(args.path)) return { contents: 'import {h} from "vue"; export default {render:()=>h("div")}', loader: 'js' }
         const { descriptor } = parse(fs.readFileSync(args.path, 'utf8'))
         const script = compileScript(descriptor, { id: 'mod-market', genDefaultAs: 'ModPage' })
         const exposed = 'installedMods, checkedRowKeys, activeTab, steamKeyword, steamSort, steamMods, steamMeta, steamMetaText, steamLoadError, marketConnectionTitle, marketEmptyDescription, loadingSteam, loadSteamMods, onInstanceChange'

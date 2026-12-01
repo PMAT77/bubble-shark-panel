@@ -2,7 +2,6 @@
 /** 当前账号的权限判定；按钮级隐藏用，后端仍是唯一的安全边界 */
 const { auth: hasPermission } = useAppAuth()
 
-import type { FormInst, FormRules } from 'naive-ui'
 import type {
   CavesWorldgenPreset,
   ShardId,
@@ -13,12 +12,7 @@ import type {
 import {
   NAlert,
   NButton,
-  NCheckbox,
-  NInput,
-  NModal,
-  NSpace,
   NEmpty,
-  NForm,
   NSpin,
   NTabPane,
   NTabs,
@@ -34,11 +28,15 @@ import apiWorld, { type WorldConfigList } from '@/api/modules/world-config'
 import type { WorldRegistryDto } from '../../../../../shared/contracts/world'
 import WorldManagementPanel from './components/WorldManagementPanel.vue'
 import ManagedWorldSettings from './components/ManagedWorldSettings.vue'
+import SeedRegenerateModal from './components/SeedRegenerateModal.vue'
+import ShardConfigPane, { type ShardSubTab } from './components/ShardConfigPane.vue'
+import ShardModsSection from './components/ShardModsSection.vue'
 import { keyboardTabProps } from '@/utils/keyboardTab'
 import { useHostMemoryGuidance } from '@/composables/useHostMemoryGuidance'
 import { useNarrowFormLayout } from '@/composables/useNarrowFormLayout'
 import { useUnsavedChangesGuard } from '@/composables/useUnsavedChangesGuard'
 import ConfigActionBar from '@/components/ConfigActionBar.vue'
+import WorldMaintenanceStatus from '@/components/WorldMaintenanceStatus.vue'
 import {
   routeToConsoleMonitor,
   routeToDstRoomSettings,
@@ -48,23 +46,16 @@ import { isInstanceInstallingStatus } from '@/views/node/instance/instanceDispla
 import { resolveShardDisplayStatus, statusTagType } from '@/constants/statusDictionary'
 import { tryNotifyHostMemoryPressure } from '@/utils/hostMemoryPressure'
 import { apiErrorMessage } from '@/utils/apiErrorMessage'
-import { shardSavePayloadSchema } from '@/api/modules/shard'
 import {
   formatPortConflictDetail,
   getPortConflictDialogLabels,
   isInstancePortConflictError,
 } from '@/utils/instancePortConflict'
-import ShardNetworkSection from './components/ShardNetworkSection.vue'
-import WorldMaintenanceStatus from '@/components/WorldMaintenanceStatus.vue'
-import { useWorldMaintenance } from '@/composables/useWorldMaintenance'
-import ShardModsSection from './components/ShardModsSection.vue'
-import ShardWorldRulesSection from './components/ShardWorldRulesSection.vue'
 import { buildWorldSavePayload, refreshWorldPorts, savedWorldDraft, worldDraftChanged, type WorldDraft } from './worldDraft'
-import ShardWorldgenSection from './components/ShardWorldgenSection.vue'
-import ShardMapPanel from './components/ShardMapPanel.vue'
 import { applyLeveldataOverridesFromServer } from './utils/leveldataOverrides'
+import { describeShardPayloadIssues, shardPortRules } from './shardValidation'
+import { useShardSeedActions } from './composables/useShardSeedActions'
 
-type ShardSubTab = 'rules' | 'worldgen' | 'network' | 'map'
 type ShardSaveOperation = `${ShardId}:${'save' | 'restart'}`
 
 defineOptions({
@@ -112,15 +103,13 @@ const cavesWorldgenConfig = ref<Record<string, string>>({})
 /** 世界种子输入：空串表示留空（由游戏随机），只在生成地图时被读取 */
 const masterWorldSeed = ref('')
 const cavesWorldSeed = ref('')
-/** 用户主动清空也算编辑，后续读取不能再把当前种子填回来。 */
-const editedSeedShards = new Set<ShardId>()
 
 /** 服务端当前已保存的世界规则快照，用于保存时做差异提交（未修改项不下发） */
 const persistedMasterOverrides = ref<Record<string, string>>({})
 const persistedCavesOverrides = ref<Record<string, string>>({})
 
-const masterFormRef = ref<FormInst | null>(null)
-const cavesFormRef = ref<FormInst | null>(null)
+const masterPaneRef = ref<InstanceType<typeof ShardConfigPane> | null>(null)
+const cavesPaneRef = ref<InstanceType<typeof ShardConfigPane> | null>(null)
 
 const masterForm = reactive({
   serverPort: 10999,
@@ -141,8 +130,8 @@ const pageTitle = computed(() => managedConfig.value || shardList.value
   : '世界设置')
 
 const shardForms = {
-  master: { form: masterForm, formRef: masterFormRef, rules: masterWorldRules, worldgen: masterWorldgenConfig, seed: masterWorldSeed, overrides: persistedMasterOverrides },
-  caves: { form: cavesForm, formRef: cavesFormRef, rules: cavesWorldRules, worldgen: cavesWorldgenConfig, seed: cavesWorldSeed, overrides: persistedCavesOverrides },
+  master: { form: masterForm, paneRef: masterPaneRef, rules: masterWorldRules, worldgen: masterWorldgenConfig, seed: masterWorldSeed, overrides: persistedMasterOverrides },
+  caves: { form: cavesForm, paneRef: cavesPaneRef, rules: cavesWorldRules, worldgen: cavesWorldgenConfig, seed: cavesWorldSeed, overrides: persistedCavesOverrides },
 }
 
 const savedDrafts = ref<Partial<Record<ShardId, WorldDraft>>>({})
@@ -172,6 +161,36 @@ const currentConfigDirty = computed(() => shardDirty(currentShardId.value, true)
 const showSaveBar = computed(() => mainTab.value !== 'mods'
   && (mainTab.value !== 'caves' || clusterShardEnabled.value)
   && (mainTab.value !== 'surface' || surfaceSubTab.value !== 'map'))
+
+const {
+  readingShards,
+  seedModalVisible,
+  seedConfirmName,
+  selectedSeed,
+  maintenanceOperation,
+  maintenanceBusy,
+  maintenanceSubmitting,
+  backupBefore,
+  seedResetLoading,
+  clearSeedTracking,
+  updateWorldSeedDraft,
+  readCurrentWorldSeed,
+  autoProbeMissingSeeds,
+  confirmResetWorldWithSeed,
+  resetWorldWithSeed,
+  continueWithoutBackup,
+  recheck,
+} = useShardSeedActions({
+  instanceId,
+  shardList,
+  instanceRunning,
+  isSaving,
+  savedDrafts,
+  getSeedRef: shard => shardForms[shard].seed,
+  canMaintain: () => !managedConfig.value && (hasPermission('world:reset') || hasPermission('world:rollback') || hasPermission('console:command')),
+  message,
+})
+
 const draftBusy = computed(() => isSaving.value || resetting.value || maintenanceBusy.value || allocatingPorts.value)
 const configReadOnly = computed(() => !hasPermission('world:write') || draftBusy.value)
 const seedPending = (shard: ShardId) => Boolean(shardList.value?.shards.find(item => item.id === shard)?.worldGenerated
@@ -183,42 +202,9 @@ const saveStatus = computed(() => {
   return `${name}：${status}${seedPending(currentShardId.value) ? ' · 新种子尚未应用' : ''}`
 })
 
-const masterSeedDisplay = computed(() => masterWorldSeed.value)
-const cavesSeedDisplay = computed(() => cavesWorldSeed.value)
-const readingShards = ref<ShardId[]>([])
-const { operation: maintenanceOperation, activeKey: maintenanceKey, busy: maintenanceBusy, submitting: maintenanceSubmitting, backupBefore, submit: submitMaintenance, continueWithoutBackup, recheck } = useWorldMaintenance(instanceId, () => !managedConfig.value && (hasPermission('world:reset') || hasPermission('world:rollback') || hasPermission('console:command')))
-const seedModalVisible = ref(false)
-const seedConfirmName = ref('')
-const selectedSeed = ref<{ shard: ShardId, seed: string | null } | null>(null)
-const seedResetLoading = (shard: ShardId) => maintenanceKey.value === `seed-${shard}` && (maintenanceSubmitting.value || maintenanceOperation.value?.state === 'running')
-/** 本次进入页面已经自动尝试过读取的分片：避免反复打扰游戏进程 */
-const autoProbedShards = new Set<ShardId>()
-
-/**
- * 顶部只承载需要处理的异常；重启生效提示放在保存栏。
- * 静态说明（世界已生成、放行端口、洞穴未开启）一律内联到对应页签与控件旁，避免同一信息重复出现。
- */
-const configAlerts = computed(() => {
-  const list = shardList.value
-  if (!list) {
-    return { warnings: [] as string[], hints: [] as string[] }
-  }
-  return {
-    warnings: list.warnings,
-  }
-})
-
-const portRules: FormRules = {
-  serverPort: [
-    { type: 'number', required: true, min: 1, max: 65535, message: '端口须在 1–65535', trigger: ['blur', 'change'] },
-  ],
-  steamAuthPort: [
-    { type: 'number', required: true, min: 1, max: 65535, message: '端口须在 1–65535', trigger: ['blur', 'change'] },
-  ],
-  steamMasterPort: [
-    { type: 'number', required: true, min: 1, max: 65535, message: '端口须在 1–65535', trigger: ['blur', 'change'] },
-  ],
-}
+const configAlerts = computed(() => ({
+  warnings: shardList.value?.warnings ?? ([] as string[]),
+}))
 
 /** 分片状态标签：容器不存在不等于「没配置/没存档」，一律走全站状态词典 */
 const masterShardStatus = computed(() => resolveShardDisplayStatus(masterShard.value))
@@ -231,8 +217,7 @@ function resetLocalWorldRules() {
     state.seed.value = ''
     state.overrides.value = {}
   }
-  editedSeedShards.clear()
-  autoProbedShards.clear()
+  clearSeedTracking()
 }
 
 function applyShardToForm(shard: ShardSummaryDto) {
@@ -301,154 +286,14 @@ async function loadConfig() {
   }
 }
 
-function updateWorldSeedDraft(shard: ShardId, value: string) {
-  editedSeedShards.add(shard)
-  shardForms[shard].seed.value = value
-}
-
-/** 自动回写真实种子不产生未保存修改，也不覆盖用户新种子或留空选择。 */
-function adoptCurrentWorldSeed(shard: ShardId, seed: string) {
-  if (editedSeedShards.has(shard)) return
-  shardForms[shard].seed.value = seed
-  if (savedDrafts.value[shard]) savedDrafts.value[shard]!.seed = seed
-}
-
 function buildSavePayload(shard: ShardId, restart: boolean): ShardSavePayload {
   const summary = shardList.value?.shards.find(item => item.id === shard)
   return buildWorldSavePayload(instanceId.value, shard, restart, captureDraft(shard), shardForms[shard].overrides.value, Boolean(summary?.worldGenerated))
 }
 
-/** 保存前客户端预校验：把 zod 问题翻译成可定位的提示，避免后端原始报错直出 */
-function describePayloadIssues(payload: ShardSavePayload): string | null {
-  const parsed = shardSavePayloadSchema.safeParse(payload)
-  if (parsed.success) {
-    return null
-  }
-  for (const issue of parsed.error.issues) {
-    const path = issue.path.map(p => String(p)).join('.')
-    if (path.startsWith('worldRuleOverrides.') || path.startsWith('worldgenOverrides.')) {
-      const key = String(issue.path[1] ?? '')
-      return `世界规则项 ${key} 的值无效，请检查世界规则设置`
-    }
-    if (path === 'worldgenPreset') {
-      return issue.message
-    }
-    if (path === 'worldSeed') {
-      return '世界种子只能是 1–15 位数字'
-    }
-    if (path.endsWith('Port')) {
-      return '端口须为 1–65535 的整数，请检查网络设置'
-    }
-    return issue.message
-  }
-  return '保存失败，请检查填写内容'
-}
-
 function getSaveOperation(shard: ShardId, restart: boolean): ShardSaveOperation {
   return `${shard}:${restart ? 'restart' : 'save'}`
 }
-
-/**
- * 读取当前世界的真实种子。
- *
- * 种子由游戏生成并记在存档里，只能向正在运行的分片询问；读到后面板会把它记下来，
- * 因此实例停服后输入框依然显示得到。成功后只更新当前种子与未编辑的输入，
- * 不重载整页配置——否则会把用户还没保存的改动冲掉。
- */
-async function readCurrentWorldSeed(shard: ShardId) {
-  if (readingShards.value.includes(shard) || !instanceRunning.value) {
-    return
-  }
-  readingShards.value = [...readingShards.value, shard]
-  const requestedInstanceId = instanceId.value
-  try {
-    const response = await apiShard.readWorldSeed({ instanceId: requestedInstanceId, shard })
-    if (requestedInstanceId !== instanceId.value) return
-    const probe = response.data
-    if (probe.available && probe.seed) {
-      const target = shardList.value?.shards.find(item => item.id === shard)
-      if (target) {
-        target.currentWorldSeed = probe.seed
-      }
-      adoptCurrentWorldSeed(shard, probe.seed)
-      message.success(`当前世界种子：${probe.seed}`)
-    }
-    else {
-      message.warning(probe.message ?? '暂时没读到当前世界的种子')
-    }
-  }
-  catch (error: unknown) {
-    message.error(error instanceof Error ? error.message : '读取当前世界种子失败')
-  }
-  finally {
-    readingShards.value = readingShards.value.filter(item => item !== shard)
-  }
-}
-
-/**
- * 实例运行中又还没有种子记录时，进页面就自动补读一次（串行，避免两条查询互相干扰）。
- * 只补读"还没有值"的分片；读不到就安静结束，用户仍可点「读取」重试。
- */
-async function autoProbeMissingSeeds() {
-  if (!instanceRunning.value) {
-    return
-  }
-  for (const shard of shardList.value?.shards ?? []) {
-    if (shard.currentWorldSeed || autoProbedShards.has(shard.id)) {
-      continue
-    }
-    autoProbedShards.add(shard.id)
-    await readCurrentWorldSeed(shard.id)
-  }
-}
-
-async function confirmResetWorldWithSeed(shard: ShardId) {
-  if (maintenanceBusy.value || isSaving.value) return
-  const requestedInstanceId = instanceId.value
-  const target = shardList.value?.shards.find(item => item.id === shard)
-  // 未编辑的已生成世界必须沿用真实种子，不能把未读到误当成随机重置。
-  if (target?.worldGenerated && !target.currentWorldSeed && !editedSeedShards.has(shard)) {
-    if (instanceRunning.value) await readCurrentWorldSeed(shard)
-    if (requestedInstanceId !== instanceId.value) return
-    if (!target.currentWorldSeed && !editedSeedShards.has(shard)) {
-      message.warning('尚未读到当前世界种子，请先运行实例读取，或手动填写种子后重置。')
-      return
-    }
-  }
-  if (maintenanceBusy.value || isSaving.value) return
-  const seed = (shard === 'master' ? masterWorldSeed.value : cavesWorldSeed.value).trim()
-  selectedSeed.value = { shard, seed: seed || null }
-  seedConfirmName.value = ''
-  seedModalVisible.value = true
-}
-async function resetWorldWithSeed() {
-  if (!selectedSeed.value || maintenanceBusy.value || seedConfirmName.value.trim() !== shardList.value?.instanceName.trim()) return
-  const selected = { ...selectedSeed.value }
-  seedModalVisible.value = false
-  await submitMaintenance({ action: 'regenerate', confirmName: seedConfirmName.value.trim(), shard: selected.shard, worldSeed: selected.seed }, `seed-${selected.shard}`)
-}
-// 只刷新真实状态和已保存种子；不会用回读值覆盖输入框或其他尚未保存的草稿。
-watch(() => maintenanceOperation.value?.state, async (state, previous) => {
-  if (!state || !previous || state === previous || !['completed', 'failed', 'unknown', 'cancelled'].includes(state)) return
-  const operation = maintenanceOperation.value
-  const requestedInstanceId = instanceId.value
-  try {
-    const latest = (await apiShard.getShardList(requestedInstanceId)).data
-    if (requestedInstanceId !== instanceId.value || operation?.id !== maintenanceOperation.value?.id) return
-    shardList.value = latest
-    if (state === 'completed' && operation?.action === 'regenerate') {
-      for (const shard of operation.shards) editedSeedShards.delete(shard)
-    }
-    for (const shard of latest.shards) {
-      if (shard.currentWorldSeed) adoptCurrentWorldSeed(shard.id, shard.currentWorldSeed)
-    }
-    for (const shard of latest.shards) {
-      const saved = savedDrafts.value[shard.id]
-      if (saved) saved.seed = shard.currentWorldSeed ?? shard.worldSeed ?? ''
-    }
-  }
-  catch { /* 查询失败保留已有草稿和读数 */ }
-})
 
 /** 底部按钮各自只反映自己的动作：只有当前分片正在执行的那一个动作显示 loading */
 const savingCurrentShard = computed(() =>
@@ -486,9 +331,8 @@ async function saveShard(shard: ShardId, restart: boolean) {
   if (isSaving.value || allocatingPorts.value || maintenanceBusy.value) {
     return
   }
-  const formRef = shardForms[shard].formRef.value
   try {
-    await formRef?.validate()
+    await shardForms[shard].paneRef.value?.validate()
   }
   catch {
     return
@@ -499,7 +343,7 @@ async function saveShard(shard: ShardId, restart: boolean) {
     return
   }
   const payload = buildSavePayload(shard, restart)
-  const payloadIssue = describePayloadIssues(payload)
+  const payloadIssue = describeShardPayloadIssues(payload)
   if (payloadIssue) {
     message.error(payloadIssue)
     return
@@ -559,12 +403,7 @@ async function saveShard(shard: ShardId, restart: boolean) {
             await refreshSavedStatus(true)
           }
           catch (retryError: unknown) {
-            const description = retryError instanceof Error
-              ? retryError.message
-              : (typeof retryError === 'object' && retryError && 'error' in retryError
-                ? String((retryError as { error?: string }).error)
-                : '请稍后重试')
-            message.error(description || '重启失败')
+            message.error(apiErrorMessage(retryError, '重启失败'))
           }
         },
         onNegativeClick: () => {
@@ -582,10 +421,7 @@ async function saveShard(shard: ShardId, restart: boolean) {
     if (tryNotifyHostMemoryPressure(notification, error, () => router.push(routeToConsoleMonitor()))) {
       return
     }
-    const msg = error instanceof Error
-      ? error.message
-      : (typeof error === 'object' && error && 'error' in error ? String((error as { error?: string }).error) : '保存失败')
-    message.error(msg)
+    message.error(apiErrorMessage(error, '保存失败'))
   }
   finally {
     if (activeSaveOperation.value === operation) {
@@ -638,10 +474,7 @@ async function autoAllocatePorts() {
     message.success(`已自动分配端口，主世界游戏端口为 ${data.gamePort}`)
   }
   catch (error) {
-    const description = error instanceof Error
-      ? error.message
-      : (typeof error === 'object' && error && 'error' in error ? String((error as { error?: string }).error) : '请稍后重试')
-    message.error(description || '自动分配端口失败')
+    message.error(apiErrorMessage(error, '自动分配端口失败'))
   }
   finally {
     allocatingPorts.value = false
@@ -683,14 +516,20 @@ onActivated(() => {
           {{ pageTitle }}
         </h1>
 
-        <FaButton variant="outline" size="sm" @click="goBack">
+        <NButton size="small" @click="goBack">
           返回世界列表
-        </FaButton>
+        </NButton>
       </div>
     </template>
 
-    <WorldManagementPanel v-if="registryView && (registryView.source === 'manifest' || shardList)" :key="`management-${instanceId}`" :registry="registryView"
-      :status="(managedConfig ?? shardList)?.instanceStatus" :dirty="formDirty" @changed="loadConfig" />
+    <WorldManagementPanel
+      v-if="registryView && (registryView.source === 'manifest' || shardList)"
+      :key="`management-${instanceId}`"
+      :registry="registryView"
+      :status="(managedConfig ?? shardList)?.instanceStatus"
+      :dirty="formDirty"
+      @changed="loadConfig"
+    />
     <ManagedWorldSettings v-if="managedConfig" :key="instanceId" :initial="managedConfig" @dirty-change="managedDirty = $event" />
     <NSpin v-else-if="loading && !shardList" size="large" class="block mx-auto my-8" />
     <template v-else>
@@ -717,16 +556,16 @@ onActivated(() => {
             </li>
           </ul>
         </NAlert>
-          <div class="flex flex-wrap items-center gap-3 text-sm">
-            <NTag :type="shardList.clusterShardEnabled ? 'info' : 'default'" size="small" :bordered="false">
-              {{ shardList.clusterShardEnabled ? '洞穴已开启' : '洞穴未开启' }}
-            </NTag>
-            <!-- 目标页在「房间管理」模块下（room:read），无权时该路由不存在，按名跳转会抛 No match -->
-            <NButton v-if="hasPermission('room:read')" size="small" text @click="goClusterSettings">
-              房间设置
-              <FaIcon name="i-lucide:arrow-right" class="size-4" />
-            </NButton>
-          </div>
+        <div class="flex flex-wrap items-center gap-3 text-sm">
+          <NTag :type="shardList.clusterShardEnabled ? 'info' : 'default'" size="small" :bordered="false">
+            {{ shardList.clusterShardEnabled ? '洞穴已开启' : '洞穴未开启' }}
+          </NTag>
+          <!-- 目标页在「房间管理」模块下（room:read），无权时该路由不存在，按名跳转会抛 No match -->
+          <NButton v-if="hasPermission('room:read')" size="small" text @click="goClusterSettings">
+            房间设置
+            <FaIcon name="i-lucide:arrow-right" class="size-4" />
+          </NButton>
+        </div>
 
         <NTabs v-model:value="mainTab" type="card" animated>
           <NTabPane :tab-props="keyboardTabProps(mainTab === 'surface')" name="surface">
@@ -740,80 +579,39 @@ onActivated(() => {
               </span>
             </template>
 
-            <NForm
-              ref="masterFormRef"
-              :model="masterForm"
-              :rules="portRules"
+            <ShardConfigPane
+              ref="masterPaneRef"
+              v-model:sub-tab="surfaceSubTab"
+              v-model:world-rules="masterWorldRules"
+              v-model:worldgen-config="masterWorldgenConfig"
+              :instance-id="instanceId"
+              shard="master"
+              shard-folder="Master"
+              :form="masterForm"
+              :rules="shardPortRules"
               :label-placement="formLabelPlacement"
               :label-width="formLabelWidth"
-              :disabled="configReadOnly"
-            >
-              <NTabs v-model:value="surfaceSubTab" type="line" :placement="isNarrowViewport ? 'top' : 'left'" size="small" display-directive="show" class="world-settings-tabs mt-2">
-                <NTabPane :tab-props="keyboardTabProps(surfaceSubTab === 'rules')" name="rules" tab="世界规则">
-                  <p v-if="masterShard?.worldGenerated" class="mt-2 mb-4 text-sm text-muted-foreground">
-                    改动用于下次生成地图，现有存档不变。
-                  </p>
-                  <ShardWorldRulesSection
-                    v-model="masterWorldRules"
-                    shard="master"
-                    shard-folder="Master"
-                    :disabled="configReadOnly"
-                  />
-                </NTabPane>
-
-                <NTabPane :tab-props="keyboardTabProps(surfaceSubTab === 'worldgen')" name="worldgen" tab="世界生成">
-                  <ShardWorldgenSection
-                    :key="`master-${instanceId}`"
-                    v-model="masterForm.worldgenPreset"
-                    v-model:worldgen-config="masterWorldgenConfig"
-                    :world-seed="masterSeedDisplay"
-                    shard="master"
-                    shard-folder="Master"
-                    :instance-running="instanceRunning"
-                    :reading="readingShards.includes('master')"
-                    :resetting="seedResetLoading('master')"
-                    :busy="draftBusy"
-                    :seed-pending="seedPending('master')"
-                    :world-generated="masterShard?.worldGenerated"
-                    @update:world-seed="updateWorldSeedDraft('master', $event)"
-                    @read="readCurrentWorldSeed('master')"
-                    @reset="confirmResetWorldWithSeed('master')"
-                  />
-                </NTabPane>
-
-                <NTabPane :tab-props="keyboardTabProps(surfaceSubTab === 'map')" name="map" tab="地形图">
-                  <ShardMapPanel
-                    v-if="instanceId"
-                    :instance-id="instanceId"
-                    shard="master"
-                  />
-                </NTabPane>
-
-                <NTabPane :tab-props="keyboardTabProps(surfaceSubTab === 'network')" name="network" tab="网络">
-                  <div class="flex flex-wrap items-center gap-2 mb-4">
-                    <NButton
-                      size="small"
-                      :loading="allocatingPorts"
-                      :disabled="draftBusy"
-                      @click="autoAllocatePorts"
-                      v-if="hasPermission('instance:ports')"
-                    >
-                      自动分配端口
-                    </NButton>
-                    <span class="text-sm text-muted-foreground">
-                      为地上和洞穴分配可用端口，分别保存后生效。运行中需重启。
-                    </span>
-                  </div>
-                  <ShardNetworkSection
-                    v-model:server-port="masterForm.serverPort"
-                    v-model:steam-auth-port="masterForm.steamAuthPort"
-                    v-model:steam-master-port="masterForm.steamMasterPort"
-                    shard-folder="Master"
-                  />
-                </NTabPane>
-              </NTabs>
-            </NForm>
-
+              :is-narrow-viewport="isNarrowViewport"
+              :config-read-only="configReadOnly"
+              :world-seed="masterWorldSeed"
+              :world-generated="masterShard?.worldGenerated"
+              :instance-running="instanceRunning"
+              :reading="readingShards.includes('master')"
+              :resetting="seedResetLoading('master')"
+              :busy="draftBusy"
+              :seed-pending="seedPending('master')"
+              :allocating-ports="allocatingPorts"
+              :can-allocate-ports="hasPermission('instance:ports')"
+              show-map-tab
+              @update:worldgen-preset="masterForm.worldgenPreset = $event as 'SURVIVAL_TOGETHER'"
+              @update:world-seed="updateWorldSeedDraft('master', $event)"
+              @update:server-port="masterForm.serverPort = $event"
+              @update:steam-auth-port="masterForm.steamAuthPort = $event"
+              @update:steam-master-port="masterForm.steamMasterPort = $event"
+              @read-seed="readCurrentWorldSeed('master')"
+              @reset-seed="confirmResetWorldWithSeed('master')"
+              @allocate-ports="autoAllocatePorts"
+            />
           </NTabPane>
 
           <NTabPane :tab-props="keyboardTabProps(mainTab === 'caves')" name="caves">
@@ -844,64 +642,43 @@ onActivated(() => {
               </NButton>
             </template>
 
-            <template v-else>
-              <NForm
-                ref="cavesFormRef"
-                :model="cavesForm"
-                :rules="portRules"
-                :label-placement="formLabelPlacement"
-                :label-width="formLabelWidth"
-                :disabled="configReadOnly"
-              >
-                <NTabs v-model:value="cavesSubTab" type="line" :placement="isNarrowViewport ? 'top' : 'left'" size="small" display-directive="show" class="world-settings-tabs mt-2">
-                  <NTabPane :tab-props="keyboardTabProps(cavesSubTab === 'rules')" name="rules" tab="世界规则">
-                    <p v-if="cavesShard?.worldGenerated" class="mt-2 mb-4 text-sm text-muted-foreground">
-                      改动用于下次生成地图，现有存档不变。
-                    </p>
-                    <ShardWorldRulesSection
-                      v-model="cavesWorldRules"
-                      shard="caves"
-                      shard-folder="Caves"
-                      :disabled="configReadOnly"
-                    />
-                  </NTabPane>
-
-                  <NTabPane :tab-props="keyboardTabProps(cavesSubTab === 'worldgen')" name="worldgen" tab="世界生成">
-                    <ShardWorldgenSection
-                      :key="`caves-${instanceId}`"
-                      v-model="cavesForm.worldgenPreset"
-                      v-model:worldgen-config="cavesWorldgenConfig"
-                      :world-seed="cavesSeedDisplay"
-                      shard="caves"
-                      shard-folder="Caves"
-                      :instance-running="instanceRunning"
-                      :reading="readingShards.includes('caves')"
-                      :resetting="seedResetLoading('caves')"
-                      :busy="draftBusy"
-                      :seed-pending="seedPending('caves')"
-                      :world-generated="cavesShard?.worldGenerated"
-                      @update:world-seed="updateWorldSeedDraft('caves', $event)"
-                      @read="readCurrentWorldSeed('caves')"
-                      @reset="confirmResetWorldWithSeed('caves')"
-                    />
-                  </NTabPane>
-
-                  <NTabPane :tab-props="keyboardTabProps(cavesSubTab === 'network')" name="network" tab="网络">
-                    <ShardNetworkSection
-                      v-model:server-port="cavesForm.serverPort"
-                      v-model:steam-auth-port="cavesForm.steamAuthPort"
-                      v-model:steam-master-port="cavesForm.steamMasterPort"
-                      shard-folder="Caves"
-                      show-port-hint
-                    />
-                  </NTabPane>
-                </NTabs>
-              </NForm>
-
-            </template>
+            <ShardConfigPane
+              v-else
+              ref="cavesPaneRef"
+              v-model:sub-tab="cavesSubTab"
+              v-model:world-rules="cavesWorldRules"
+              v-model:worldgen-config="cavesWorldgenConfig"
+              :instance-id="instanceId"
+              shard="caves"
+              shard-folder="Caves"
+              :form="cavesForm"
+              :rules="shardPortRules"
+              :label-placement="formLabelPlacement"
+              :label-width="formLabelWidth"
+              :is-narrow-viewport="isNarrowViewport"
+              :config-read-only="configReadOnly"
+              :world-seed="cavesWorldSeed"
+              :world-generated="cavesShard?.worldGenerated"
+              :instance-running="instanceRunning"
+              :reading="readingShards.includes('caves')"
+              :resetting="seedResetLoading('caves')"
+              :busy="draftBusy"
+              :seed-pending="seedPending('caves')"
+              show-port-hint
+              @update:worldgen-preset="cavesForm.worldgenPreset = $event as CavesWorldgenPreset"
+              @update:world-seed="updateWorldSeedDraft('caves', $event)"
+              @update:server-port="cavesForm.serverPort = $event"
+              @update:steam-auth-port="cavesForm.steamAuthPort = $event"
+              @update:steam-master-port="cavesForm.steamMasterPort = $event"
+              @read-seed="readCurrentWorldSeed('caves')"
+              @reset-seed="confirmResetWorldWithSeed('caves')"
+            />
           </NTabPane>
 
-          <NTabPane :tab-props="keyboardTabProps(mainTab === 'mods')" name="mods" tab="模组">
+          <NTabPane :tab-props="keyboardTabProps(mainTab === 'mods')" name="mods">
+            <template #tab>
+              模组
+            </template>
             <ShardModsSection
               :instance-id="instanceId"
               :memory-warning="hostMemoryGuidance?.modsWarning ?? null"
@@ -910,22 +687,20 @@ onActivated(() => {
         </NTabs>
 
         <WorldMaintenanceStatus :operation="maintenanceOperation" :submitting="maintenanceSubmitting" :show-backup-link="false" @continue="continueWithoutBackup" @verify="recheck" />
-        <NModal v-model:show="seedModalVisible" preset="card" :title="selectedSeed?.shard === 'master' ? '重新生成地上' : '重新生成洞穴'" class="max-w-lg" :mask-closable="false">
-          <div class="space-y-3 text-sm mb-4">
-            <p>{{ selectedSeed?.seed ? `种子：${selectedSeed.seed}` : '使用随机种子' }}。其他设置使用已保存的配置，未保存修改不会提交。</p>
-            <p>所选世界的建筑、物品、玩家进度和旧存档点会被清除。另一个世界也可能重新加载或调整存档进度，玩家可能断线。</p>
-            <p class="text-muted-foreground">相同种子不能恢复游戏进度；地图还受预设、Mod 和游戏版本影响。</p>
-            <NCheckbox v-model:checked="backupBefore">先备份整个房间，备份失败时暂停</NCheckbox>
-          </div>
-          <label for="seed-confirm-name" class="block text-sm mb-2">输入实例名称「{{ shardList?.instanceName }}」确认</label>
-          <NInput v-model:value="seedConfirmName" :input-props="{ id: 'seed-confirm-name' }" placeholder="实例名称" />
-          <NSpace justify="end" class="mt-4">
-            <NButton @click="seedModalVisible = false">取消</NButton>
-            <NButton type="error" :disabled="maintenanceBusy || !shardList?.instanceName || seedConfirmName.trim() !== shardList.instanceName.trim()" @click="resetWorldWithSeed">确认重新生成</NButton>
-          </NSpace>
-        </NModal>
+
+        <SeedRegenerateModal
+          v-model:show="seedModalVisible"
+          v-model:backup-before="backupBefore"
+          v-model:confirm-name="seedConfirmName"
+          :shard="selectedSeed?.shard ?? null"
+          :seed="selectedSeed?.seed ?? null"
+          :instance-name="shardList?.instanceName ?? ''"
+          :busy="maintenanceBusy"
+          @confirm="resetWorldWithSeed"
+        />
 
         <ConfigActionBar
+          v-if="hasPermission('world:write') && showSaveBar"
           :dirty="currentConfigDirty"
           :reset-dirty="formDirty"
           :status-text="saveStatus"
@@ -942,7 +717,6 @@ onActivated(() => {
           @reset="confirmDiscardDrafts"
           @save="saveShard(currentShardId, false)"
           @save-and-restart="confirmSaveAndRestart(currentShardId)"
-          v-if="hasPermission('world:write') && showSaveBar"
         />
       </div>
     </template>

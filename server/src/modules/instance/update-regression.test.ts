@@ -113,6 +113,7 @@ async function waitForInstall(id: string) {
 before(async () => {
   mock.method(Docker.prototype, 'ping', async () => 'OK')
   mock.method(Docker.prototype, 'listContainers', async () => [])
+  mock.method(Docker.prototype, 'listNetworks', async () => [])
   mock.method(Docker.prototype, 'info', async () => ({ MemTotal: 16 * 1024 ** 3 }))
   // POSIX 实例路径需要真实的面板挂载映射；Windows 直 bind 不经过这一分支。
   mock.method(Docker.prototype, 'getContainer', () => ({

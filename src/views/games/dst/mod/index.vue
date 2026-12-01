@@ -5,27 +5,19 @@ import { createInstanceActionScope, updateModSubscription } from './modSubscript
 /** 当前账号的权限判定；按钮级隐藏用，后端仍是唯一的安全边界 */
 const { auth: hasPermission } = useAppAuth()
 
-import type { DataTableColumns } from 'naive-ui'
+import type { NDataTable, NotificationReactive } from 'naive-ui'
 import type {
+  ModDownloadQueueDto,
   ModInstallStatus,
   ModItemDto,
   SteamModListQueryResultItem,
-  SteamModListMeta,
 } from '@/api/modules/mod'
 import type { InstanceSummaryItem } from '@/api/modules/instance'
 import { useDebounceFn, useElementSize } from '@vueuse/core'
-import { GripVertical } from 'lucide-vue-next'
-import { useSortable } from '@vueuse/integrations/useSortable'
-import type { SortableEvent } from 'sortablejs'
-import { moveModLoadOrder } from './modLoadOrder'
-import { renderModPreview } from './modPreview'
-import type { NotificationReactive } from 'naive-ui'
-import { NAlert, NButton, NCheckbox, NDataTable, NEmpty, NImage, NInput, NPagination, NPopover, NRate, NSelect, NTabPane, NTabs, NTag, useDialog, useMessage, useNotification } from 'naive-ui'
-import AdminListToolbar from '@/components/AdminListToolbar.vue'
-import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { NAlert, NButton, NSelect, NTabPane, NTabs, useDialog, useMessage, useNotification } from 'naive-ui'
+import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import apiInstance from '@/api/modules/instance'
 import apiMod from '@/api/modules/mod'
-import type { ModDownloadQueueDto } from '@/api/modules/mod'
 import { isInstallableGameInstance } from '@/composables/useGameInstance'
 import { useInstanceModState } from '@/composables/useInstanceModState'
 import { useTaskRowProgress, type TaskRowProgress } from '@/composables/useTaskRowProgress'
@@ -37,12 +29,18 @@ import { resolveModDownloadAction, resolveModDownloadItemLabel } from '@/views/g
 import { resolveModUpdateCheckNotice } from '@/views/games/dst/mod/modUpdateCheckPresentation'
 import { countOutdatedMods, resolveUpdateIneffectiveNotice, selectUpdatableMods } from '@/views/games/dst/mod/modUpdateTargets'
 import { routeToDstModDetail, routeToNodeInstance } from '@/navigation/game-routes'
-import { MOD_INSTALL_STATUS, MOD_UPDATE_STATUS } from '@/constants/statusDictionary'
 import { getInstanceState } from '@/views/node/instance/instanceDisplay'
-import ModEnabledControl from './components/ModEnabledControl.vue'
-import SubscribedModActions from './components/SubscribedModActions.vue'
-import SubscribedModStatus from './components/SubscribedModStatus.vue'
 import { keyboardTabProps } from '@/utils/keyboardTab'
+import AddModPopover from './components/AddModPopover.vue'
+import ModMarketTab from './components/ModMarketTab.vue'
+import SubscribedModsTab from './components/SubscribedModsTab.vue'
+import { useModLoadOrderDrag } from './composables/useModLoadOrderDrag'
+import {
+  createPendingModPlaceholder,
+  formatModDateTime,
+  isModNameIdentified,
+  resolveMarketRowStatus,
+} from './modDisplayHelpers'
 
 defineOptions({
   name: 'DstModList',
@@ -58,6 +56,8 @@ const listElement = ref<HTMLElement | null>(null)
 const { width: listWidth } = useElementSize(listElement)
 const isMobileMode = computed(() => appSettingsStore.mode === 'mobile' || (listWidth.value > 0 && listWidth.value < 960))
 const addModOpen = ref(false)
+const addModPopoverRef = ref<InstanceType<typeof AddModPopover> | null>(null)
+const manualSubscribing = ref(false)
 
 /** 订阅成功引导卡：持久展示，引导用户去世界设置开启 Mod */
 const subscribeGuideNotificationRef = ref<NotificationReactive | null>(null)
@@ -65,15 +65,12 @@ const subscribeGuideNotificationRef = ref<NotificationReactive | null>(null)
 const riskTipBanner = ref<string | null>(null)
 const loadingInstances = ref(false)
 const loadingInstalled = ref(false)
-/** 「检查更新」进行中：期间禁用按钮，避免并发打 Steam */
 const checkingUpdates = ref(false)
-/** 「重试全部失败」进行中 */
 const retryingFailedMods = ref(false)
 const unsubscribingWorkshopIds = ref<Set<string>>(new Set())
 const checkedRowKeys = ref<Array<string | number>>([])
 const batchUpdating = ref(false)
-/** 加载顺序保存中，避免并发提交。 */
-const reorderingMods = ref(false)
+const queueActionPending = ref(false)
 const configModalShow = ref(false)
 const localImportShow = ref(false)
 let listRequest = 0
@@ -83,6 +80,53 @@ const configTarget = ref<{ workshopId: string, name: string } | null>(null)
 const instances = ref<InstanceSummaryItem[]>([])
 const selectedInstanceId = ref('')
 const actionScope = createInstanceActionScope(() => selectedInstanceId.value)
+
+const {
+  downloadingMods,
+  downloadQueue,
+  isPendingWorkshop,
+  restoreInstallJobs,
+  installMod,
+  syncPendingWorkshopIds,
+  refreshQueue,
+  resetState,
+} = useInstanceModState(() => selectedInstanceId.value)
+
+const activeTab = ref<'market' | 'subscribed'>(route.query.tab === 'market' ? 'market' : 'subscribed')
+const installedMods = ref<ModItemDto[]>([])
+const hasInstallableInstances = computed(() => instances.value.length > 0)
+const hasSelectedInstance = computed(() => Boolean(selectedInstanceId.value))
+
+const {
+  reorderingMods,
+  subscribedTableRef,
+  subscribedCardsRef,
+  canDragMod,
+  onModSortKeydown,
+  clearDragState,
+  shouldDeferListRefresh,
+} = useModLoadOrderDrag({
+  selectedInstanceId,
+  hasSelectedInstance,
+  activeTab,
+  isMobileMode,
+  loadingInstalled,
+  installedMods,
+  riskTipBanner,
+  isPendingWorkshop,
+  actionScope,
+  onBeforeSaveOrder: () => { listRequest++ },
+  reloadInstalled: loadInstalledMods,
+  message,
+})
+
+function bindSubscribedTableRef(element: unknown) {
+  subscribedTableRef.value = element as InstanceType<typeof NDataTable> | null
+}
+function bindSubscribedCardsRef(element: unknown) {
+  subscribedCardsRef.value = element as HTMLElement | null
+}
+
 watch(selectedInstanceId, () => {
   actionScope.invalidate()
   configModalShow.value = false
@@ -95,22 +139,10 @@ watch(selectedInstanceId, () => {
   checkingUpdates.value = false
   reorderingMods.value = false
   addModOpen.value = false
-  manualWorkshopInput.value = ''
-  manualWorkshopError.value = ''
+  addModPopoverRef.value?.reset()
   manualSubscribing.value = false
 }, { flush: 'sync' })
-const {
-  downloadingMods,
-  downloadQueue,
-  isPendingWorkshop,
-  restoreInstallJobs,
-  installMod,
-  syncPendingWorkshopIds,
-  refreshQueue,
-  resetState,
-} = useInstanceModState(() => selectedInstanceId.value)
-const activeTab = ref<'market' | 'subscribed'>(route.query.tab === 'market' ? 'market' : 'subscribed')
-const installedMods = ref<ModItemDto[]>([])
+
 const {
   steamKeyword, steamSort, steamTrendDays, steamPage, steamMods, steamSourceUrl, steamMeta,
   steamLoadError, loadingSteam, pagination, resolvedPageCount, changeSteamPage, steamPagingSummary,
@@ -123,32 +155,54 @@ const {
     onTerminal: job => { if (isCurrent()) void handleInstallJobTerminal(job) },
   }),
 })
+
+const marketConnectionTitle = computed(() =>
+  steamLoadError.value
+    ? '市场列表加载失败'
+    : steamMeta.value?.upstreamUnavailable || steamMeta.value?.offline
+      ? '暂时无法连接 Steam 创意工坊'
+      : '',
+)
+
+const marketEmptyDescription = computed(() => {
+  if (!hasSelectedInstance.value) return '请先选择实例'
+  if (steamLoadError.value || steamMeta.value?.upstreamUnavailable) {
+    return steamLoadError.value ? '市场列表加载失败' : '暂时无法连接 Steam 创意工坊'
+  }
+  if (steamKeyword.value.trim()) return '未找到符合条件的 Mod'
+  return '暂无 Mod 数据'
+})
+
+const steamMetaText = computed(() => {
+  if (!steamMeta.value || steamMeta.value.upstreamUnavailable) return ''
+  if (steamMeta.value.dataFetchedAt) {
+    return `${steamMeta.value.offline ? '离线缓存' : steamMeta.value.cached ? '缓存' : '数据'} · 获取于 ${formatModDateTime(steamMeta.value.dataFetchedAt)}`
+  }
+  if (steamMeta.value.offline) return '离线数据'
+  const ageMs = steamMeta.value.cacheAgeMs
+  const ageText = ageMs < 60_000
+    ? `${Math.max(1, Math.round(ageMs / 1000))} 秒前`
+    : `${Math.max(1, Math.round(ageMs / 60_000))} 分钟前`
+  return `读取时的数据年龄：${ageText}`
+})
+
 const taskRows = computed<TaskRowProgress[]>(() => {
   const queue = downloadQueue.value
   if (!queue || queue.instanceId !== selectedInstanceId.value) return []
-  return queue.items.map(item => ({ id: item.workshopId, taskId: item.taskId, percent: item.progress?.percent,
+  return queue.items.map(item => ({
+    id: item.workshopId,
+    taskId: item.taskId,
+    percent: item.progress?.percent,
     state: item.phase === 'ready' ? 'success' : item.phase === 'failed' ? 'failed'
       : queue.status === 'paused' || queue.status === 'pausing' || item.phase === 'retry_wait' ? 'paused'
-        : queue.currentWorkshopIds.includes(item.workshopId) ? 'active' : 'inactive' }))
+        : queue.currentWorkshopIds.includes(item.workshopId) ? 'active' : 'inactive',
+  }))
 })
 const modRowProgress = useTaskRowProgress(taskRows)
 function bindModProgressSurface(element: unknown) { modRowProgress.surface.value = element as HTMLElement | null }
 watch(selectedInstanceId, modRowProgress.reset, { flush: 'sync' })
 watch([activeTab, isMobileMode], async () => { await nextTick(); modRowProgress.scheduleMeasure() }, { flush: 'post' })
 const accessStatusPanel = ref<InstanceType<typeof ModAccessStatusPanel> | null>(null)
-
-/** 离线兜底数据展示用：把 ISO 时间转成本地可读格式 */
-function formatDateTime(value: string | null): string {
-  if (!value) {
-    return '未知时间'
-  }
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) {
-    return '未知时间'
-  }
-  const pad = (input: number) => String(input).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
-}
 
 function goToModDetail(workshopId: string) {
   if (!selectedInstanceId.value) {
@@ -158,64 +212,22 @@ function goToModDetail(workshopId: string) {
   router.push(routeToDstModDetail(workshopId, selectedInstanceId.value))
 }
 
-function renderModRating(rating: number | null) {
-  if (rating === null) {
-    return h('span', { class: 'text-xs text-muted-foreground' }, '-')
-  }
-  return h(NRate, {
-    readonly: true,
-    allowHalf: true,
-    size: 'small',
-    value: rating,
-  })
-}
-
-const instanceOptions = computed(() => {
-  return instances.value.map((instance) => {
+const instanceOptions = computed(() =>
+  instances.value.map((instance) => {
     const state = getInstanceState(instance)
     const needsHint = !['running', 'stopped'].includes(state.key)
     return {
       label: needsHint ? `${instance.name}（${state.label}）` : instance.name,
       value: instance.id,
     }
-  })
-})
+  }),
+)
 
-const isSteamTrendSort = computed(() => steamSort.value === 'trend')
-const hasSteamKeyword = computed(() => Boolean(steamKeyword.value.trim()))
-const hasInstallableInstances = computed(() => instances.value.length > 0)
-const instanceSelectPlaceholder = computed(() => {
-  if (hasInstallableInstances.value) {
-    return '请选择要管理的 DST 实例'
-  }
-  return '暂无可管理的 DST 实例'
-})
-const hasSelectedInstance = computed(() => Boolean(selectedInstanceId.value))
-const marketEmptyDescription = computed(() => {
-  if (!selectedInstanceId.value) {
-    return '请先选择实例'
-  }
-  if (steamLoadError.value || steamMeta.value?.upstreamUnavailable) {
-    return steamLoadError.value ? '市场列表加载失败' : '暂时无法连接 Steam 创意工坊'
-  }
-  if (steamKeyword.value.trim()) {
-    return '未找到符合条件的 Mod'
-  }
-  return '暂无 Mod 数据'
-})
-const marketConnectionTitle = computed(() => steamLoadError.value ? '市场列表加载失败'
-  : steamMeta.value?.upstreamUnavailable || steamMeta.value?.offline ? '暂时无法连接 Steam 创意工坊' : '')
-const subscribedEmptyDescription = computed(() => {
-  if (!selectedInstanceId.value) {
-    return '请先选择实例'
-  }
-  if (downloadingMods.value.length > 0) {
-    return '订阅的 Mod 下载中，完成后会出现在列表里'
-  }
-  return '暂无已订阅 Mod'
-})
+const instanceSelectPlaceholder = computed(() =>
+  hasInstallableInstances.value ? '请选择要管理的 DST 实例' : '暂无可管理的 DST 实例',
+)
+
 const subscribedTabCount = computed(() => installedMods.value.length)
-/** 已订阅 Mod 的概览：就绪 / 下载中 / 失败，导入存档后可据此一眼看出「有没有下全」 */
 const subscribedSummary = computed(() => {
   const total = installedMods.value.length
   const pending = installedMods.value.filter(mod =>
@@ -228,15 +240,12 @@ const subscribedSummary = computed(() => {
   const unidentified = installedMods.value.filter(mod => !isModNameIdentified(mod)).length
   return { total, pending, failed, outdated, unidentified, ready: total - pending - failed }
 })
+
 const selectedUpdatableMods = computed(() => selectUpdatableMods(
   installedMods.value.filter(mod => checkedRowKeys.value.includes(mod.workshopId)),
   isPendingWorkshop,
 ))
 
-/**
- * 列表上方的提示：优先说「有 Mod 没识别出名称」，其次是「还没检查过版本」。
- * 两者都指向同一个动作——「检查更新」，它会按创意工坊信息同时补全名称与版本状态。
- */
 const modCheckHint = computed(() => {
   const { unidentified } = subscribedSummary.value
   if (unidentified > 0) {
@@ -249,18 +258,6 @@ const modCheckHint = computed(() => {
   return null
 })
 
-/** 明显不是 Mod 名字的脏值：这些名字要在列表里标出来并引导用户去「检查更新」补全 */
-const UNIDENTIFIED_MOD_NAME_PATTERN = /^(null|undefined|nil|nan|false|true)$/i
-
-/** 名称是否已识别：服务端会把无法识别的名字兜底成 workshop-<id> */
-function isModNameIdentified(mod: ModItemDto): boolean {
-  const name = mod.name?.trim() ?? ''
-  return Boolean(name)
-    && name !== `workshop-${mod.workshopId}`
-    && !UNIDENTIFIED_MOD_NAME_PATTERN.test(name)
-}
-
-/** 最近一次版本检查时间（取全列表最新的一条），用于工具条上的「上次检查 X 前」 */
 const lastUpdateCheckedAt = computed(() => {
   let latest = ''
   let latestMs = 0
@@ -274,15 +271,10 @@ const lastUpdateCheckedAt = computed(() => {
   return latest
 })
 
-/** 只有「创意工坊上有新版本」的 Mod 才给「更新」入口；未知状态另给「重新下载」兜底 */
 function isModUpdatable(mod: ModItemDto): boolean {
   return selectUpdatableMods([mod], isPendingWorkshop).length === 1
 }
 
-/**
- * 「全部更新」的目标与计数用同一份口径：正在下载中的 Mod 不算目标，
- * 否则按钮会显示 N 个、点下去却因为都被过滤掉而提示「没有需要更新的 Mod」。
- */
 const updatableMods = computed(() => selectUpdatableMods(installedMods.value, isPendingWorkshop))
 
 function canRedownloadMod(mod: ModItemDto): boolean {
@@ -291,101 +283,19 @@ function canRedownloadMod(mod: ModItemDto): boolean {
     && !isPendingWorkshop(mod.workshopId)
 }
 
-/** 无法判断版本的原因提示：让「未检查」与「查不到」区分开，而不是笼统一句不知道 */
-function modUpdateTooltip(mod: ModItemDto): string {
-  if (mod.updateStatus === 'outdated') {
-    return '创意工坊上有更新的版本，点「更新」重新下载后再重启实例'
-  }
-  if (mod.updateStatus === 'up_to_date') {
-    return `与已保存的工坊版本一致${mod.updateCheckedAt ? `（检查于 ${formatCheckedAt(mod.updateCheckedAt)}）` : '（检查时间未知）'}；可再次检查获取当前版本`
-  }
-  if (mod.installStatus !== 'ready') {
-    return 'Mod 尚未下载完成，暂不判断版本'
-  }
-  if (!mod.updateCheckedAt) {
-    return '尚未检查版本，点「检查更新」可从创意工坊判断是否最新'
-  }
-  return '创意工坊或本机缺少该 Mod 的版本信息，无法判断（可重新下载）'
-}
-
-function formatCheckedAt(iso: string): string {
-  const parsed = Date.parse(iso)
-  if (!Number.isFinite(parsed)) {
-    return '-'
-  }
-  const diffMinutes = Math.floor((Date.now() - parsed) / 60000)
-  if (diffMinutes < 1) {
-    return '刚刚'
-  }
-  if (diffMinutes < 60) {
-    return `${diffMinutes} 分钟前`
-  }
-  const diffHours = Math.floor(diffMinutes / 60)
-  if (diffHours < 24) {
-    return `${diffHours} 小时前`
-  }
-  return `${Math.floor(diffHours / 24)} 天前`
-}
-
-function resolveMarketSubscribeStatus(row: SteamModListQueryResultItem): ModInstallStatus | null {
-  if (row.subscribeStatus) {
-    return row.subscribeStatus
-  }
-  if (row.pendingDownload || isPendingWorkshop(row.workshopId)) {
-    return 'pending'
-  }
-  if (row.subscribed || row.installed) {
-    return 'ready'
-  }
-  return null
-}
-
-function marketStatusLabel(row: SteamModListQueryResultItem): string {
-  const status = resolveMarketSubscribeStatus(row)
-  if (status === 'pending') return pendingDownloadLabel(row.workshopId)
-  if (status === 'failed') return '下载失败'
-  if (status === 'ready') return '已订阅'
-  return '未订阅'
-}
-
-function marketStatusType(row: SteamModListQueryResultItem): 'default' | 'success' | 'warning' | 'error' {
-  const status = resolveMarketSubscribeStatus(row)
-  if (status === 'pending') return 'warning'
-  if (status === 'failed') return 'error'
-  if (status === 'ready') return 'success'
-  return 'default'
-}
-
 function pendingDownloadLabel(workshopId: string): string {
   const item = downloadQueue.value?.items.find(item => item.workshopId === workshopId)
   return resolveModDownloadItemLabel(item, downloadQueue.value?.status)
 }
 
-function modUpdateLabel(mod: ModItemDto): string {
-  return mod.updateStatus === 'up_to_date' ? '检查时最新' : MOD_UPDATE_STATUS[mod.updateStatus].label
+function subscribedRowProps(row: ModItemDto) {
+  const progress = modRowProgress.rowProps(row.workshopId)
+  return { ...progress, class: ['mod-sort-row', progress.class ?? ''].join(' '), 'data-mod-id': row.workshopId }
 }
 
-function subscribedStatusLabel(row: ModItemDto): string {
-  if (row.installStatus === 'pending' || isPendingWorkshop(row.workshopId)) {
-    return pendingDownloadLabel(row.workshopId)
-  }
-  if (row.installStatus === 'failed') {
-    return MOD_INSTALL_STATUS.failed.label
-  }
-  return MOD_INSTALL_STATUS.ready.label
+function hasModProgressClass(workshopId: string): boolean {
+  return Boolean(modRowProgress.rowProps(workshopId).class)
 }
-
-function subscribedStatusType(row: ModItemDto): 'success' | 'warning' | 'error' {
-  if (downloadQueue.value?.items.some(item => item.workshopId === row.workshopId && item.phase === 'failed')) return 'error'
-  if (row.installStatus === 'pending' || isPendingWorkshop(row.workshopId)) return 'warning'
-  return row.installStatus === 'failed' ? 'error' : 'success'
-}
-
-/**
- * pending 的口径取决于队列有没有在跑：没跑就只是「待下载」（迁移包导入后默认如此），
- * 说成「下载中」会让用户以为正在下。
- */
-const pendingStatusLabel = '未就绪'
 
 function mergeSteamRowsWithInstalled(
   items: SteamModListQueryResultItem[],
@@ -394,12 +304,8 @@ function mergeSteamRowsWithInstalled(
   const localByWorkshopId = new Map(mods.map(mod => [mod.workshopId, mod]))
   return items.map((item) => {
     const local = localByWorkshopId.get(item.workshopId)
-    if (!local) {
-      return item
-    }
-    const isPending = local.installStatus === 'pending'
-      || item.pendingDownload
-      || isPendingWorkshop(item.workshopId)
+    if (!local) return item
+    const isPending = local.installStatus === 'pending' || item.pendingDownload || isPendingWorkshop(item.workshopId)
     return {
       ...item,
       subscribed: true,
@@ -413,82 +319,26 @@ function mergeSteamRowsWithInstalled(
 function mergeSteamRowAfterJob(workshopId: string, status: ModInstallStatus) {
   steamMods.value = steamMods.value.map(row => (
     row.workshopId === workshopId
-      ? {
-          ...row,
-          subscribed: true,
-          subscribeStatus: status,
-          installed: status === 'ready',
-          pendingDownload: status === 'pending',
-        }
+      ? { ...row, subscribed: true, subscribeStatus: status, installed: status === 'ready', pendingDownload: status === 'pending' }
       : row
   ))
 }
 
 function applyJobResultToInstalledMods(workshopId: string, mod?: ModItemDto, error?: string | null) {
+  const existingIndex = installedMods.value.findIndex(item => item.workshopId === workshopId)
   if (mod) {
-    const existingIndex = installedMods.value.findIndex(item => item.workshopId === workshopId)
-    if (existingIndex >= 0) {
-      installedMods.value[existingIndex] = mod
-    }
-    else {
-      installedMods.value = [...installedMods.value, mod]
-    }
+    if (existingIndex >= 0) installedMods.value[existingIndex] = mod
+    else installedMods.value = [...installedMods.value, mod]
     return
   }
-  const existingIndex = installedMods.value.findIndex(item => item.workshopId === workshopId)
   if (existingIndex >= 0) {
     installedMods.value[existingIndex] = {
-      ...installedMods.value[existingIndex],
+      ...installedMods.value[existingIndex]!,
       installStatus: error ? 'failed' : 'ready',
       installError: error ?? null,
     }
   }
 }
-/** 离线兜底的横幅：说清「为什么是旧的」以及「怎么办」 */
-function resolveSteamOfflineHint(meta: SteamModListMeta): string {
-  const fetchedAt = meta.dataFetchedAt ? formatDateTime(meta.dataFetchedAt) : null
-  return fetchedAt
-    ? `暂时连不上 Steam 创意工坊，当前显示的是 ${fetchedAt} 的缓存内容`
-    : '暂时连不上 Steam 创意工坊，当前显示的是缓存内容'
-}
-
-const steamMetaText = computed(() => {
-  if (!steamMeta.value) {
-    return ''
-  }
-  if (steamMeta.value.upstreamUnavailable) return ''
-  if (steamMeta.value.dataFetchedAt) {
-    return `${steamMeta.value.offline ? '离线缓存' : steamMeta.value.cached ? '缓存' : '数据'} · 获取于 ${formatDateTime(steamMeta.value.dataFetchedAt)}`
-  }
-  // 离线数据：给出的是「最后一次成功拉取」的时间，不是「多久没刷新了」，
-  // 否则用户会把一份很旧的列表当成实时的
-  if (steamMeta.value.offline) {
-    const fetchedAt = steamMeta.value.dataFetchedAt
-    return fetchedAt ? `离线数据 · 最后更新于 ${formatDateTime(fetchedAt)}` : '离线数据'
-  }
-  const ageMs = steamMeta.value.cacheAgeMs
-  const ageText = ageMs < 60_000
-    ? `${Math.max(1, Math.round(ageMs / 1000))} 秒前`
-    : `${Math.max(1, Math.round(ageMs / 60_000))} 分钟前`
-  return `读取时的数据年龄：${ageText}`
-})
-
-const steamSortOptions = computed(() => [
-  { label: '最热门', value: 'trend' as const },
-  { label: '最新', value: 'mostrecent' as const },
-  { label: '相关性', value: 'relevance' as const, disabled: !hasSteamKeyword.value },
-  { label: '最多订阅', value: 'totaluniquesubscribers' as const },
-])
-
-const steamTrendDaysOptions = [
-  { label: '今天', value: 1 },
-  { label: '一周', value: 7 },
-  { label: '30 天', value: 30 },
-  { label: '三个月', value: 90 },
-  { label: '半年', value: 180 },
-  { label: '一年', value: 365 },
-  { label: '有史以来', value: -1 },
-]
 
 function showSubscribeSuccessGuide() {
   subscribeGuideNotificationRef.value?.destroy()
@@ -497,204 +347,21 @@ function showSubscribeSuccessGuide() {
     content: hasPermission('mod:toggle') ? 'Mod 文件已准备好，可在「已订阅」列表开启，重启实例后生效。' : 'Mod 文件已准备好；开启时请联系有权限的管理员。',
     duration: 0,
     closable: true,
-    onClose: () => {
-      subscribeGuideNotificationRef.value = null
-    },
+    onClose: () => { subscribeGuideNotificationRef.value = null },
     action: () => hasPermission('mod:read')
-      ? h(
-          NButton,
-          {
-            size: 'small',
-            type: 'primary',
-            secondary: true,
-            onClick: () => {
-              subscribeGuideNotificationRef.value?.destroy()
-              subscribeGuideNotificationRef.value = null
-              if (selectedInstanceId.value) {
-                activeTab.value = 'subscribed'
-              }
-            },
+      ? h(NButton, {
+          size: 'small',
+          type: 'primary',
+          secondary: true,
+          onClick: () => {
+            subscribeGuideNotificationRef.value?.destroy()
+            subscribeGuideNotificationRef.value = null
+            if (selectedInstanceId.value) activeTab.value = 'subscribed'
           },
-          { default: () => '查看已订阅' },
-        )
+        }, { default: () => '查看已订阅' })
       : null,
   })
 }
-
-function renderMarketStatus(row: SteamModListQueryResultItem) {
-  const status = resolveMarketSubscribeStatus(row)
-  if (!status) {
-    return h(
-      NTag,
-      { size: 'small', bordered: false, type: 'default' },
-      { default: () => '未订阅' },
-    )
-  }
-  if (status === 'pending') {
-    return h(
-      NTag,
-      { size: 'small', bordered: false, type: 'warning' },
-      { default: () => pendingDownloadLabel(row.workshopId) },
-    )
-  }
-  if (status === 'failed') {
-    return h(
-      NTag,
-      { size: 'small', bordered: false, type: 'error' },
-      { default: () => '已订阅 · 下载失败' },
-    )
-  }
-  return h(
-    NTag,
-    { size: 'small', bordered: false, type: 'success' },
-    { default: () => '已订阅' },
-  )
-}
-
-const marketColumns: DataTableColumns<SteamModListQueryResultItem> = [
-  {
-    title: 'Mod',
-    key: 'title',
-    minWidth: 280,
-    render: row => h('div', { class: 'flex min-w-0 items-start gap-3' }, [
-      row.previewImage ? renderModPreview(row.previewImage) : null,
-      h('div', { class: 'min-w-0 space-y-1' }, [
-        h('span', { class: 'block break-words font-medium' }, row.title),
-        h('span', { class: 'block font-mono text-xs text-muted-foreground' }, `ID ${row.workshopId}`),
-        ...(row.rating != null ? [renderModRating(row.rating)] : []),
-      ]),
-    ]),
-  },
-  {
-    title: '状态',
-    key: 'subscribeStatus',
-    width: 140,
-    render: row => renderMarketStatus(row),
-  },
-  {
-    title: '操作',
-    key: 'actions',
-    width: 260,
-    render: row => h('div', { class: 'flex items-center gap-3' }, [
-      // 订阅 / 取消订阅 / 重试都是 mod:install：只读账号不该看到这个入口
-      ...(hasPermission('mod:install')
-        ? [h(
-            NButton,
-            {
-              size: 'tiny',
-              type: row.subscribeStatus === 'failed'
-                ? 'primary'
-                : (row.installed ? 'default' : 'primary'),
-              disabled: !hasSelectedInstance.value
-                || (unsubscribingWorkshopIds.value.has(row.workshopId))
-                || isPendingWorkshop(row.workshopId),
-              loading: unsubscribingWorkshopIds.value.has(row.workshopId),
-              class: 'min-w-[4.5rem]',
-              onClick: () => {
-                const status = resolveMarketSubscribeStatus(row)
-                if (row.installed || status === 'ready') {
-                  confirmUnsubscribeFromMarket(row)
-                  return
-                }
-                if (status === 'failed' || status === 'pending') {
-                  void retryFromMarket(row)
-                  return
-                }
-                void installFromSteam(row)
-              },
-            },
-            {
-              default: () => {
-                if (row.installed || resolveMarketSubscribeStatus(row) === 'ready') {
-                  return '取消订阅'
-                }
-                if (isPendingWorkshop(row.workshopId)) {
-                  return pendingDownloadLabel(row.workshopId)
-                }
-                if (resolveMarketSubscribeStatus(row) === 'pending') return '下载'
-                if (resolveMarketSubscribeStatus(row) === 'failed') {
-                  return '重试'
-                }
-                return '订阅'
-              },
-            },
-          )]
-        : []),
-      ...(resolveMarketSubscribeStatus(row) === 'failed' && hasPermission('mod:install')
-        ? [h(NButton, {
-            size: 'tiny',
-            disabled: marketActionDisabled(row),
-            loading: unsubscribingWorkshopIds.value.has(row.workshopId),
-            onClick: () => confirmUnsubscribeFromMarket(row),
-          }, { default: () => '取消订阅' })]
-        : []),
-      h(
-        NButton,
-        {
-          size: 'tiny',
-          text: true,
-          disabled: !hasSelectedInstance.value,
-          onClick: () => goToModDetail(row.workshopId),
-        },
-        { default: () => '详情' },
-      ),
-    ]),
-  },
-]
-
-function subscribedStatusProps(row: ModItemDto) {
-  return { name: row.name, label: subscribedStatusLabel(row), tone: subscribedStatusType(row),
-    version: modUpdateLabel(row), versionHint: modUpdateTooltip(row) }
-}
-function subscribedEnabledProps(row: ModItemDto) {
-  return { name: row.name, ready: row.installStatus === 'ready', enabled: row.enabled,
-    disabled: !hasSelectedInstance.value || isPendingWorkshop(row.workshopId) || unsubscribingWorkshopIds.value.has(row.workshopId),
-    loading: unsubscribingWorkshopIds.value.has(row.workshopId), onToggle: () => void toggleSubscribedMod(row) }
-}
-function subscribedActionsProps(row: ModItemDto) {
-  return { name: row.name, status: row.installStatus, disabled: !hasSelectedInstance.value,
-    pending: isPendingWorkshop(row.workshopId), unsubscribing: unsubscribingWorkshopIds.value.has(row.workshopId),
-    updatable: isModUpdatable(row), redownloadable: canRedownloadMod(row),
-    onRetry: () => void retryFailedInstall(row), onUpdate: () => void updateInstalledMod(row),
-    onConfigure: () => openModConfig(row), onImport: () => { localImportShow.value = true },
-    onUnsubscribe: () => confirmUnsubscribe(row), onDetail: () => goToModDetail(row.workshopId) }
-}
-const allModsSelected = computed(() => installedMods.value.length > 0 && installedMods.value.every(mod => checkedRowKeys.value.includes(mod.workshopId)))
-function selectMod(workshopId: string, selected: boolean) {
-  checkedRowKeys.value = selected
-    ? [...new Set([...checkedRowKeys.value, workshopId])]
-    : checkedRowKeys.value.filter(key => key !== workshopId)
-}
-function selectAllMods(selected: boolean) {
-  checkedRowKeys.value = selected ? installedMods.value.map(mod => mod.workshopId) : []
-}
-
-const subscribedColumns: DataTableColumns<ModItemDto> = [
-  { type: 'selection', width: 40 },
-  {
-    title: '顺序', key: 'loadOrder', width: 56,
-    render: row => hasPermission('mod:toggle') ? h('button', {
-      type: 'button', class: 'mod-sort-handle', disabled: !canDragMod(row),
-      'aria-label': `调整 ${row.name} 的加载顺序`, title: '拖动调整加载顺序，也可使用上下方向键',
-      onKeydown: (event: KeyboardEvent) => onModSortKeydown(event, row),
-    }, [h(GripVertical, { size: 16, 'aria-hidden': true })]) : String(row.loadOrder + 1),
-  },
-  {
-    title: 'Mod', key: 'name', minWidth: 260,
-    render: row => h('div', { class: 'flex min-w-0 items-start gap-3' }, [
-      row.previewImage ? renderModPreview(row.previewImage) : null,
-      h('div', { class: 'min-w-0 space-y-1' }, [
-        h('span', { class: 'block break-words font-medium' }, row.name),
-        ...(!isModNameIdentified(row) ? [h(NTag, { size: 'tiny', bordered: false, type: 'warning' }, { default: () => '未识别名称' })] : []),
-        h('span', { class: 'block text-xs text-muted-foreground font-mono' }, `ID ${row.workshopId}`),
-        ...(row.rating != null ? [renderModRating(row.rating)] : []),
-      ]),
-    ]),
-  },
-  { title: '状态', key: 'status', width: 200, render: row => h(SubscribedModStatus, subscribedStatusProps(row)) },
-  { title: '启用', key: 'enabled', width: 90, render: row => h(ModEnabledControl, subscribedEnabledProps(row)) },
-  { title: '操作', key: 'actions', width: 210, render: row => h(SubscribedModActions, subscribedActionsProps(row)) },
-]
 
 async function loadInstances() {
   loadingInstances.value = true
@@ -704,20 +371,15 @@ async function loadInstances() {
     instances.value = rows.filter(isInstallableGameInstance)
     const requested = typeof route.query.instanceId === 'string' ? route.query.instanceId : ''
     if (instances.value.some(item => item.id === requested)) selectedInstanceId.value = requested
-    if (instances.value.length === 0) {
-      selectedInstanceId.value = ''
-    }
+    if (instances.value.length === 0) selectedInstanceId.value = ''
     else if (!selectedInstanceId.value || !instances.value.some(item => item.id === selectedInstanceId.value)) {
-      selectedInstanceId.value = instances.value[0].id
+      selectedInstanceId.value = instances.value[0]!.id
     }
   }
   catch (error: unknown) {
     instances.value = []
     selectedInstanceId.value = ''
-    if (isAuthUnauthorizedError(error)) {
-      return
-    }
-    message.error(getErrorMessage(error, '加载实例失败，请稍后重试'))
+    if (!isAuthUnauthorizedError(error)) message.error(getErrorMessage(error, '加载实例失败，请稍后重试'))
   }
   finally {
     loadingInstances.value = false
@@ -737,26 +399,16 @@ async function loadInstalledMods() {
   try {
     const response = await apiMod.getModList(id)
     if (!pageActive || request !== listRequest || id !== selectedInstanceId.value) return
-    if (dragSnapshot.value || reorderingMods.value) {
-      if (dragSnapshot.value) dragSnapshot.value.invalidated = true
-      return
-    }
+    if (shouldDeferListRefresh()) return
     installedMods.value = response.data.mods
     checkedRowKeys.value = checkedRowKeys.value.filter(key => response.data.mods.some(mod => mod.workshopId === key))
     modInstanceStatus.value = response.data.instanceStatus
     riskTipBanner.value = response.data.riskTip?.trim() || null
-    void restoreInstallJobs({
-      modList: response.data,
-      // 下载进度由队列状态驱动：变化时重新拉一次列表（不再逐 Mod 轮询）
-      onQueueChange: handleQueueChange,
-    })
+    void restoreInstallJobs({ modList: response.data, onQueueChange: handleQueueChange })
   }
   catch (error: unknown) {
     if (request !== listRequest || id !== selectedInstanceId.value) return
-    if (isAuthUnauthorizedError(error)) {
-      return
-    }
-    message.error(getErrorMessage(error, '加载已订阅 Mod 失败'))
+    if (!isAuthUnauthorizedError(error)) message.error(getErrorMessage(error, '加载已订阅 Mod 失败'))
   }
   finally {
     if (request === listRequest) loadingInstalled.value = false
@@ -764,13 +416,9 @@ async function loadInstalledMods() {
 }
 
 async function handleInstallJobTerminal(job: Awaited<ReturnType<typeof apiMod.pollModInstallJob>>) {
-  if (!selectedInstanceId.value) {
-    return
-  }
+  if (!selectedInstanceId.value) return
   if (job.status === 'success') {
-    if (job.mod) {
-      applyJobResultToInstalledMods(job.workshopId, job.mod)
-    }
+    if (job.mod) applyJobResultToInstalledMods(job.workshopId, job.mod)
     mergeSteamRowAfterJob(job.workshopId, 'ready')
     if (activeTab.value === 'market') showSubscribeSuccessGuide()
     return
@@ -781,17 +429,12 @@ async function handleInstallJobTerminal(job: Awaited<ReturnType<typeof apiMod.po
     message.error(job.error || '订阅失败，请稍后重试')
     return
   }
-  if (job.status === 'not_found') {
-    await loadInstalledMods()
-  }
+  if (job.status === 'not_found') await loadInstalledMods()
 }
 
-/** 已订阅列表的启用/关闭开关（与 ShardModsSection 一致：重启后生效） */
 async function toggleSubscribedMod(item: ModItemDto) {
   const action = actionScope.capture()
-  if (!selectedInstanceId.value || unsubscribingWorkshopIds.value.has(item.workshopId) || item.installStatus !== 'ready') {
-    return
-  }
+  if (!selectedInstanceId.value || unsubscribingWorkshopIds.value.has(item.workshopId) || item.installStatus !== 'ready') return
   const nextMutating = new Set(unsubscribingWorkshopIds.value)
   nextMutating.add(item.workshopId)
   unsubscribingWorkshopIds.value = nextMutating
@@ -801,20 +444,11 @@ async function toggleSubscribedMod(item: ModItemDto) {
     const { response, enabled } = result
     const riskTip = response.data.riskTip?.trim()
     message.success(`${enabled ? '已开启' : '已关闭'}该 Mod，重启实例后生效（可在实例管理执行重启）`)
-    if (riskTip) {
-      riskTipBanner.value = riskTip
-    }
-    installedMods.value = installedMods.value.map(row => (
-      row.workshopId === item.workshopId
-        ? { ...row, enabled }
-        : row
-    ))
+    if (riskTip) riskTipBanner.value = riskTip
+    installedMods.value = installedMods.value.map(row => (row.workshopId === item.workshopId ? { ...row, enabled } : row))
   }
   catch (error: unknown) {
-    if (!action.isCurrent()) return
-    if (isAuthUnauthorizedError(error)) {
-      return
-    }
+    if (!action.isCurrent() || isAuthUnauthorizedError(error)) return
     message.error(getErrorMessage(error, '更新 Mod 状态失败，请稍后重试'))
   }
   finally {
@@ -826,133 +460,73 @@ async function toggleSubscribedMod(item: ModItemDto) {
   }
 }
 
-async function retryFromMarket(row: SteamModListQueryResultItem) {
-  const action = actionScope.capture()
-  if (!selectedInstanceId.value || isPendingWorkshop(row.workshopId)) {
+function ensurePendingInInstalledList(item: Pick<SteamModListQueryResultItem, 'workshopId' | 'title' | 'previewImage'>) {
+  const existingIndex = installedMods.value.findIndex(mod => mod.workshopId === item.workshopId)
+  if (existingIndex >= 0) {
+    installedMods.value[existingIndex] = { ...installedMods.value[existingIndex]!, installStatus: 'pending', installError: null }
     return
   }
-  mergeSteamRowAfterJob(row.workshopId, 'pending')
-  ensurePendingInInstalledList(row)
+  installedMods.value = [...installedMods.value, createPendingModPlaceholder(item, installedMods.value.length)]
+}
+
+async function installOrRetryMod(input: { workshopId: string, name: string, previewImage?: string, force?: boolean }, fallbackError: string) {
+  const action = actionScope.capture()
+  if (!selectedInstanceId.value || isPendingWorkshop(input.workshopId)) return
   try {
-    await installMod({
-      workshopId: row.workshopId,
-      name: row.title,
-      previewImage: row.previewImage ?? undefined,
-    }, {
-      onTerminal: job => { if (action.isCurrent()) void handleInstallJobTerminal(job) },
-    })
+    await installMod(input, { onTerminal: job => { if (action.isCurrent()) void handleInstallJobTerminal(job) } })
   }
   catch (error: unknown) {
-    if (!action.isCurrent()) return
-    if (isAuthUnauthorizedError(error)) {
-      return
-    }
-    message.error(getErrorMessage(error, '重试订阅失败，请稍后重试'))
+    if (!action.isCurrent() || isAuthUnauthorizedError(error)) return
+    message.error(getErrorMessage(error, fallbackError))
   }
+}
+
+async function retryFromMarket(row: SteamModListQueryResultItem) {
+  if (!selectedInstanceId.value || isPendingWorkshop(row.workshopId)) return
+  mergeSteamRowAfterJob(row.workshopId, 'pending')
+  ensurePendingInInstalledList(row)
+  await installOrRetryMod({ workshopId: row.workshopId, name: row.title, previewImage: row.previewImage ?? undefined }, '重试订阅失败，请稍后重试')
 }
 
 async function retryFailedInstall(row: ModItemDto) {
-  const action = actionScope.capture()
-  if (!selectedInstanceId.value || isPendingWorkshop(row.workshopId)) {
-    return
-  }
-  try {
-    await installMod({
-      workshopId: row.workshopId,
-      name: row.name,
-      previewImage: row.previewImage ?? undefined,
-    }, {
-      onTerminal: job => { if (action.isCurrent()) void handleInstallJobTerminal(job) },
-    })
-  }
-  catch (error: unknown) {
-    if (!action.isCurrent()) return
-    if (isAuthUnauthorizedError(error)) {
-      return
-    }
-    message.error(getErrorMessage(error, '重试订阅失败，请稍后重试'))
-  }
+  await installOrRetryMod({ workshopId: row.workshopId, name: row.name, previewImage: row.previewImage ?? undefined }, '重试订阅失败，请稍后重试')
 }
 
 function openModConfig(row: ModItemDto) {
-  if (!selectedInstanceId.value || row.installStatus !== 'ready') {
-    return
-  }
+  if (!selectedInstanceId.value || row.installStatus !== 'ready') return
   configTarget.value = { workshopId: row.workshopId, name: row.name }
   configModalShow.value = true
 }
 
 function onModConfigSaved(riskTip: string | null) {
-  if (riskTip?.trim()) {
-    riskTipBanner.value = riskTip.trim()
-  }
+  if (riskTip?.trim()) riskTipBanner.value = riskTip.trim()
   void loadInstalledMods()
 }
 
-/** 单独更新：强制重新下载已就绪的 Mod（订阅保持不变） */
 async function updateInstalledMod(row: ModItemDto) {
-  const action = actionScope.capture()
-  if (!selectedInstanceId.value || isPendingWorkshop(row.workshopId)) {
-    return
-  }
-  try {
-    await installMod({
-      workshopId: row.workshopId,
-      name: row.name,
-      previewImage: row.previewImage ?? undefined,
-      force: true,
-    }, {
-      onTerminal: job => { if (action.isCurrent()) void handleInstallJobTerminal(job) },
-    })
-  }
-  catch (error: unknown) {
-    if (!action.isCurrent()) return
-    if (isAuthUnauthorizedError(error)) {
-      return
-    }
-    message.error(getErrorMessage(error, '更新 Mod 失败，请稍后重试'))
-  }
+  await installOrRetryMod({ workshopId: row.workshopId, name: row.name, previewImage: row.previewImage ?? undefined, force: true }, '更新 Mod 失败，请稍后重试')
 }
 
-/**
- * 批量更新：订阅入列，后台逐个重新下载。
- * 只接受「创意工坊上有新版本」的 Mod，避免把更新按钮做成对任何 Mod 都能按的空操作。
- */
 async function runBatchUpdate(workshopIds: string[], options?: { skippedCount?: number }) {
   const action = actionScope.capture()
-  if (!selectedInstanceId.value || workshopIds.length === 0 || batchUpdating.value) {
-    return
-  }
+  if (!selectedInstanceId.value || workshopIds.length === 0 || batchUpdating.value) return
   const skippedCount = options?.skippedCount ?? 0
   batchUpdating.value = true
   try {
-    const response = await apiMod.batchUpdateMods(selectedInstanceId.value, {
-      workshopIds,
-    })
+    const response = await apiMod.batchUpdateMods(selectedInstanceId.value, { workshopIds })
     if (!action.isCurrent()) return
-    const downloadingIds = response.data
-      .filter(job => job.status === 'downloading')
-      .map(job => job.workshopId)
-    syncPendingWorkshopIds(downloadingIds, {
-      onQueueChange: handleQueueChange,
-    })
+    const downloadingIds = response.data.filter(job => job.status === 'downloading').map(job => job.workshopId)
+    syncPendingWorkshopIds(downloadingIds, { onQueueChange: handleQueueChange })
     const notFoundCount = response.data.filter(job => job.status === 'not_found').length
-    message.success('已开始更新 ' + downloadingIds.length + ' 个 Mod，可在列表中查看进度')
+    message.success(`已开始更新 ${downloadingIds.length} 个 Mod，可在列表中查看进度`)
     message.info('更新完成后需重启实例才会在游戏里生效')
-    if (notFoundCount > 0) {
-      message.warning(notFoundCount + ' 个 Mod 不存在，已跳过')
-    }
-    if (skippedCount > 0) {
-      message.info(skippedCount + ' 个 Mod 正在下载中，本次已跳过')
-    }
+    if (notFoundCount > 0) message.warning(`${notFoundCount} 个 Mod 不存在，已跳过`)
+    if (skippedCount > 0) message.info(`${skippedCount} 个 Mod 正在下载中，本次已跳过`)
     checkedRowKeys.value = []
     await loadInstalledMods()
   }
   catch (error: unknown) {
-    if (!action.isCurrent()) return
-    if (isAuthUnauthorizedError(error)) {
-      return
-    }
+    if (!action.isCurrent() || isAuthUnauthorizedError(error)) return
     message.error(getErrorMessage(error, '批量更新失败，请稍后重试'))
   }
   finally {
@@ -960,7 +534,6 @@ async function runBatchUpdate(workshopIds: string[], options?: { skippedCount?: 
   }
 }
 
-/** 批量更新选中的 Mod：只处理其中确实有新版本的 */
 async function batchUpdateSelectedMods() {
   const selected = installedMods.value.filter(mod => checkedRowKeys.value.includes(mod.workshopId))
   const targets = selected.filter(mod => isModUpdatable(mod))
@@ -972,28 +545,20 @@ async function batchUpdateSelectedMods() {
   await runBatchUpdate(targets.map(mod => mod.workshopId), { skippedCount })
 }
 
-/** 一键更新全部有新版本的 Mod（正在下载中的跳过，并在提示里说清） */
 async function updateAllOutdatedMods() {
   const targets = updatableMods.value
   if (targets.length === 0) {
-    message.info(subscribedSummary.value.outdated > 0
-      ? '有新版本的 Mod 正在下载中，等下载完成后再更新'
-      : '当前没有需要更新的 Mod')
+    message.info(subscribedSummary.value.outdated > 0 ? '有新版本的 Mod 正在下载中，等下载完成后再更新' : '当前没有需要更新的 Mod')
     return
   }
   await runBatchUpdate(targets.map(mod => mod.workshopId))
 }
 
-/** 全部重试失败的 Mod：交给下载队列处理（服务端会把退避计数归零），不再逐个入队与轮询 */
 async function retryAllFailedMods() {
   const action = actionScope.capture()
-  if (!selectedInstanceId.value || retryingFailedMods.value) {
-    return
-  }
+  if (!selectedInstanceId.value || retryingFailedMods.value) return
   const targetCount = downloadQueue.value?.retryableFailedCount ?? 0
-  if (targetCount === 0) {
-    return
-  }
+  if (targetCount === 0) return
   retryingFailedMods.value = true
   try {
     await apiMod.startModDownloadQueue(selectedInstanceId.value, { retryFailed: true })
@@ -1003,10 +568,7 @@ async function retryAllFailedMods() {
     message.success(`已重新排队 ${targetCount} 个失败的 Mod`)
   }
   catch (error: unknown) {
-    if (!action.isCurrent()) return
-    if (isAuthUnauthorizedError(error)) {
-      return
-    }
+    if (!action.isCurrent() || isAuthUnauthorizedError(error)) return
     message.error(getErrorMessage(error, '重新下载失败，请稍后重试'))
   }
   finally {
@@ -1015,14 +577,9 @@ async function retryAllFailedMods() {
 }
 
 const queueControl = computed(() => resolveModDownloadAction(downloadQueue.value))
-
 let queueWasRunning = false
 let lastIneffectiveNoticeAt = 0
 
-/**
- * 队列状态变化：刷新列表；若这一轮跑完却仍有可更新项，说明更新没让本机内容追平工坊，
- * 提示一次原因，避免用户对着「全部更新 (N)」反复点。
- */
 function handleQueueChange(queue: ModDownloadQueueDto) {
   const action = actionScope.capture()
   const running = queue.status === 'running' || queue.status === 'pausing'
@@ -1030,27 +587,16 @@ function handleQueueChange(queue: ModDownloadQueueDto) {
   queueWasRunning = running
   void loadInstalledMods().then(() => {
     if (!action.isCurrent()) return
-    const notice = resolveUpdateIneffectiveNotice({
-      wasRunning,
-      status: queue.status,
-      updatableCount: updatableMods.value.length,
-    })
-    if (!notice || Date.now() - lastIneffectiveNoticeAt < 60_000) {
-      return
-    }
+    const notice = resolveUpdateIneffectiveNotice({ wasRunning, status: queue.status, updatableCount: updatableMods.value.length })
+    if (!notice || Date.now() - lastIneffectiveNoticeAt < 60_000) return
     lastIneffectiveNoticeAt = Date.now()
     message.warning(notice, { duration: 8000 })
   })
 }
 
-const queueActionPending = ref(false)
-
-/** 暂停使用中止当前批次的接口，保留未完成项，避免等待整批下载超时。 */
 async function runQueueAction(queueAction: 'start' | 'pause') {
   const action = actionScope.capture()
-  if (!selectedInstanceId.value || queueActionPending.value) {
-    return
-  }
+  if (!selectedInstanceId.value || queueActionPending.value) return
   queueActionPending.value = true
   try {
     if (queueAction === 'start') {
@@ -1064,18 +610,11 @@ async function runQueueAction(queueAction: 'start' | 'pause') {
     }
     await refreshQueue()
     if (!action.isCurrent()) return
-    if (queueAction === 'start') {
-      message.success('已开始下载 Mod')
-    }
-    else if (queueAction === 'pause') {
-      message.info(downloadQueue.value?.status === 'paused' ? '下载已暂停，可恢复下载' : '正在暂停下载，未完成项会保留')
-    }
+    if (queueAction === 'start') message.success('已开始下载 Mod')
+    else message.info(downloadQueue.value?.status === 'paused' ? '下载已暂停，可恢复下载' : '正在暂停下载，未完成项会保留')
   }
   catch (error: unknown) {
-    if (!action.isCurrent()) return
-    if (isAuthUnauthorizedError(error)) {
-      return
-    }
+    if (!action.isCurrent() || isAuthUnauthorizedError(error)) return
     message.error(getErrorMessage(error, '下载队列操作失败，请稍后重试'))
   }
   finally {
@@ -1083,48 +622,25 @@ async function runQueueAction(queueAction: 'start' | 'pause') {
   }
 }
 
-/** 检查更新：判断哪些 Mod 不是创意工坊上的最新版，顺带按工坊标题补全名称与缩略图 */
 async function checkModUpdates() {
   const action = actionScope.capture()
-  if (!selectedInstanceId.value || checkingUpdates.value) {
-    return
-  }
+  if (!selectedInstanceId.value || checkingUpdates.value) return
   checkingUpdates.value = true
   try {
     const response = await apiMod.checkModUpdates(selectedInstanceId.value, { force: true })
     if (!action.isCurrent()) return
     await loadInstalledMods()
     if (!action.isCurrent()) return
-    // 无法判断的 Mod 绝不能被说成「已是最新」：提示口径集中在 modUpdateCheckPresentation.ts
     const notice = resolveModUpdateCheckNotice(response.data)
     if (notice.kind === 'notification') {
-      const options = { title: notice.title ?? 'Mod 版本检查', content: notice.content, duration: 8000 }
-      if (notice.tone === 'warning') {
-        notification.warning(options)
-      }
-      else if (notice.tone === 'success') {
-        notification.success(options)
-      }
-      else {
-        notification.info(options)
-      }
-    }
-    else if (notice.tone === 'warning') {
-      message.warning(notice.content)
-    }
-    else if (notice.tone === 'success') {
-      message.success(notice.content)
+      notification[notice.tone]({ title: notice.title ?? 'Mod 版本检查', content: notice.content, duration: 8000 })
     }
     else {
-      message.info(notice.content)
+      message[notice.tone](notice.content)
     }
   }
   catch (error: unknown) {
-    if (!action.isCurrent()) return
-    if (isAuthUnauthorizedError(error)) {
-      return
-    }
-    // 取不到工坊信息时不动已有状态：明确告诉用户「沿用上次结果」而不是当成已是最新
+    if (!action.isCurrent() || isAuthUnauthorizedError(error)) return
     message.error(getErrorMessage(error, '检查 Mod 更新失败，已沿用上次结果'))
   }
   finally {
@@ -1132,229 +648,12 @@ async function checkModUpdates() {
   }
 }
 
-/** 加载顺序只对已就绪内容生效。 */
-function isReorderableInstalledMod(row: ModItemDto): boolean {
-  return row.installStatus === 'ready' && !isPendingWorkshop(row.workshopId)
-}
-
-const subscribedTableRef = ref<InstanceType<typeof NDataTable> | null>(null)
-const subscribedCardsRef = ref<HTMLElement | null>(null)
-const sortElement = shallowRef<HTMLElement | null>(null)
-const dragSnapshot = shallowRef<{
-  action: ReturnType<typeof actionScope.capture>
-  targetId: string | null
-  nodes: Element[]
-  parent: HTMLElement
-  invalidated: boolean
-} | null>(null)
-const sortingDisabled = computed(() => !hasPermission('mod:toggle') || !hasSelectedInstance.value
-  || loadingInstalled.value || reorderingMods.value || installedMods.value.filter(isReorderableInstalledMod).length < 2)
-function canDragMod(row: ModItemDto) { return !sortingDisabled.value && isReorderableInstalledMod(row) }
-function subscribedRowProps(row: ModItemDto) {
-  const progress = modRowProgress.rowProps(row.workshopId)
-  return { ...progress, class: ['mod-sort-row', progress.class ?? ''].join(' '), 'data-mod-id': row.workshopId }
-}
-function restoreDragDom(snapshot: NonNullable<typeof dragSnapshot.value>) {
-  // Sortable 先恢复 DOM，随后由 Vue 按服务端结果更新，避免 keyed diff 再移动一次。
-  for (const node of snapshot.nodes) if (node.parentNode === snapshot.parent) snapshot.parent.appendChild(node)
-}
-const sortable = useSortable(sortElement, installedMods, {
-  watchElement: true, handle: '.mod-sort-handle', draggable: '[data-mod-id]',
-  filter: (_event, target) => !installedMods.value.some(mod => mod.workshopId === target.dataset.modId && canDragMod(mod)),
-  preventOnFilter: false,
-  animation: 150, delay: 150, delayOnTouchOnly: true, touchStartThreshold: 5, ghostClass: 'mod-sort-ghost',
-  onUpdate: () => {}, // 不使用适配器的自动数组更新，保存成功后采用服务端顺序。
-  onMove: event => {
-    const row = installedMods.value.find(mod => mod.workshopId === event.related.dataset.modId)
-    const allowed = Boolean(row && canDragMod(row))
-    if (allowed && dragSnapshot.value) dragSnapshot.value.targetId = row!.workshopId
-    return allowed
-  },
-  onStart: event => {
-    dragSnapshot.value = { action: actionScope.capture(), targetId: null,
-      nodes: Array.from(event.from.children), parent: event.from, invalidated: false }
-  },
-  onEnd: (event: SortableEvent) => {
-    const snapshot = dragSnapshot.value
-    if (!snapshot) return
-    const readyIds = new Set(installedMods.value.filter(mod => mod.installStatus === 'ready').map(mod => mod.workshopId))
-    const workshopIds = Array.from(event.from.children).map(node => (node as HTMLElement).dataset.modId ?? '').filter(id => readyIds.has(id))
-    restoreDragDom(snapshot)
-    dragSnapshot.value = null
-    if (!snapshot.action.isCurrent()) return
-    if (snapshot.invalidated) { void loadInstalledMods(); return }
-    if (snapshot.targetId && workshopIds.length === readyIds.size) void saveModLoadOrder(workshopIds, event.item.dataset.modId ?? '')
-  },
-})
-watch([activeTab, isMobileMode, selectedInstanceId, () => installedMods.value.length], async () => {
-  await nextTick()
-  sortElement.value = activeTab.value !== 'subscribed' ? null : isMobileMode.value
-    ? subscribedCardsRef.value : subscribedTableRef.value?.$el.querySelector('.n-data-table-tbody') ?? null
-  sortable.option('disabled', sortingDisabled.value)
-}, { flush: 'post', immediate: true })
-watch(sortingDisabled, disabled => sortable.option('disabled', disabled))
-watch(() => installedMods.value.map(mod => `${mod.workshopId}:${mod.installStatus}:${isPendingWorkshop(mod.workshopId)}`).join(','), () => {
-  if (dragSnapshot.value) dragSnapshot.value.invalidated = true
-}, { flush: 'sync' })
-watch([selectedInstanceId, isMobileMode, activeTab], () => {
-  if (dragSnapshot.value) restoreDragDom(dragSnapshot.value)
-  dragSnapshot.value = null
-  sortElement.value = null
-}, { flush: 'sync' })
-onBeforeUnmount(() => {
-  pageActive = false
-  actionScope.invalidate()
-  abortMarketRequest()
-  if (dragSnapshot.value) restoreDragDom(dragSnapshot.value)
-  dragSnapshot.value = null
-})
-function onModSortKeydown(event: KeyboardEvent, row: ModItemDto) {
-  if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
-  event.preventDefault()
-  if (!canDragMod(row)) return
-  const offset = event.key === 'ArrowUp' ? -1 : 1
-  for (let index = installedMods.value.indexOf(row) + offset; index >= 0 && index < installedMods.value.length; index += offset) {
-    const target = installedMods.value[index]
-    if (isReorderableInstalledMod(target)) { void reorderInstalledMod(row.workshopId, target.workshopId); return }
-  }
-}
-
-async function reorderInstalledMod(fromId: string, toId: string) {
-  if (sortingDisabled.value) return
-  const workshopIds = moveModLoadOrder(installedMods.value, fromId, toId, isPendingWorkshop)
-  if (!workshopIds) return
-  await saveModLoadOrder(workshopIds, fromId)
-}
-
-async function saveModLoadOrder(workshopIds: string[], fromId: string) {
-  const action = actionScope.capture()
-  if (sortingDisabled.value || workshopIds.join(',') === installedMods.value.filter(mod => mod.installStatus === 'ready').map(mod => mod.workshopId).join(',')) return
-  listRequest++ // 丢弃保存前发起的列表请求。
-  reorderingMods.value = true
-  let refresh = false
-  try {
-    const response = await apiMod.reorderMods(action.instanceId, { workshopIds })
-    if (!action.isCurrent()) return
-    installedMods.value = response.data.mods
-    const riskTip = response.data.riskTip?.trim()
-    if (riskTip) {
-      riskTipBanner.value = riskTip
-    }
-    message.success('已调整 Mod 加载顺序，重启实例后生效（可在实例管理执行重启）')
-  }
-  catch (error: unknown) {
-    if (!action.isCurrent()) return
-    if (isAuthUnauthorizedError(error)) {
-      return
-    }
-    message.error(getErrorMessage(error, '调整 Mod 加载顺序失败，请稍后重试'))
-    refresh = true
-  }
-  finally {
-    if (action.isCurrent()) {
-      reorderingMods.value = false
-      if (refresh) await loadInstalledMods()
-      await nextTick()
-      if (action.isCurrent()) sortElement.value?.querySelector<HTMLButtonElement>(`[data-mod-id="${CSS.escape(fromId)}"] .mod-sort-handle`)?.focus()
-    }
-  }
-}
-
-function ensurePendingInInstalledList(item: Pick<SteamModListQueryResultItem, 'workshopId' | 'title' | 'previewImage'>) {
-  const existingIndex = installedMods.value.findIndex(mod => mod.workshopId === item.workshopId)
-  if (existingIndex >= 0) {
-    installedMods.value[existingIndex] = {
-      ...installedMods.value[existingIndex],
-      installStatus: 'pending',
-      installError: null,
-    }
-    return
-  }
-  const now = new Date().toISOString()
-  installedMods.value = [...installedMods.value, {
-    id: item.workshopId,
-    workshopId: item.workshopId,
-    name: item.title,
-    previewImage: item.previewImage,
-    rating: null,
-    enabled: false,
-    loadOrder: installedMods.value.length,
-    version: null,
-    installStatus: 'pending',
-    installError: null,
-    localUpdatedAt: null,
-    remoteUpdatedAt: null,
-    updateCheckedAt: null,
-    updateStatus: 'unknown',
-    dependencyIds: [],
-    missingDependencyIds: [],
-    dependentModIds: [],
-    createdAt: now,
-    updatedAt: now,
-  }]
-}
-
 async function installFromSteam(item: SteamModListQueryResultItem) {
-  const action = actionScope.capture()
-  const status = resolveMarketSubscribeStatus(item)
-  if (!selectedInstanceId.value || status === 'ready' || status === 'pending') {
-    return
-  }
+  const status = resolveMarketRowStatus(item, isPendingWorkshop)
+  if (!selectedInstanceId.value || status === 'ready' || status === 'pending') return
   mergeSteamRowAfterJob(item.workshopId, 'pending')
   ensurePendingInInstalledList(item)
-  try {
-    await installMod({
-      workshopId: item.workshopId,
-      name: item.title,
-      previewImage: item.previewImage ?? undefined,
-    }, {
-      onTerminal: job => { if (action.isCurrent()) void handleInstallJobTerminal(job) },
-    })
-  }
-  catch (error: unknown) {
-    if (!action.isCurrent()) return
-    if (isAuthUnauthorizedError(error)) {
-      return
-    }
-    message.error(getErrorMessage(error, '订阅失败，请稍后重试'))
-  }
-}
-
-function handleMarketAction(item: SteamModListQueryResultItem) {
-  const status = resolveMarketSubscribeStatus(item)
-  if (item.installed || status === 'ready') {
-    confirmUnsubscribeFromMarket(item)
-    return
-  }
-  if (status === 'failed' || status === 'pending') {
-    void retryFromMarket(item)
-    return
-  }
-  if (status !== 'pending') {
-    void installFromSteam(item)
-  }
-}
-
-function marketActionLabel(item: SteamModListQueryResultItem): string {
-  const status = resolveMarketSubscribeStatus(item)
-  if (item.installed || status === 'ready') return '取消订阅'
-  if (isPendingWorkshop(item.workshopId)) return pendingDownloadLabel(item.workshopId)
-  if (status === 'pending') return '下载'
-  return status === 'failed' ? '重试' : '订阅'
-}
-
-function marketActionDisabled(item: SteamModListQueryResultItem): boolean {
-  return !hasSelectedInstance.value
-    || unsubscribingWorkshopIds.value.has(item.workshopId)
-    || isPendingWorkshop(item.workshopId)
-}
-
-function confirmUnsubscribe(row: ModItemDto) {
-  openUnsubscribeConfirm(row.workshopId, row.name)
-}
-
-function confirmUnsubscribeFromMarket(row: SteamModListQueryResultItem) {
-  openUnsubscribeConfirm(row.workshopId, row.title)
+  await installOrRetryMod({ workshopId: item.workshopId, name: item.title, previewImage: item.previewImage ?? undefined }, '订阅失败，请稍后重试')
 }
 
 function openUnsubscribeConfirm(workshopId: string, modName: string) {
@@ -1368,18 +667,13 @@ function openUnsubscribeConfirm(workshopId: string, modName: string) {
     content: `确定从当前实例取消订阅「${modName}」吗？`,
     positiveText: '取消订阅',
     negativeText: '保留',
-    onPositiveClick: () => {
-      if (!action.isCurrent()) return
-      void unsubscribeMod(workshopId)
-    },
+    onPositiveClick: () => { if (action.isCurrent()) void unsubscribeMod(workshopId) },
   })
 }
 
 async function unsubscribeMod(workshopId: string) {
   const action = actionScope.capture()
-  if (!selectedInstanceId.value || unsubscribingWorkshopIds.value.has(workshopId)) {
-    return
-  }
+  if (!selectedInstanceId.value || unsubscribingWorkshopIds.value.has(workshopId)) return
   const nextUnsubscribing = new Set(unsubscribingWorkshopIds.value)
   nextUnsubscribing.add(workshopId)
   unsubscribingWorkshopIds.value = nextUnsubscribing
@@ -1390,63 +684,27 @@ async function unsubscribeMod(workshopId: string) {
     checkedRowKeys.value = checkedRowKeys.value.filter(key => key !== workshopId)
     steamMods.value = steamMods.value.map(item => (
       item.workshopId === workshopId
-        ? {
-            ...item,
-            subscribed: false,
-            subscribeStatus: null,
-            installed: false,
-            pendingDownload: false,
-          }
+        ? { ...item, subscribed: false, subscribeStatus: null, installed: false, pendingDownload: false }
         : item
     ))
     message.success('已取消订阅')
   }
   catch (error: unknown) {
-    if (!action.isCurrent()) return
-    if (isAuthUnauthorizedError(error)) {
-      return
-    }
+    if (!action.isCurrent() || isAuthUnauthorizedError(error)) return
     message.error(getErrorMessage(error, '取消订阅失败，请稍后重试'))
   }
   finally {
     if (action.isCurrent()) {
-    const next = new Set(unsubscribingWorkshopIds.value)
+      const next = new Set(unsubscribingWorkshopIds.value)
       next.delete(workshopId)
       unsubscribingWorkshopIds.value = next
     }
   }
 }
 
-const manualWorkshopInput = ref('')
-const manualWorkshopInputRef = ref<InstanceType<typeof NInput> | null>(null)
-const manualWorkshopError = ref('')
-const manualSubscribing = ref(false)
-watch(manualWorkshopInput, () => { manualWorkshopError.value = '' })
-
-/** 从工坊详情页链接或纯数字输入中提取 Workshop ID */
-function extractWorkshopId(input: string): string | null {
-  const trimmed = input.trim()
-  if (!trimmed) {
-    return null
-  }
-  // 详情页形如 /sharedfiles/filedetails/?id=123：filedetails 后的斜杠可有可无，id 也可能不是第一个参数
-  const urlMatch = trimmed.match(/filedetails\/?\?[^#]*\bid=(\d+)/i)
-  if (urlMatch) {
-    return urlMatch[1]
-  }
-  return /^\d+$/.test(trimmed) ? trimmed : null
-}
-
-/** 粘贴工坊 ID/链接直接订阅（不依赖创意工坊列表可用） */
-async function subscribeManualWorkshop() {
+async function subscribeManualWorkshop(workshopId: string) {
   if (manualSubscribing.value) return
   const action = actionScope.capture()
-  const workshopId = extractWorkshopId(manualWorkshopInput.value)
-  if (!workshopId) {
-    manualWorkshopError.value = '请输入有效的创意工坊 ID 或 Mod 详情页链接'
-    manualWorkshopInputRef.value?.focus()
-    return
-  }
   if (!selectedInstanceId.value) {
     message.warning('请先选择实例')
     return
@@ -1459,24 +717,20 @@ async function subscribeManualWorkshop() {
   ensurePendingInInstalledList({ workshopId, title: `工坊 ${workshopId}`, previewImage: null })
   manualSubscribing.value = true
   try {
-    await installMod({
-      workshopId,
-      name: `工坊 ${workshopId}`,
-    }, {
+    await installMod({ workshopId, name: `工坊 ${workshopId}` }, {
       onTerminal: job => { if (action.isCurrent()) void handleInstallJobTerminal(job) },
     })
     if (!action.isCurrent()) return
-    manualWorkshopInput.value = ''
+    addModPopoverRef.value?.reset()
     addModOpen.value = false
   }
   catch (error: unknown) {
-    if (!action.isCurrent()) return
-    if (isAuthUnauthorizedError(error)) {
-      return
-    }
+    if (!action.isCurrent() || isAuthUnauthorizedError(error)) return
     message.error(getErrorMessage(error, '订阅失败，请稍后重试'))
   }
-  finally { if (action.isCurrent()) manualSubscribing.value = false }
+  finally {
+    if (action.isCurrent()) manualSubscribing.value = false
+  }
 }
 
 function onInstanceChange(value: string) {
@@ -1490,39 +744,35 @@ function onInstanceChange(value: string) {
   void Promise.all([loadSteamMods(true, true), loadInstalledMods()])
 }
 
+function resetMarketFilters() {
+  steamKeyword.value = ''
+  steamSort.value = 'trend'
+  steamTrendDays.value = 7
+}
+
 const triggerSteamReloadDebounced = useDebounceFn(() => {
-  if (!pageActive || activeTab.value !== 'market' || !selectedInstanceId.value) {
-    return
-  }
+  if (!pageActive || activeTab.value !== 'market' || !selectedInstanceId.value) return
   void loadSteamMods(true, true)
 }, 400)
 
 watch([steamSort, steamTrendDays], () => {
-  if (activeTab.value !== 'market' || !selectedInstanceId.value) {
-    return
-  }
+  if (activeTab.value !== 'market' || !selectedInstanceId.value) return
   triggerSteamReloadDebounced()
 })
 
 watch(steamKeyword, (keyword, previousKeyword) => {
   if (!keyword.trim() && steamSort.value === 'relevance') {
     steamSort.value = 'trend'
-    if (activeTab.value === 'market' && selectedInstanceId.value) {
-      triggerSteamReloadDebounced()
-    }
+    if (activeTab.value === 'market' && selectedInstanceId.value) triggerSteamReloadDebounced()
     return
   }
-  if (activeTab.value !== 'market' || !selectedInstanceId.value || keyword.trim() === previousKeyword.trim()) {
-    return
-  }
+  if (activeTab.value !== 'market' || !selectedInstanceId.value || keyword.trim() === previousKeyword.trim()) return
   triggerSteamReloadDebounced()
 })
 
 watch(activeTab, (tab) => {
   if (tab === 'market' && selectedInstanceId.value) void loadSteamMods(false, true)
-  if (tab === 'subscribed' && selectedInstanceId.value && !loadingInstalled.value) {
-    void loadInstalledMods()
-  }
+  if (tab === 'subscribed' && selectedInstanceId.value && !loadingInstalled.value) void loadInstalledMods()
 })
 
 watch(() => route.query, (query) => {
@@ -1543,6 +793,13 @@ onMounted(async () => {
   if (!pageActive) return
   await Promise.all([loadSteamMods(true, true), loadInstalledMods()])
 })
+
+onBeforeUnmount(() => {
+  pageActive = false
+  actionScope.invalidate()
+  abortMarketRequest()
+  clearDragState()
+})
 </script>
 
 <template>
@@ -1551,185 +808,150 @@ onMounted(async () => {
       <template #title>
         <div class="flex flex-wrap items-center gap-3">
           <h1 class="mr-auto text-lg font-semibold">Mod 管理</h1>
-          <NSelect class="mod-instance-select" :value="selectedInstanceId || null" :loading="loadingInstances"
-            :options="instanceOptions" :disabled="!hasInstallableInstances" :placeholder="instanceSelectPlaceholder"
-            aria-label="目标实例" @update:value="onInstanceChange" />
-          <NPopover v-if="hasPermission('mod:install')" v-model:show="addModOpen" trigger="click" placement="bottom-end" :show-arrow="false">
-            <template #trigger>
-              <NButton type="primary" size="small" :disabled="!hasSelectedInstance">添加 Mod</NButton>
-            </template>
-            <form class="mod-add-form space-y-3" @submit.prevent="subscribeManualWorkshop">
-              <label for="mod-workshop-id" class="block text-sm font-medium">工坊 ID 或详情页链接</label>
-              <NInput ref="manualWorkshopInputRef" v-model:value="manualWorkshopInput" :input-props="{ id: 'mod-workshop-id', spellcheck: false, 'aria-invalid': Boolean(manualWorkshopError), 'aria-describedby': manualWorkshopError ? 'mod-workshop-error' : undefined }"
-                placeholder="例如 378160973 或工坊详情页链接" :disabled="manualSubscribing" clearable />
-              <p v-if="manualWorkshopError" id="mod-workshop-error" role="alert" class="text-sm text-rose-600 dark:text-rose-400">{{ manualWorkshopError }}</p>
-              <div class="flex flex-wrap gap-2">
-                <NButton type="primary" size="small" attr-type="submit" :loading="manualSubscribing" :disabled="!hasSelectedInstance">订阅</NButton>
-                <NButton size="small" :disabled="!hasSelectedInstance || manualSubscribing" @click="addModOpen = false; localImportShow = true">从本地导入</NButton>
-              </div>
-            </form>
-          </NPopover>
+          <NSelect
+            class="mod-instance-select"
+            :value="selectedInstanceId || null"
+            :loading="loadingInstances"
+            :options="instanceOptions"
+            :disabled="!hasInstallableInstances"
+            :placeholder="instanceSelectPlaceholder"
+            aria-label="目标实例"
+            @update:value="onInstanceChange"
+          />
+          <AddModPopover
+            v-if="hasPermission('mod:install')"
+            ref="addModPopoverRef"
+            v-model:show="addModOpen"
+            :disabled="!hasSelectedInstance"
+            :submitting="manualSubscribing"
+            @subscribe="subscribeManualWorkshop"
+            @open-local-import="localImportShow = true"
+          />
         </div>
       </template>
 
-      <NButton v-if="!hasInstallableInstances && !loadingInstances && hasPermission('instance:read')"
-        type="primary" class="mb-3" @click="router.push(routeToNodeInstance())">前往实例管理</NButton>
-      <NAlert v-if="riskTipBanner" type="warning" class="mb-3" closable @close="riskTipBanner = null">{{ riskTipBanner }}</NAlert>
+      <NButton
+        v-if="!hasInstallableInstances && !loadingInstances && hasPermission('instance:read')"
+        type="primary"
+        class="mb-3"
+        @click="router.push(routeToNodeInstance())"
+      >
+        前往实例管理
+      </NButton>
+      <NAlert v-if="riskTipBanner" type="warning" class="mb-3" closable @close="riskTipBanner = null">
+        {{ riskTipBanner }}
+      </NAlert>
 
       <div ref="listElement" class="min-w-0">
         <NTabs v-model:value="activeTab" type="line">
           <NTabPane name="subscribed" display-directive="if" :tab-props="keyboardTabProps(activeTab === 'subscribed')">
             <template #tab>已订阅 ({{ subscribedTabCount }})</template>
-            <div :ref="bindModProgressSurface" class="task-progress-surface min-w-0 space-y-3">
-              <div class="flex flex-wrap items-center gap-2">
-                <NButton size="small" :loading="checkingUpdates" :disabled="!hasSelectedInstance || installedMods.length === 0" @click="checkModUpdates">检查更新</NButton>
-                <NButton v-if="hasPermission('mod:install') && updatableMods.length > 0" size="small" type="primary" secondary
-                  :loading="batchUpdating" @click="updateAllOutdatedMods">全部更新 ({{ updatableMods.length }})</NButton>
-                <NButton v-if="checkedRowKeys.length > 0 && hasPermission('mod:install')" size="small" secondary
-                  :loading="batchUpdating" :disabled="selectedUpdatableMods.length === 0" @click="batchUpdateSelectedMods">更新选中 ({{ selectedUpdatableMods.length }})</NButton>
-                <NButton v-if="queueControl && hasPermission('mod:install')" size="small" :type="queueControl.action === 'start' ? 'primary' : 'default'"
-                  secondary :loading="queueActionPending || queueControl.disabled" :disabled="queueActionPending || queueControl.disabled"
-                  :aria-label="queueControl.label" @click="runQueueAction(queueControl.action)">{{ queueControl.label }}</NButton>
-                <NButton v-if="(downloadQueue?.retryableFailedCount ?? 0) > 0 && hasPermission('mod:install')" size="small"
-                  type="warning" secondary :loading="retryingFailedMods" @click="retryAllFailedMods">重试全部失败 ({{ downloadQueue?.retryableFailedCount ?? 0 }})</NButton>
-                <NButton size="small" class="ml-auto" :disabled="!hasSelectedInstance" :loading="loadingInstalled" @click="loadInstalledMods()">刷新</NButton>
-              </div>
-              <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground" role="status">
-                <span>就绪 {{ subscribedSummary.ready }}<template v-if="subscribedSummary.pending"> · {{ pendingStatusLabel }} {{ subscribedSummary.pending }}</template><template v-if="subscribedSummary.failed"> · 失败 {{ subscribedSummary.failed }}</template></span>
-                <span v-if="lastUpdateCheckedAt">上次检查 {{ formatCheckedAt(lastUpdateCheckedAt) }}</span>
-                <span class="text-sm">开关与加载顺序的改动需重启实例后生效。</span>
-              </div>
-              <p v-if="modCheckHint" class="text-sm text-muted-foreground">{{ modCheckHint }}</p>
-              <NAlert v-if="downloadQueue?.warnings.length" type="warning" :bordered="false">
-                <p v-for="warning in downloadQueue.warnings" :key="warning">{{ warning }}</p>
-              </NAlert>
-
-              <NDataTable v-if="!isMobileMode" :key="'subscribed-' + selectedInstanceId" ref="subscribedTableRef"
-                :bordered="false" :single-line="false" :columns="subscribedColumns" :data="installedMods"
-                :loading="loadingInstalled" :pagination="false" :row-key="(row: ModItemDto) => row.workshopId"
-                :row-props="subscribedRowProps" :checked-row-keys="checkedRowKeys" class="dst-mod-table"
-                max-height="max(320px, calc(var(--g-main-content-height) - 300px))"
-                @update:checked-row-keys="(keys: Array<string | number>) => checkedRowKeys = keys">
-                <template #empty><NEmpty size="large" :description="subscribedEmptyDescription" /></template>
-              </NDataTable>
-              <div v-else :aria-busy="loadingInstalled">
-                <div v-if="installedMods.length" class="mb-3 flex items-center gap-3">
-                  <NCheckbox :checked="allModsSelected" :indeterminate="checkedRowKeys.length > 0 && !allModsSelected" @update:checked="selectAllMods">全选</NCheckbox>
-                  <span v-if="checkedRowKeys.length" class="text-sm text-muted-foreground">已选 {{ checkedRowKeys.length }} 项</span>
-                </div>
-                <NEmpty v-if="!loadingInstalled && installedMods.length === 0" size="small" :description="subscribedEmptyDescription" />
-                <p v-if="loadingInstalled && installedMods.length === 0" role="status" class="py-6 text-center text-sm text-muted-foreground">正在加载 Mod…</p>
-                <div ref="subscribedCardsRef" class="space-y-3">
-                  <article v-for="mod in installedMods" :key="mod.workshopId" v-bind="subscribedRowProps(mod)"
-                    :class="{ 'task-progress-card': Boolean(modRowProgress.rowProps(mod.workshopId).class) }"
-                    :data-mod-id="mod.workshopId" class="min-w-0 rounded-lg border border-border bg-card p-3 space-y-3">
-                    <div class="flex items-start gap-3">
-                      <NCheckbox :checked="checkedRowKeys.includes(mod.workshopId)" :aria-label="'选择 ' + mod.name"
-                        @update:checked="selectMod(mod.workshopId, $event)" />
-                      <NImage v-if="mod.previewImage" :src="mod.previewImage" width="56" height="56" object-fit="cover"
-                        :alt="mod.name" lazy class="shrink-0 rounded" />
-                      <div class="min-w-0 flex-1">
-                        <h2 class="break-words text-sm font-medium">{{ mod.name }}</h2>
-                        <NTag v-if="!isModNameIdentified(mod)" size="tiny" :bordered="false" type="warning">未识别名称</NTag>
-                        <p class="mt-1 break-all font-mono text-xs text-muted-foreground">ID {{ mod.workshopId }}</p>
-                        <NRate v-if="mod.rating != null" class="mt-1" readonly allow-half size="small" :value="mod.rating" />
-                      </div>
-                    </div>
-                    <div class="flex items-start justify-between gap-3">
-                      <SubscribedModStatus v-bind="subscribedStatusProps(mod)" />
-                      <ModEnabledControl v-bind="subscribedEnabledProps(mod)" />
-                    </div>
-                    <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-                      <SubscribedModActions v-bind="subscribedActionsProps(mod)" />
-                      <button v-if="hasPermission('mod:toggle')" type="button" class="mod-sort-handle ml-auto"
-                        :disabled="!canDragMod(mod)" :aria-label="'调整 ' + mod.name + ' 的加载顺序'"
-                        title="拖动调整加载顺序，也可使用上下方向键" @keydown="onModSortKeydown($event, mod)">
-                        <GripVertical :size="18" aria-hidden="true" /><span class="text-xs">顺序</span>
-                      </button>
-                    </div>
-                  </article>
-                </div>
-              </div>
-            </div>
+            <SubscribedModsTab
+              v-model:checked-row-keys="checkedRowKeys"
+              :selected-instance-id="selectedInstanceId"
+              :has-selected-instance="hasSelectedInstance"
+              :is-mobile-mode="isMobileMode"
+              :loading="loadingInstalled"
+              :checking-updates="checkingUpdates"
+              :batch-updating="batchUpdating"
+              :queue-action-pending="queueActionPending"
+              :retrying-failed-mods="retryingFailedMods"
+              :installed-mods="installedMods"
+              :downloading-count="downloadingMods.length"
+              :download-queue="downloadQueue"
+              :queue-control="queueControl"
+              :updatable-count="updatableMods.length"
+              :selected-updatable-count="selectedUpdatableMods.length"
+              :last-update-checked-at="lastUpdateCheckedAt"
+              :summary="subscribedSummary"
+              :mod-check-hint="modCheckHint"
+              :unsubscribing-ids="unsubscribingWorkshopIds"
+              :is-pending-workshop="isPendingWorkshop"
+              :pending-download-label="pendingDownloadLabel"
+              :is-mod-updatable="isModUpdatable"
+              :can-redownload-mod="canRedownloadMod"
+              :can-drag-mod="canDragMod"
+              :row-props="subscribedRowProps"
+              :has-progress-class="hasModProgressClass"
+              :bind-progress-surface="bindModProgressSurface"
+              :bind-table-ref="bindSubscribedTableRef"
+              :bind-cards-ref="bindSubscribedCardsRef"
+              @check-updates="checkModUpdates"
+              @update-all="updateAllOutdatedMods"
+              @update-selected="batchUpdateSelectedMods"
+              @queue-action="runQueueAction"
+              @retry-all-failed="retryAllFailedMods"
+              @refresh="loadInstalledMods()"
+              @toggle-mod="toggleSubscribedMod"
+              @retry-mod="retryFailedInstall"
+              @update-mod="updateInstalledMod"
+              @configure-mod="openModConfig"
+              @open-local-import="localImportShow = true"
+              @unsubscribe-mod="row => openUnsubscribeConfirm(row.workshopId, row.name)"
+              @detail="goToModDetail"
+              @sort-keydown="onModSortKeydown"
+            />
           </NTabPane>
 
           <NTabPane name="market" tab="Mod 市场" display-directive="show" :tab-props="keyboardTabProps(activeTab === 'market')">
-            <div class="min-w-0 space-y-3">
-              <NAlert v-if="marketConnectionTitle" :title="marketConnectionTitle" type="warning" :bordered="false" role="status">
-                <p v-if="steamLoadError">{{ steamLoadError }}</p>
-                <p v-else-if="steamMeta?.offline && steamMods.length > 0">{{ resolveSteamOfflineHint(steamMeta) }}</p>
-                <p v-else>暂时无法读取市场，可重试或查看连接帮助。</p>
-                <div class="mt-2 flex flex-wrap gap-2">
-                  <NButton size="small" :loading="loadingSteam" :disabled="!hasSelectedInstance" @click="loadSteamMods(false)">重试</NButton>
-                  <NButton size="small" @click="accessStatusPanel?.openConfiguration()">代理配置说明</NButton>
-                </div>
-              </NAlert>
-              <AdminListToolbar v-model:keyword="steamKeyword" keyword-placeholder="按名称搜索 Mod" :search-loading="loadingSteam"
-                :disable-search-loading="loadingSteam" :reset-disabled="!steamKeyword && steamSort === 'trend' && steamTrendDays === 7"
-                @search="loadSteamMods(true)" @reset="() => { steamKeyword = ''; steamSort = 'trend'; steamTrendDays = 7 }">
-                <template #filters>
-                  <NSelect v-model:value="steamSort" class="w-36" :options="steamSortOptions" aria-label="市场排序" />
-                  <NSelect v-model:value="steamTrendDays" class="w-36" :disabled="!isSteamTrendSort" :options="steamTrendDaysOptions" aria-label="热度时间范围" />
-                </template>
-                <template #actions>
-                  <NButton size="small" :loading="loadingSteam" :disabled="!hasSelectedInstance" @click="loadSteamMods(false)">刷新列表</NButton>
-                </template>
-              </AdminListToolbar>
-              <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                <span v-if="steamPagingSummary">{{ steamPagingSummary }}</span>
-                <span v-if="steamMetaText">{{ steamMetaText }}</span>
-                <span v-if="steamSourceUrl">数据来源：<a :href="steamSourceUrl" target="_blank" rel="noopener noreferrer" class="underline">Steam Workshop</a></span>
-              </div>
-              <NDataTable v-if="!isMobileMode && (!marketConnectionTitle || steamMods.length > 0)" :bordered="false" :single-line="false" :columns="marketColumns"
-                :data="steamMods" :loading="loadingSteam" :pagination="pagination"
-                :row-key="(row: SteamModListQueryResultItem) => row.workshopId" class="dst-mod-table"
-                max-height="max(320px, calc(var(--g-main-content-height) - 300px))" remote>
-                <template #empty><NEmpty size="large" :description="marketEmptyDescription" /></template>
-              </NDataTable>
-              <div v-else-if="isMobileMode" class="space-y-3" :aria-busy="loadingSteam">
-                <NEmpty v-if="!loadingSteam && steamMods.length === 0 && !marketConnectionTitle" size="small" :description="marketEmptyDescription" />
-                <p v-if="loadingSteam && steamMods.length === 0" role="status" class="py-6 text-center text-sm text-muted-foreground">正在加载市场…</p>
-                <article v-for="mod in steamMods" :key="mod.workshopId" class="min-w-0 rounded-lg border border-border bg-card p-3 space-y-3">
-                  <div class="flex gap-3">
-                    <NImage v-if="mod.previewImage" :src="mod.previewImage" width="56" height="56" object-fit="cover"
-                      :alt="mod.title" lazy class="shrink-0 rounded" />
-                    <div class="min-w-0 flex-1">
-                      <h2 class="break-words text-sm font-medium">{{ mod.title }}</h2>
-                      <p class="mt-1 font-mono text-xs text-muted-foreground">ID {{ mod.workshopId }}</p>
-                      <NRate v-if="mod.rating != null" class="mt-1" readonly allow-half size="small" :value="mod.rating" />
-                    </div>
-                    <NTag size="small" :bordered="false" :type="marketStatusType(mod)">{{ marketStatusLabel(mod) }}</NTag>
-                  </div>
-                  <div class="flex flex-wrap gap-2">
-                    <NButton v-if="hasPermission('mod:install')" size="small" type="primary" secondary
-                      :loading="unsubscribingWorkshopIds.has(mod.workshopId)" :disabled="marketActionDisabled(mod)"
-                      @click="handleMarketAction(mod)">{{ marketActionLabel(mod) }}</NButton>
-                    <NButton v-if="resolveMarketSubscribeStatus(mod) === 'failed' && hasPermission('mod:install')" size="small"
-                      :loading="unsubscribingWorkshopIds.has(mod.workshopId)" :disabled="marketActionDisabled(mod)"
-                      @click="confirmUnsubscribeFromMarket(mod)">取消订阅</NButton>
-                    <NButton size="small" :disabled="!hasSelectedInstance" @click="goToModDetail(mod.workshopId)">详情</NButton>
-                  </div>
-                </article>
-                <NPagination v-if="resolvedPageCount > 1" :page="steamPage" :page-count="resolvedPageCount"
-                  :disabled="loadingSteam" simple class="justify-center py-2" @update:page="changeSteamPage" />
-              </div>
-            </div>
+            <ModMarketTab
+              v-model:keyword="steamKeyword"
+              v-model:sort="steamSort"
+              v-model:trend-days="steamTrendDays"
+              :has-selected-instance="hasSelectedInstance"
+              :is-mobile-mode="isMobileMode"
+              :loading="loadingSteam"
+              :load-error="steamLoadError"
+              :meta="steamMeta"
+              :meta-text="steamMetaText"
+              :connection-title="marketConnectionTitle"
+              :empty-description="marketEmptyDescription"
+              :source-url="steamSourceUrl"
+              :paging-summary="steamPagingSummary"
+              :mods="steamMods"
+              :page="steamPage"
+              :resolved-page-count="resolvedPageCount"
+              :pagination="pagination"
+              :unsubscribing-ids="unsubscribingWorkshopIds"
+              :is-pending-workshop="isPendingWorkshop"
+              :pending-download-label="pendingDownloadLabel"
+              @search="resetPage => loadSteamMods(resetPage)"
+              @reset="resetMarketFilters"
+              @page-change="changeSteamPage"
+              @open-proxy-help="accessStatusPanel?.openConfiguration()"
+              @install="installFromSteam"
+              @retry="retryFromMarket"
+              @unsubscribe="row => openUnsubscribeConfirm(row.workshopId, row.title)"
+              @detail="goToModDetail"
+            />
           </NTabPane>
         </NTabs>
       </div>
+
       <ModAccessStatusPanel ref="accessStatusPanel" class="mt-4" :instance-id="selectedInstanceId" :queue="downloadQueue" />
 
-      <ModConfigModal :key="'config-' + selectedInstanceId" v-model:show="configModalShow" :instance-id="selectedInstanceId"
-        :workshop-id="configTarget?.workshopId ?? ''" :mod-name="configTarget?.name ?? ''" @saved="onModConfigSaved" />
-      <LocalModImportModal :key="'import-' + selectedInstanceId" v-model:show="localImportShow" :instance-id="selectedInstanceId"
-        :stopped="modInstanceStatus === 'stopped'" :existing-ids="installedMods.map(mod => mod.workshopId)" @imported="loadInstalledMods" />
+      <ModConfigModal
+        :key="'config-' + selectedInstanceId"
+        v-model:show="configModalShow"
+        :instance-id="selectedInstanceId"
+        :workshop-id="configTarget?.workshopId ?? ''"
+        :mod-name="configTarget?.name ?? ''"
+        @saved="onModConfigSaved"
+      />
+      <LocalModImportModal
+        :key="'import-' + selectedInstanceId"
+        v-model:show="localImportShow"
+        :instance-id="selectedInstanceId"
+        :stopped="modInstanceStatus === 'stopped'"
+        :existing-ids="installedMods.map(mod => mod.workshopId)"
+        @imported="loadInstalledMods"
+      />
     </FaPageMain>
   </div>
 </template>
 
 <style scoped>
 .mod-instance-select { width: min(100%, 20rem); }
-.mod-add-form { width: min(320px, calc(100vw - 64px)); }
 .dst-mod-page :deep(.mod-sort-handle) {
   display: flex;
   align-items: center;

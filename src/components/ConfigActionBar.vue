@@ -23,6 +23,7 @@ withDefaults(defineProps<{
   restartLabel?: string
   resetLabel?: string
 }>(), {
+  resetDirty: undefined,
   showRestart: true,
   saveLabel: '保存配置',
   restartLabel: '保存并重启',
@@ -43,15 +44,15 @@ const emit = defineEmits<{
         {{ statusText ?? (dirty ? '有未保存的修改' : '已保存') }}
       </span>
       <div class="flex flex-wrap gap-2">
-        <FaButton variant="ghost" :loading="resetting" :disabled="!(resetDirty ?? dirty) || busy" @click="emit('reset')">
+        <NButton quaternary :loading="resetting" :disabled="!(resetDirty ?? dirty) || busy" @click="emit('reset')">
           {{ resetLabel }}
-        </FaButton>
-        <FaButton :loading="saving" :disabled="!dirty || busy" @click="emit('save')">
+        </NButton>
+        <NButton type="primary" :loading="saving" :disabled="!dirty || busy" @click="emit('save')">
           {{ saveLabel }}
-        </FaButton>
-        <FaButton v-if="showRestart" variant="outline" :loading="restarting" :disabled="(!dirty && !restartNeeded) || busy || restartDisabled" @click="emit('saveAndRestart')">
+        </NButton>
+        <NButton v-if="showRestart" :loading="restarting" :disabled="(!dirty && !restartNeeded) || busy || restartDisabled" @click="emit('saveAndRestart')">
           {{ restartLabel }}
-        </FaButton>
+        </NButton>
       </div>
       <p v-if="showRestart && restartDisabled && restartDisabledTitle" class="w-full text-sm text-muted-foreground">
         {{ restartDisabledTitle }}

@@ -33,9 +33,9 @@ function goBack() {
           <div class="text-xl text-secondary-foreground/50 mx-0 text-center">
             哎呀，页面不存在
           </div>
-          <FaButton variant="link" class="text-unset" @click="goBack">
+          <NButton text type="primary" @click="goBack">
             返回首页
-          </FaButton>
+          </NButton>
         </div>
       </div>
       <div class="w-[5vh] lg:w-[10vh]" />

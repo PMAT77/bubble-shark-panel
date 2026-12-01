@@ -15,9 +15,10 @@ test('共用门禁只执行一次全量测试，保留按需步骤及失败、�
   const summary = path.join(root, 'summary.md')
   const entries = [
     'node_modules/vue-tsc/bin/vue-tsc.js', 'node_modules/oxlint/bin/oxlint',
-    'node_modules/vite/bin/vite.js', 'scripts/build-server.mjs',
+    'node_modules/vite/bin/vite.js', 'node_modules/vitest/vitest.mjs',
+    'scripts/build-server.mjs',
     'scripts/run-unit-tests.mjs', 'scripts/run-server-tests.mjs',
-    ...['page-transition', 'route-permissions', 'write-entry-permissions',
+    ...['page-transition', 'ui-boundary', 'route-permissions', 'write-entry-permissions',
       'menu-page-permissions', 'docs', 'bsp-cli', 'panel-env-presets',
       'release-consistency', 'installer-smoke'].map(name => `scripts/check-${name}.mjs`),
   ]

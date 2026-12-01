@@ -15,7 +15,6 @@ import components from 'unplugin-vue-components/vite'
 import { NaiveUiResolver } from 'unplugin-vue-components/resolvers'
 import { loadEnv } from 'vite'
 import AppLoading from 'vite-plugin-app-loading'
-import Archiver from 'vite-plugin-archiver'
 import { compression } from 'vite-plugin-compression2'
 import { envParse, parseLoadedEnv } from 'vite-plugin-env-parse'
 import { vitePluginFakeServer } from 'vite-plugin-fake-server'
@@ -102,10 +101,6 @@ export default function createVitePlugins(mode: string, isBuild = false) {
       }[item])),
     }),
 
-    viteEnv.VITE_BUILD_ARCHIVE && Archiver({
-      archiveType: viteEnv.VITE_BUILD_ARCHIVE,
-    }),
-
     AppLoading('loading.html'),
 
     // https://github.com/unplugin/unplugin-turbo-console
@@ -152,33 +147,6 @@ export function warnKeepAliveComponentNameMissing() {}
     ...(readBrandEnv('BSP_DEV_COMPOSE_QUIET') === '1'
       ? []
       : createFantasticAdminCopyrightPlugins()),
-
-    {
-      name: 'vite-plugin-debug-plugin',
-      enforce: 'pre',
-      transform: (code, id) => {
-        if (/src\/main.ts$/.test(id)) {
-          if (viteEnv.VITE_APP_DEBUG_TOOL === 'eruda') {
-            code = `
-${code}
-import eruda from 'eruda'
-eruda.init()
-            `
-          }
-          else if (viteEnv.VITE_APP_DEBUG_TOOL === 'vconsole') {
-            code = `
-${code}
-import VConsole from 'vconsole'
-new VConsole()
-            `
-          }
-          return {
-            code,
-            map: null,
-          }
-        }
-      },
-    },
   ]
   return vitePlugins
 }

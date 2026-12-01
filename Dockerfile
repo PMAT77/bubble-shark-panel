@@ -13,6 +13,7 @@ WORKDIR /app
 FROM base AS deps
 # patches 必须先于 install 就位（pnpm-workspace.yaml patchedDependencies 指向此目录）
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY server/package.json ./server/package.json
 COPY patches ./patches
 COPY packages ./packages
 # pnpm store 走 BuildKit cache mount：重复构建免重新下载，且不进入任何镜像层
@@ -31,7 +32,7 @@ COPY vite ./vite
 COPY public ./public
 COPY index.html loading.html .env.production.example ./
 COPY tsconfig.json tsconfig.app.json tsconfig.node.json ./
-COPY vite.config.ts uno.config.ts postcss.config.js components.json ./
+COPY vite.config.ts vitest.config.ts uno.config.ts postcss.config.js components.json ./
 RUN cp .env.production.example .env.production && pnpm run build && pnpm run build:server
 
 # 运行层不再复用 deps：服务端由 esbuild 全量自包含打包（与 build-native-release.mjs

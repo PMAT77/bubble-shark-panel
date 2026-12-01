@@ -1,3 +1,4 @@
+import type { Component } from 'vue'
 import { pascalCase } from 'scule'
 
 type Slots
@@ -24,7 +25,7 @@ function tryLoadComponent(name: Slots) {
   return component
 }
 
-export function useSlots(name: Slots) {
-  const component = tryLoadComponent(name)
-  return defineComponent((component as any).default)
+export function useSlots(name: Slots): Component {
+  const component = tryLoadComponent(name) as { default: Component }
+  return component.default
 }

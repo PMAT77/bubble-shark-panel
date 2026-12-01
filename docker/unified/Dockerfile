@@ -34,6 +34,7 @@ FROM base AS deps
 # 用 RUN 内 export 而非顶层 ENV：registry 只在安装期生效，不写进生产镜像的环境。
 ARG NPM_REGISTRY=
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY server/package.json ./server/package.json
 COPY packages ./packages
 # pnpm-workspace.yaml 的 patchedDependencies 指向 patches/；缺这个目录会让
 # `pnpm install --frozen-lockfile` 以 ENOENT 失败（exit 254）。

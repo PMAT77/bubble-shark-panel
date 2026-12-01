@@ -184,7 +184,10 @@ function setupKeepAlive(router: Router) {
         appKeepAliveStore.add(componentName)
       }
       else if (import.meta.env.DEV) {
-        warnKeepAliveComponentNameMissing((to.matched.at(-1)?.components?.default as any).__file)
+        const matchedComponent = to.matched.at(-1)?.components?.default as { __file?: string } | undefined
+        if (matchedComponent?.__file) {
+          warnKeepAliveComponentNameMissing(matchedComponent.__file)
+        }
       }
     }
   })

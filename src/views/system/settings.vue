@@ -465,9 +465,9 @@ onMounted(async () => {
           <NAlert type="error" title="无法加载系统设置">
             {{ settingsLoadError ?? '当前设置不可用，请重新加载后再编辑。' }}
           </NAlert>
-          <FaButton :loading="loading" @click="loadSettings">
+          <NButton type="primary" :loading="loading" @click="loadSettings()">
             重试加载
-          </FaButton>
+          </NButton>
         </div>
         <div v-else class="space-y-6">
             <AdminSettingsSection
@@ -536,28 +536,28 @@ onMounted(async () => {
 
               <div class="space-y-2 pt-1">
                 <div v-if="hasPermission('settings:write')" class="flex flex-wrap gap-2">
-                  <FaButton
+                  <NButton
+                    type="primary"
                     :loading="updateButtonLoading"
                     :disabled="updateButtonDisabled"
                     @click="handleUpdateAction"
                   >
                     {{ updateView.actionLabel }}
-                  </FaButton>
-                  <FaButton variant="outline" :loading="updateStatusLoading" @click="checkHubUpdate">
+                  </NButton>
+                  <NButton :loading="updateStatusLoading" @click="checkHubUpdate">
                     检查更新
-                  </FaButton>
+                  </NButton>
                 </div>
                 <div v-if="needsManualUpdate" class="space-y-2 text-xs">
                   <p class="text-amber-600 dark:text-amber-400">{{ MANUAL_UPDATE_NOTE }}</p>
                   <div v-if="manualUpdateCommand" class="flex flex-wrap gap-2 items-start">
                     <pre class="text-xs bg-muted overflow-x-auto p-3 rounded-md">{{ manualUpdateCommand }}</pre>
-                    <FaButton
-                      variant="outline"
-                      size="sm"
+                    <NButton
+                      size="small"
                       @click="copyUpdateCommand(manualUpdateCommand ?? '', '更新命令')"
                     >
                       复制
-                    </FaButton>
+                    </NButton>
                   </div>
                 </div>
               </div>
@@ -578,13 +578,12 @@ onMounted(async () => {
                     </p>
                     <pre class="text-xs bg-muted overflow-x-auto p-3 rounded-md">{{ offlineUpdateCommand }}</pre>
                     <div class="flex flex-wrap gap-2 items-center">
-                      <FaButton
-                        variant="outline"
-                        size="sm"
+                      <NButton
+                        size="small"
                         @click="copyUpdateCommand(offlineUpdateCommand ?? '', '离线更新命令')"
                       >
                         复制
-                      </FaButton>
+                      </NButton>
                       <span class="text-xs text-muted-foreground">
                         导入后点「下载更新」即可安装。
                       </span>
@@ -598,7 +597,7 @@ onMounted(async () => {
               title="自动检查更新"
             >
               <div class="flex gap-3 items-center">
-                <FaSwitch v-model="form.autoUpdate" aria-label="自动检查更新" :disabled="!hasPermission('settings:write') || saveLoading" />
+                <NSwitch v-model:value="form.autoUpdate" aria-label="自动检查更新" :disabled="!hasPermission('settings:write') || saveLoading" />
               </div>
               <div class="space-y-2 max-w-80">
                 <label class="text-sm text-muted-foreground">检查间隔（小时）</label>
@@ -610,7 +609,7 @@ onMounted(async () => {
               title="启动前检查游戏更新"
             >
               <div class="flex gap-3 items-center">
-                <FaSwitch v-model="form.checkUpdateBeforeStart" aria-label="启动前检查游戏更新" :disabled="!hasPermission('settings:write') || saveLoading" />
+                <NSwitch v-model:value="form.checkUpdateBeforeStart" aria-label="启动前检查游戏更新" :disabled="!hasPermission('settings:write') || saveLoading" />
               </div>
             </AdminSettingsSection>
 

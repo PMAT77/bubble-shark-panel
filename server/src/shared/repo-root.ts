@@ -12,9 +12,17 @@ import { fileURLToPath } from 'node:url'
 export function resolveRepoRoot(): string {
   const moduleDir = path.dirname(fileURLToPath(import.meta.url))
   let dir = moduleDir
+  let fallbackWithPackageJson: string | null = null
   for (let i = 0; i < 8; i++) {
     if (fs.existsSync(path.join(dir, 'package.json'))) {
-      return dir
+      fallbackWithPackageJson ??= dir
+      if (
+        fs.existsSync(path.join(dir, 'pnpm-workspace.yaml'))
+        || fs.existsSync(path.join(dir, 'server', 'drizzle'))
+        || fs.existsSync(path.join(dir, 'dist-server'))
+      ) {
+        return dir
+      }
     }
     const parent = path.dirname(dir)
     if (parent === dir) {
@@ -22,7 +30,7 @@ export function resolveRepoRoot(): string {
     }
     dir = parent
   }
-  return process.cwd()
+  return fallbackWithPackageJson ?? process.cwd()
 }
 
 /** 返回第一个存在的候选路径；都不存在时返回第一个（保留原始错误语义） */

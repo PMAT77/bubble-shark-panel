@@ -1,3 +1,4 @@
+import type { AxiosRequestConfig } from 'axios'
 import axios from 'axios'
 import router from '@/router'
 import { resolveApiBaseUrl } from './base-url'
@@ -121,21 +122,31 @@ api.interceptors.request.use(
   },
 )
 
+interface ApiErrorShape {
+  config?: AxiosRequestConfig
+  response?: {
+    data?: unknown
+  }
+  status?: number
+  message?: string
+}
+
 // 处理错误信息的函数
-async function handleError(error: any) {
-  if (axios.isCancel(error)) return Promise.reject(error)
-  const config = error?.config
+async function handleError(rawError: unknown) {
+  if (axios.isCancel(rawError)) return Promise.reject(rawError)
+  const error = (typeof rawError === 'object' && rawError !== null ? rawError : {}) as ApiErrorShape
+  const config = error.config
   /**
    * 下载类接口失败时后端同样返回 JSON 业务信封（HTTP 4xx + { status, error, code }），
    * 但 responseType: 'blob' 会把它包成 Blob，中文原因就此丢失。这里先把 Blob 读回对象，
    * 未授权、强制改密与失败原因才能按业务语义处理；非二进制响应完全沿用原来的逻辑。
    */
-  const binaryRequest = isBinaryResponse(config, error?.response?.data)
-  const responseData = binaryRequest
-    ? await parseBinaryErrorPayload(error?.response?.data)
-    : error?.response?.data
+  const binaryRequest = isBinaryResponse(config, error.response?.data)
+  const responseData = (binaryRequest
+    ? await parseBinaryErrorPayload(error.response?.data)
+    : error.response?.data) as { code?: string, error?: string } | undefined
   /** 二进制请求失败时把业务信封透出给调用方（含中文 error），其余仍是原来的 AxiosError */
-  const rejectRequest = () => Promise.reject(binaryRequest ? (responseData ?? error) : error)
+  const rejectRequest = () => Promise.reject(binaryRequest ? (responseData ?? rawError) : rawError)
 
   if (responseData?.code === 'AUTH_FORCE_PASSWORD_CHANGE') {
     useAppAccountStore().setMustChangePassword(true)

@@ -154,16 +154,16 @@ function goLogin() {
             <span class="text-foreground font-medium">世界、Mod、玩家和存档备份</span>。
           </p>
           <div class="flex flex-wrap gap-3">
-            <FaButton size="lg" @click="goLogin">
+            <NButton type="primary" size="large" @click="goLogin">
               {{ appAccountStore.isLogin && hasPermission('instance:read') ? '进入实例管理' : '进入面板' }}
-            </FaButton>
-            <FaButton variant="outline" size="lg" @click="open(LINKS.docs)">
+            </NButton>
+            <NButton size="large" @click="open(LINKS.docs)">
               项目文档
-            </FaButton>
-            <FaButton variant="outline" size="lg" @click="open(LINKS.github)">
+            </NButton>
+            <NButton size="large" @click="open(LINKS.github)">
               <FaIcon name="i-simple-icons:github" class="mr-1" />
               GitHub
-            </FaButton>
+            </NButton>
           </div>
         </div>
 
@@ -269,15 +269,16 @@ function goLogin() {
                     </li>
                   </ul>
                 </div>
-                <FaButton
-                  variant="link"
-                  size="sm"
+                <NButton
+                  text
+                  type="primary"
+                  size="small"
                   class="mt-auto active-scale-98"
                   :disabled="!canOpen(capability)"
                   @click="openCapability(capability)"
                 >
                   {{ !appAccountStore.isLogin ? '登录后打开' : canOpen(capability) ? '打开页面 →' : '当前账号无权限' }}
-                </FaButton>
+                </NButton>
               </div>
             </div>
           </div>

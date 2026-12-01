@@ -1,9 +1,19 @@
-/** Runs inside DST, including when a save is loaded again in the same server process. */
+/**
+ * Runs inside DST, including when a save is loaded again in the same server process.
+ *
+ * DST protects GLOBAL (_G) with scripts/strict.lua: reading or writing any undeclared
+ * global key via dot-indexing raises a fatal Lua error and disables the mod. Always use
+ * rawget/rawset when probing or annotating GLOBAL.
+ */
 export const WORLD_PORTAL_RUNTIME = `if GetModConfigData("refresh_portals", true) ~= true then
     return
 end
 
 local game = GLOBAL
+local rawget = game.rawget
+local rawset = game.rawset
+local type = game.type
+local ipairs = game.ipairs
 
 local function IsCancelled(migrator)
     return migrator and migrator.auto == false and migrator.linkedWorld == nil
@@ -16,7 +26,9 @@ local function ProtectPortal(portal)
         migrator.SetDestinationWorld = function(self, world_id, permanent)
             -- Explicit panel pairing passes permanent=true. DST's shard auto-link omits it.
             if IsCancelled(self) and permanent ~= true then
-                self:ValidateAndPushEvents()
+                if type(self.ValidateAndPushEvents) == "function" then
+                    self:ValidateAndPushEvents()
+                end
                 return
             end
             return setDestinationWorld(self, world_id, permanent)
@@ -26,42 +38,55 @@ local function ProtectPortal(portal)
 end
 
 local function RefreshLinkedPortals()
-    for _, portal in game.ipairs(game.ShardPortals or {}) do
-        local migrator = portal.components.worldmigrator
+    local portals = rawget(game, "ShardPortals")
+    local isWorldAvailable = rawget(game, "Shard_IsWorldAvailable")
+    if type(portals) ~= "table" or type(isWorldAvailable) ~= "function" then
+        return
+    end
+    for _, portal in ipairs(portals) do
+        local migrator = portal and portal.components and portal.components.worldmigrator
         -- DST can mark fixed portals missing when an unrelated shard changes state.
-        if migrator and not migrator.auto and game.Shard_IsWorldAvailable(migrator.linkedWorld)
+        if migrator and not migrator.auto and migrator.linkedWorld ~= nil and isWorldAvailable(migrator.linkedWorld)
+            and migrator.disabledsources and type(migrator.disabledsources.HasModifier) == "function"
             and migrator.disabledsources:HasModifier(portal, "MISSINGSHARD") then
             migrator:ClearDisabledWithReason("MISSINGSHARD")
-            migrator:ValidateAndPushEvents()
+            if type(migrator.ValidateAndPushEvents) == "function" then
+                migrator:ValidateAndPushEvents()
+            end
         end
     end
 end
 
 local function InstallPortalGuards()
-    if type(game.Shard_UpdatePortalState) == "function" and not game._bsp_portal_state_guarded then
-        local updatePortalState = game.Shard_UpdatePortalState
-        game.Shard_UpdatePortalState = function(portal)
+    local updatePortalState = rawget(game, "Shard_UpdatePortalState")
+    if type(updatePortalState) == "function" and not rawget(game, "_bsp_portal_state_guarded") then
+        rawset(game, "Shard_UpdatePortalState", function(portal)
             ProtectPortal(portal)
             local migrator = portal and portal.components and portal.components.worldmigrator
             if IsCancelled(migrator) then
-                migrator:ValidateAndPushEvents()
+                if type(migrator.ValidateAndPushEvents) == "function" then
+                    migrator:ValidateAndPushEvents()
+                end
                 return
             end
             return updatePortalState(portal)
-        end
-        game._bsp_portal_state_guarded = true
+        end)
+        rawset(game, "_bsp_portal_state_guarded", true)
     end
 
-    if type(game.Shard_UpdateWorldState) == "function" and not game._bsp_world_state_guarded then
-        local updateWorldState = game.Shard_UpdateWorldState
-        game.Shard_UpdateWorldState = function(...)
-            for _, portal in game.ipairs(game.ShardPortals or {}) do
-                ProtectPortal(portal)
+    local updateWorldState = rawget(game, "Shard_UpdateWorldState")
+    if type(updateWorldState) == "function" and not rawget(game, "_bsp_world_state_guarded") then
+        rawset(game, "Shard_UpdateWorldState", function(...)
+            local portals = rawget(game, "ShardPortals")
+            if type(portals) == "table" then
+                for _, portal in ipairs(portals) do
+                    ProtectPortal(portal)
+                end
             end
             updateWorldState(...)
             RefreshLinkedPortals()
-        end
-        game._bsp_world_state_guarded = true
+        end)
+        rawset(game, "_bsp_world_state_guarded", true)
     end
 end
 
@@ -73,8 +98,11 @@ AddSimPostInit(function()
         InstallPortalGuards()
         installed = true
     end
-    for _, portal in game.ipairs(game.ShardPortals or {}) do
-        ProtectPortal(portal)
+    local portals = rawget(game, "ShardPortals")
+    if type(portals) == "table" then
+        for _, portal in ipairs(portals) do
+            ProtectPortal(portal)
+        end
     end
     RefreshLinkedPortals()
 end)

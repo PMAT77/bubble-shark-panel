@@ -2,21 +2,34 @@ import { randomUUID } from 'node:crypto'
 import { portalEndpointSchema, portalSnapshotSchema, type PortalEndpoint, type PortalSnapshot } from '../../../../../shared/contracts/world-management'
 import { getDstContainerCommandPort } from '../../../shared/instance/dst-container-command-port'
 
-export function buildPortalCommand(token: string, pair?: { local: PortalEndpoint, gameId: string, remotePortal: string }) {
+export type PortalMutation =
+  | { kind: 'pair', local: PortalEndpoint, gameId: string, remotePortal: string }
+  | { kind: 'unpair', local: PortalEndpoint }
+
+export function buildPortalCommand(token: string, mutation?: PortalMutation) {
   if (!/^[a-f0-9-]{36}$/.test(token)) throw new Error('入口查询标记无效')
   let update = ''
-  if (pair) {
-    const local = portalEndpointSchema.parse(pair.local)
-    if (![pair.gameId, pair.remotePortal].every(id => /^[a-zA-Z0-9_.-]{1,80}$/.test(id))) throw new Error('游戏入口标识无效')
+  if (mutation?.kind === 'pair') {
+    const local = portalEndpointSchema.parse(mutation.local)
+    if (![mutation.gameId, mutation.remotePortal].every(id => /^[a-zA-Z0-9_.-]{1,80}$/.test(id))) throw new Error('游戏入口标识无效')
     // All quoted values are validated identifiers. Compare again inside the game tick that applies the update.
     const q = (value: string | null) => value === null ? 'nil' : JSON.stringify(value)
     update = `if session==${q(local.session)} and tostring(m.id)==${q(local.id)} and m.auto==${local.automatic}
       and str(m.linkedWorld)==${q(local.destination)} and str(m.receivedPortal)==${q(local.receives)}
-      and Shard_IsWorldAvailable(${q(pair.gameId)}) then
-        m:SetDestinationWorld(${q(pair.gameId)},true)
-        m:SetReceivedPortal(${q(pair.gameId)},tonumber(${q(pair.remotePortal)}) or ${q(pair.remotePortal)})
+      and Shard_IsWorldAvailable(${q(mutation.gameId)}) then
+        m:SetDestinationWorld(${q(mutation.gameId)},true)
+        m:SetReceivedPortal(${q(mutation.gameId)},tonumber(${q(mutation.remotePortal)}) or ${q(mutation.remotePortal)})
         Shard_UpdatePortalState(p)
         if m.disabledsources:HasModifier(p,"MISSINGSHARD") then m:ClearDisabledWithReason("MISSINGSHARD") m:ValidateAndPushEvents() end
+      end`
+  } else if (mutation?.kind === 'unpair') {
+    const local = portalEndpointSchema.parse(mutation.local)
+    const q = (value: string | null) => value === null ? 'nil' : JSON.stringify(value)
+    update = `if session==${q(local.session)} and tostring(m.id)==${q(local.id)} then
+      local matches=m.auto==${local.automatic} and str(m.linkedWorld)==${q(local.destination)} and str(m.receivedPortal)==${q(local.receives)}
+      local alreadyCleared=m.auto==false and m.linkedWorld==nil and m.receivedPortal==nil
+      if matches then m:SetDestinationWorld(nil,true) m:SetReceivedPortal(nil,nil)
+      elseif not alreadyCleared then error("入口路线已改变") end
       end`
   }
   return `local function str(v) if v~=nil then return tostring(v) end end
@@ -47,10 +60,10 @@ export function parsePortalResponse(line: string, token: string): PortalSnapshot
   } catch { return null }
 }
 
-export async function queryGamePortals(instanceId: string, worldId: string, pair?: Parameters<typeof buildPortalCommand>[1]) {
+export async function queryGamePortals(instanceId: string, worldId: string, mutation?: PortalMutation) {
   const port = getDstContainerCommandPort()
   const token = randomUUID()
-  const sent = await port.sendInstanceContainerCommand(instanceId, buildPortalCommand(token, pair), worldId, { silent: true })
+  const sent = await port.sendInstanceContainerCommand(instanceId, buildPortalCommand(token, mutation), worldId, { silent: true })
   if (!sent.ok) throw new Error(sent.message || '未能联系目标世界')
   for (let attempt = 0; attempt < 16; attempt++) {
     await new Promise(resolve => setTimeout(resolve, 250))

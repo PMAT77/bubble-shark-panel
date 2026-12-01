@@ -72,7 +72,7 @@ export function buildWorldSeedModInfoContent(): string {
     'name = "GSH World Seed"',
     'description = "应用本分片的世界生成种子，维护已配对的跨世界入口状态。"',
     'author = "BubbleSharkPanel"',
-    'version = "2.1.0"',
+    'version = "2.2.0"',
     'api_version = 10',
     // priority 取较大值：DST 按 priority 升序加载 Mod，靠后加载可以让本 Mod 最后设置 SEED，
     // 万一玩家另外启用了别的种子 Mod，以面板填写的种子为准。

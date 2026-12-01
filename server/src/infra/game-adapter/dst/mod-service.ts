@@ -168,10 +168,10 @@ export function writeInstanceModFiles(installPath: string, mods: DstModEntry[], 
   writeDedicatedServerModSetup(installPath, modSetupContent, options.backup)
   // 兼容已有目录结构，继续同步到 Cluster 根目录，便于历史数据排查。
   writeClusterModSetup(installPath, modSetupContent, options.backup)
-  // 额外世界即使停用，也要维护在线世界之间的固定入口。传统实例最多只有两个世界标识。
+  // 多世界托管实例要保护固定入口和已取消的入口；传统双分片实例保留原有 Mod 行为。
   const seeds = readWorldSeeds(installPath)
   const idsByFolder = resolveWorldIdsByFolder(installPath)
-  const refreshPortals = Object.keys(idsByFolder).length > 2
+  const refreshPortals = hasInstanceWorldManifest(installPath) && Object.keys(idsByFolder).length > 1
   const builtinFolders = ensureWorldSeedModLayout(
     installPath,
     resolveDstUgcShardFolders(installPath),

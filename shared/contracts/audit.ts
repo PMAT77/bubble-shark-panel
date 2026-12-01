@@ -23,7 +23,7 @@ export const operationAuditRecordSchema = z.object({
   /** 参数摘要（已剔除 token / password / secret 等敏感键） */
   params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])),
   statusCode: z.number().int(),
-  /** ok=成功；denied=被拒（401/403，安全事件）；error=执行失败 */
+  /** ok=成功；denied=被拒（HTTP 401/403 或业务信封未认证/越权/待改密/限流）；error=执行失败 */
   outcome: operationAuditOutcomeSchema,
   durationMs: z.number().int().nonnegative(),
   requestId: z.string(),

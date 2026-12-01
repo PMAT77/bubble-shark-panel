@@ -3,15 +3,19 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { after, beforeEach, describe, it } from 'node:test'
+import Fastify from 'fastify'
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import {
   appendOperationAudit,
   extractAuditPath,
   readOperationAudit,
+  registerOperationAudit,
   resolveOperationAuditRoot,
   resolveOperationOutcome,
   shouldAuditRequest,
 } from './operation-audit'
 import { summarizeAuditParams } from '../http/audit-params'
+import { businessError, success, unauthorized } from '../http/response'
 
 /**
  * 用户操作审计的测试。
@@ -57,6 +61,34 @@ describe('shouldAuditRequest', () => {
     assert.equal(shouldAuditRequest('POST', '/app/instance/map/refresh?force=1'), true)
     assert.equal(extractAuditPath('/app/instance/map/image?instanceId=x&token=secret'), '/app/instance/map/image')
   })
+
+  it('历史只读 POST 查询与高频会话辅助接口不记入审计', () => {
+    const ignoredReadPosts = [
+      '/app/instance/list',
+      '/app/instance/status-counts',
+      '/app/instance/room-summaries',
+      '/app/instance/world-summaries',
+      '/app/instance/player-summaries',
+      '/app/instance/options',
+      '/app/instance/metrics',
+      '/app/instance/backup/list',
+      '/app/instance/migration/report',
+      '/app/instance/worlds/adopt/preview',
+      '/app/instance/console/stream-ticket',
+      '/app/node/list',
+      '/app/notify/channel/list',
+      '/app/notify/settings/get',
+      '/app/schedule/list',
+      '/app/system/network/validate',
+      '/app/account/token/refresh',
+    ]
+    for (const route of ignoredReadPosts) {
+      assert.equal(shouldAuditRequest('POST', route), false, `只读 POST ${route} 不应写入审计`)
+    }
+    assert.equal(shouldAuditRequest('POST', '/app/instance/backup/download'), true)
+    assert.equal(shouldAuditRequest('POST', '/app/account/login'), true)
+    assert.equal(shouldAuditRequest('POST', '/app/account/logout'), true)
+  })
 })
 
 describe('resolveOperationOutcome', () => {
@@ -67,6 +99,17 @@ describe('resolveOperationOutcome', () => {
     assert.equal(resolveOperationOutcome(403), 'denied')
     assert.equal(resolveOperationOutcome(400), 'error')
     assert.equal(resolveOperationOutcome(500), 'error')
+  })
+
+  it('HTTP 200 下依据 JSON 业务信封区分成功、拒访与业务失败', () => {
+    assert.equal(resolveOperationOutcome(200, { status: 1, code: ErrorCode.OK, error: '' }), 'ok')
+    assert.equal(resolveOperationOutcome(200, { status: 0, code: ErrorCode.UNAUTHORIZED, error: '未登录' }), 'denied')
+    assert.equal(resolveOperationOutcome(200, { status: 1, code: ErrorCode.FORBIDDEN, error: '无权限' }), 'denied')
+    assert.equal(resolveOperationOutcome(200, { status: 1, code: ErrorCode.FORCE_PASSWORD_CHANGE, error: '须改密' }), 'denied')
+    assert.equal(resolveOperationOutcome(200, { status: 1, code: ErrorCode.LOGIN_RATE_LIMITED, error: '频繁' }), 'denied')
+    assert.equal(resolveOperationOutcome(200, { status: 1, code: ErrorCode.INVALID_PARAMS, error: '参数无效' }), 'error')
+    assert.equal(resolveOperationOutcome(200, { status: 1, code: ErrorCode.BACKUP_CREATE_FAILED, error: '失败' }), 'error')
+    assert.equal(resolveOperationOutcome(200, { status: 1, error: '未知错误' }), 'error')
   })
 })
 
@@ -190,5 +233,104 @@ describe('summarizeAuditParams', () => {
     assert.deepEqual(summarizeAuditParams(null), {})
     assert.deepEqual(summarizeAuditParams('text'), {})
     assert.deepEqual(summarizeAuditParams([1, 2]), {})
+  })
+})
+
+describe('registerOperationAudit 端到端钩子行为', () => {
+  it('准确识别 HTTP 200 拒访与业务失败，过滤只读 POST，并保留登出/登录账号', async () => {
+    const activeSessions = new Map<string, { account: string, userId: string }>([
+      ['tok-admin', { account: 'superadmin', userId: 'u-admin' }],
+      ['tok-viewer', { account: 'viewer', userId: 'u-viewer' }],
+    ])
+
+    const app = Fastify({ logger: false })
+    registerOperationAudit(app, {
+      resolveOperator: async (request) => {
+        const token = typeof request.headers.token === 'string' ? request.headers.token : ''
+        const found = activeSessions.get(token)
+        return found ? { account: found.account, userId: found.userId } : { account: null, userId: null }
+      },
+    })
+
+    app.post('/app/instance/list', async request => success({ items: [] }, request))
+    app.post('/app/instance/delete', async (request) => {
+      if (request.headers.token === 'tok-viewer') {
+        return businessError('当前账号无权限执行该操作', request, ErrorCode.FORBIDDEN)
+      }
+      if (!request.headers.token) {
+        return unauthorized(request)
+      }
+      return businessError('实例运行中，请先停止', request, ErrorCode.BUSINESS_RULE_VIOLATION)
+    })
+    app.post('/app/instance/start', async request => success({ started: true }, request))
+    app.post('/app/account/logout', async (request) => {
+      const token = typeof request.headers.token === 'string' ? request.headers.token : ''
+      activeSessions.delete(token)
+      return success({ isSuccess: true }, request)
+    })
+    app.post('/app/account/login', async (request) => {
+      const body = (request.body ?? {}) as { account?: string, ok?: boolean }
+      if (!body.ok) {
+        return businessError('账号或密码错误', request, ErrorCode.BUSINESS_RULE_VIOLATION)
+      }
+      return success({ account: 'alice', token: 'new-tok' }, request)
+    })
+
+    try {
+      // 1. 只读 POST 不写入审计
+      await app.inject({ method: 'POST', url: '/app/instance/list', headers: { token: 'tok-admin' }, payload: {} })
+      assert.equal(readOperationAudit({ limit: 10 }).length, 0)
+
+      // 2. HTTP 200 + AUTH_FORBIDDEN -> denied
+      await app.inject({ method: 'POST', url: '/app/instance/delete', headers: { token: 'tok-viewer' }, payload: { id: 'inst-1' } })
+      // 3. HTTP 200 + unauthorized (status: 0) -> denied
+      await app.inject({ method: 'POST', url: '/app/instance/delete', payload: { id: 'inst-1' } })
+      // 4. HTTP 200 + 业务规则错误 -> error
+      await app.inject({ method: 'POST', url: '/app/instance/delete', headers: { token: 'tok-admin' }, payload: { id: 'inst-1' } })
+      // 5. HTTP 200 + OK -> ok
+      await app.inject({ method: 'POST', url: '/app/instance/start', headers: { token: 'tok-admin' }, payload: { id: 'inst-1' } })
+      // 6. logout 吊销会话后仍保留操作者账号
+      await app.inject({ method: 'POST', url: '/app/account/logout', headers: { token: 'tok-admin' }, payload: {} })
+      assert.equal(activeSessions.has('tok-admin'), false)
+      // 7. login 失败不信任请求体账号 -> error + account: null；成功从服务端响应回填账号 -> ok + account: alice
+      await app.inject({ method: 'POST', url: '/app/account/login', payload: { account: 'spoofed', ok: false } })
+      await app.inject({ method: 'POST', url: '/app/account/login', payload: { account: 'alice', ok: true } })
+
+      const records = readOperationAudit({ limit: 20 }).reverse()
+      assert.equal(records.length, 7)
+
+      assert.equal(records[0]?.path, '/app/instance/delete')
+      assert.equal(records[0]?.account, 'viewer')
+      assert.equal(records[0]?.statusCode, 200)
+      assert.equal(records[0]?.outcome, 'denied')
+
+      assert.equal(records[1]?.path, '/app/instance/delete')
+      assert.equal(records[1]?.account, null)
+      assert.equal(records[1]?.outcome, 'denied')
+
+      assert.equal(records[2]?.path, '/app/instance/delete')
+      assert.equal(records[2]?.account, 'superadmin')
+      assert.equal(records[2]?.outcome, 'error')
+
+      assert.equal(records[3]?.path, '/app/instance/start')
+      assert.equal(records[3]?.account, 'superadmin')
+      assert.equal(records[3]?.outcome, 'ok')
+
+      assert.equal(records[4]?.path, '/app/account/logout')
+      assert.equal(records[4]?.account, 'superadmin')
+      assert.equal(records[4]?.userId, 'u-admin')
+      assert.equal(records[4]?.outcome, 'ok')
+
+      assert.equal(records[5]?.path, '/app/account/login')
+      assert.equal(records[5]?.account, null)
+      assert.equal(records[5]?.outcome, 'error')
+
+      assert.equal(records[6]?.path, '/app/account/login')
+      assert.equal(records[6]?.account, 'alice')
+      assert.equal(records[6]?.outcome, 'ok')
+    }
+    finally {
+      await app.close()
+    }
   })
 })

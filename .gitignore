@@ -10,6 +10,7 @@ dist-test/
 *.tsbuildinfo
 packages/*/dist/
 .artifacts/
+artifacts/
 stats.html
 .native-*-probe/
 # 一次性探针的原始产物：报告要留档时复制进 docs_local/research/，原始输出不入库

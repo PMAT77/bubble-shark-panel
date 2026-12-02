@@ -19,6 +19,17 @@ import type {
   RuntimeResourceSnapshot,
 } from './types'
 
+function mapExposedPorts(ports: ShardContainerSpec['ports']): ContainerCreateOptions['ExposedPorts'] {
+  if (!ports?.length) {
+    return undefined
+  }
+  const exposed: NonNullable<ContainerCreateOptions['ExposedPorts']> = {}
+  for (const port of ports) {
+    exposed[`${port.containerPort}/${port.protocol}`] = {}
+  }
+  return exposed
+}
+
 function mapPortBindings(ports: ShardContainerSpec['ports']) {
   if (!ports?.length) {
     return undefined
@@ -100,6 +111,7 @@ export class DockerContainerRuntime implements ContainerRuntime {
       Env: spec.env
         ? Object.entries(spec.env).map(([key, value]) => `${key}=${value}`)
         : undefined,
+      ExposedPorts: mapExposedPorts(spec.ports),
       HostConfig: {
         Binds: binds,
         PortBindings: mapPortBindings(spec.ports),

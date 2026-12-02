@@ -97,3 +97,51 @@ it('missing panel identity does not perform a Docker request', async t => {
   assert.equal((await runtime.hostResources()).source, 'unknown')
   assert.equal(info.mock.callCount(), 0)
 })
+
+it('createShardContainer passes both ExposedPorts and HostConfig.PortBindings when ports are specified', async (t) => {
+  const runtime = new DockerContainerRuntime()
+  const docker = (runtime as unknown as { docker: Docker }).docker
+  t.mock.method(runtime, 'findByName', async () => undefined)
+  let created: ContainerCreateOptions | undefined
+  t.mock.method(docker, 'createContainer', async (options: ContainerCreateOptions) => {
+    created = options
+    return { id: 'fixture-ports' }
+  })
+
+  const baseSpec = {
+    instanceId: 'test-ports',
+    shard: 'master' as const,
+    image: 'test',
+    name: 'test-ports-master',
+    hostInstallPath: '/fixture',
+    workingDir: '/fixture',
+    cmd: ['/fixture/game'],
+  }
+
+  await runtime.createShardContainer(baseSpec)
+  assert.equal(created?.ExposedPorts, undefined)
+  assert.equal(created?.HostConfig?.PortBindings, undefined)
+
+  await runtime.createShardContainer({
+    ...baseSpec,
+    ports: [
+      { hostPort: 10999, containerPort: 10999, protocol: 'udp' },
+      { hostPort: 8766, containerPort: 8766, protocol: 'udp' },
+      { hostPort: 12346, containerPort: 12346, protocol: 'udp' },
+    ],
+  })
+  assert.deepEqual(created?.ExposedPorts, {
+    '10999/udp': {},
+    '8766/udp': {},
+    '12346/udp': {},
+  })
+  assert.deepEqual(created?.HostConfig?.PortBindings, {
+    '10999/udp': [{ HostPort: '10999' }],
+    '8766/udp': [{ HostPort: '8766' }],
+    '12346/udp': [{ HostPort: '12346' }],
+  })
+  assert.deepEqual(
+    Object.keys(created?.ExposedPorts ?? {}).sort(),
+    Object.keys(created?.HostConfig?.PortBindings ?? {}).sort(),
+  )
+})

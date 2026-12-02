@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import type { MapDto, MapStatus } from '../../../../shared/contracts/map'
+import type { MapDto, MapLandmarkPointDto, MapStatus } from '../../../../shared/contracts/map'
 import type { WorldId } from '../../../../shared/contracts/world'
 import { landmarkColor, landmarkShape, resolveLandmark } from './landmark-catalog'
 import { encodePng } from './png'
@@ -14,6 +14,7 @@ import {
   parseMapExportHeadLine,
   parseMarkLines,
   parseTileNameLine,
+  type LandmarkPoint,
   type MapExportApi,
   type MapExportCompletion,
   type ParsedMarkLines,
@@ -100,6 +101,8 @@ const DEFAULT_MARK_WAIT_ATTEMPTS = 8
 
 /** 渲染倍率的默认值；与 `terrain-render.ts` 保持一致 */
 const DEFAULT_RENDER_SCALE = 3
+/** 当前渲染格式版本：2 = 原版手绘质感纯净底图 + 前端交互地标 */
+const CURRENT_RENDER_VERSION = 2
 
 const DEFAULT_SHARD_LABELS: Record<'master' | 'caves', string> = {
   master: '地上',
@@ -278,21 +281,19 @@ export class MapService {
   }
 
   /**
-   * 把游戏回报的地标点翻译成渲染用的标记。
+   * 把游戏回报的地标点翻译成结构化交互地标 + 兼容图例用的标记列表。
    *
-   * 三件事在这里收口：
-   * - **查目录**：不在白名单里的 prefab 直接丢（脚本已经过滤过一遍，这里是兜底）；
-   * - **丢图外点**：世界生成会给出图外的参考坐标，画不出来就不该出现在图例里
-   *   （否则图例写着"洞穴入口 1 处"、图上却找不到）；
-   * - **按格去重**：同一地点可能同时存在多个实体，坐标换算到同一格后本就重叠，
-   *   重叠的标记看着是一个点、图例却算两处。
+   * - 查白名单目录（过滤非白名单实体）
+   * - 裁剪图外点（保证图例计数与图上可见点严格一致）
+   * - 去重策略：带 `portalId` 的世界入口按入口编号独立保留，避免同格或近邻洞口被合并；
+   *   其余常规地标仍按 `key:tileX:tileZ` 去重。
    */
   private toLandmarks(
-    points: readonly { prefab: string, x: number, z: number }[],
+    points: readonly LandmarkPoint[],
     width: number,
     height: number,
-  ): MapLandmark[] {
-    const unique = new Map<string, MapLandmark>()
+  ): { renderLandmarks: MapLandmark[], interactiveLandmarks: MapLandmarkPointDto[] } {
+    const unique = new Map<string, { render: MapLandmark, dto: MapLandmarkPointDto }>()
     for (const point of points) {
       const spec = resolveLandmark(point.prefab)
       if (!spec) {
@@ -302,19 +303,41 @@ export class MapService {
       if (tileX < 0 || tileZ < 0 || tileX >= width || tileZ >= height) {
         continue
       }
-      const id = `${spec.key}:${tileX}:${tileZ}`
+      const id = point.portalId
+        ? `${spec.key}:portal:${point.portalId}`
+        : `${spec.key}:${tileX}:${tileZ}`
       if (unique.has(id)) {
         continue
       }
       unique.set(id, {
-        key: spec.key,
-        x: point.x,
-        z: point.z,
-        color: landmarkColor(spec.key),
-        shape: landmarkShape(spec.key),
+        render: {
+          key: spec.key,
+          x: point.x,
+          z: point.z,
+          color: landmarkColor(spec.key),
+          shape: landmarkShape(spec.key),
+        },
+        dto: {
+          id,
+          key: spec.key,
+          prefab: point.prefab,
+          label: spec.label,
+          category: spec.category,
+          tier: spec.tier,
+          x: point.x,
+          z: point.z,
+          tileX,
+          tileZ,
+          ...(point.portalId ? { portalId: point.portalId } : {}),
+          ...(point.pairGroup ? { pairGroup: point.pairGroup } : {}),
+        },
       })
     }
-    return [...unique.values()]
+    const items = [...unique.values()]
+    return {
+      renderLandmarks: items.map(item => item.render),
+      interactiveLandmarks: items.map(item => item.dto),
+    }
   }
 
   /**
@@ -434,19 +457,22 @@ export class MapService {
       return
     }
 
-    const landmarks = this.toLandmarks(marks.points, head.width, head.height)
-    // 游戏自己报的地块名：面板不认识的号靠它才有名字（见 `parseTileNameLine`）
+    const { renderLandmarks, interactiveLandmarks } = this.toLandmarks(marks.points, head.width, head.height)
+    // 游戏自己报的地块名：面板不认识的号靠它识别官方名并匹配二级色板
     const gameNames = parseTileNameLine(this.deps.readLogLines(instanceId, afterId, shard))
     const image = encodePng(renderTerrain({
       width: head.width,
       height: head.height,
       tiles,
-      landmarks,
       palette: DEFAULT_TILE_PALETTE,
+      gameNames,
       scale: this.renderScale,
+      style: 'native',
+      gridStep: 0,
+      drawLandmarks: false,
     }), 6)
     writeMapImage(this.deps.dbPath, instanceId, shard, image)
-    const legend = buildLegend({ tiles, palette: DEFAULT_TILE_PALETTE, landmarks, gameNames })
+    const legend = buildLegend({ tiles, palette: DEFAULT_TILE_PALETTE, landmarks: renderLandmarks, gameNames })
     const artifacts: MapArtifacts = {
       instanceId,
       shard,
@@ -454,8 +480,10 @@ export class MapService {
       width: head.width,
       height: head.height,
       renderScale: this.renderScale,
+      renderVersion: CURRENT_RENDER_VERSION,
       seed: head.seed,
-      landmarkCount: landmarks.length,
+      landmarkCount: interactiveLandmarks.length,
+      landmarks: interactiveLandmarks,
       legend,
       filledRatio: computeFilledRatio(tiles),
     }
@@ -512,8 +540,10 @@ export class MapService {
       width: artifacts?.width ?? null,
       height: artifacts?.height ?? null,
       renderScale: artifacts?.renderScale ?? null,
+      renderVersion: artifacts?.renderVersion,
       seed: artifacts?.seed ?? null,
       landmarkCount: artifacts ? artifacts.landmarkCount : null,
+      landmarks: artifacts?.landmarks ?? [],
       /**
        * 图例随产物一起落盘、随状态一起返回：它是"这张图里有什么"的完整答案，
        * 前端不需要（也不该）再维护一份色板去猜。

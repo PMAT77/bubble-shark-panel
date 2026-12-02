@@ -409,4 +409,23 @@ describe('地标标注', () => {
     assert.deepEqual(pixelAt(image, 10, 7), { r: 10, g: 200, b: 30 })
     assert.deepEqual(pixelAt(image, 11, 7), { r: 255, g: 255, b: 255 })
   })
+
+  it('drawLandmarks:false 与 style:native 输出纯净原版质感底图（不烤入地标、有海岸过渡且确定性一致）', () => {
+    const tiles = new Uint16Array([
+      201, 201, 201, 201,
+      201, 6, 6, 201,
+      201, 6, 7, 201,
+      201, 201, 201, 201,
+    ])
+    const landmarks = [{ key: 'pigking', x: 0, z: 0, color: { r: 255, g: 0, b: 255 } }]
+    const first = renderTerrain({ width: 4, height: 4, tiles, landmarks, scale: 3, style: 'native', gridStep: 0, drawLandmarks: false })
+    const second = renderTerrain({ width: 4, height: 4, tiles, landmarks, scale: 3, style: 'native', gridStep: 0, drawLandmarks: false })
+    assert.deepEqual(first.pixels, second.pixels, 'native 风格应保持 100% 确定性')
+    // 不应出现烤死的洋红地标像素
+    const center = pixelAt(first, 6, 6)
+    assert.notDeepEqual(center, { r: 255, g: 0, b: 255 })
+    // 陆地临海边缘应被炭墨勾边调暗
+    const coastLandEdge = pixelAt(first, 3, 4)
+    assert.equal(coastLandEdge.g < DEFAULT_TILE_PALETTE[6]!.g, true)
+  })
 })

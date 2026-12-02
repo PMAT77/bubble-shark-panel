@@ -3,7 +3,14 @@ import type { ShardId } from '../../../shared/contracts/shard'
 import api from '../index'
 import { resolveApiBaseUrl, withTrailingSlash } from '../base-url'
 
-export type { MapDto, MapLegendEntryDto, MapStatus } from '../../../shared/contracts/map'
+export type {
+  MapDto,
+  MapLandmarkCategory,
+  MapLandmarkPointDto,
+  MapLandmarkTier,
+  MapLegendEntryDto,
+  MapStatus,
+} from '../../../shared/contracts/map'
 
 /**
  * 地形图的 URL 拼装。

@@ -6,39 +6,23 @@ import type { TileGrid } from './terrain-rle'
 /**
  * 地形网格 → RGB 位图。
  *
- * 设计取舍：**色板与坐标换算都做成可覆盖的参数**，因为它们是最可能在真机上"看着不对"
- * 的两处——地块 ID 与颜色的对应关系会随游戏版本漂移，世界坐标到网格坐标的换算依赖
- * 每格的世界单位数与地图尺寸。把它们固定死在函数体内，将来校准就得改渲染逻辑；
- * 做成参数，校准时只改数据。
- *
- * ## 为什么是"放大 + 描边 + 网格"而不是一格一像素
- *
- * 第一版一格一像素，交给浏览器拉伸，实测观感就是一张马赛克：地块边界糊在一起、
- * 没有尺度参照、放大后全是方块。这里改成三件事：
- *
- * 1. **放大 `scale` 倍**（默认 3）：出图分辨率高于显示尺寸，浏览器是缩小显示，
- *    细节不丢，也不会被 `pixelated` 拉伸成硬边；
- * 2. **地块边界描边**：不同地块的交界画一条调暗的细线，大陆轮廓立刻清楚；
- * 3. **坐标网格**：每 50 格一条中性灰线，选址时有个尺度参照。
- *
- * 不画文字刻度：零依赖意味着没有字模，硬画只会更糙；尺寸、种子、时间这些信息由面板承载。
+ * 支持两种渲染风格：
+ * - `classic`（默认，保持历史单测像素断言兼容）：放大平涂 + 统一边界描边 + 可选网格与地标。
+ * - `native`（v2 交互地图底图使用）：贴合 DST 原生小地图的手绘水彩/木刻质感——
+ *   分生物群系程序化地皮笔触、海面横波纹、陆海炭墨勾边 + 浅滩白浪岸线、外角柔化抗锯齿，
+ *   且不烤死地标与网格（交给前端高清交互 SVG 层）。
  */
 
 export type { Rgb }
 export { DEFAULT_TILE_PALETTE }
 
-/**
- * 地标的默认标记色：高对比的红。脚本能给出分类色时会被覆盖（见 `MapLandmark.color`）。
- *
- * 注意这不是"未收录地块的颜色"——未收录地块按 ID 派生颜色，见 `resolveTileColor`。
- */
+export type TerrainRenderStyle = 'classic' | 'native'
+
 export const LANDMARK_COLOR: Rgb = { r: 255, g: 64, b: 48 }
-
-/** 标记外圈的白色衬底，保证标记落在深蓝海洋或深绿森林上都看得见 */
 const MARK_RING_COLOR: Rgb = { r: 255, g: 255, b: 255 }
-
-/** 网格线的叠加色：中性灰在深色海面与浅色沙地上都能看见 */
 const GRID_COLOR: Rgb = { r: 128, g: 128, b: 128 }
+const NATIVE_INK_COLOR: Rgb = { r: 20, g: 16, b: 12 }
+const NATIVE_FOAM_COLOR: Rgb = { r: 168, g: 210, b: 224 }
 
 const GRID_BLEND_RATIO = 0.35
 const OUTLINE_DARKEN = 0.35
@@ -47,20 +31,8 @@ export const DEFAULT_RENDER_SCALE = 3
 export const MAX_RENDER_SCALE = 6
 export const DEFAULT_GRID_STEP = 50
 
-/**
- * 标记形状。
- *
- * 颜色再多也会撞（19 类地标不可能两两都分得开），形状不会：通道是圆点、建筑是方块、
- * 巢穴是菱形。图例里也用同一套形状，用户在图上对不上色时还能对形状。
- */
 export type MarkShape = 'circle' | 'square' | 'diamond'
 
-/**
- * 地标（L2）。
- *
- * 只带渲染需要的四件事：位置、颜色、形状、用于图例归类的 key。名称翻译留在
- * `landmark-catalog.ts`——渲染器不该知道"猪王"这个词。
- */
 export interface MapLandmark {
   key: string
   x: number
@@ -69,15 +41,7 @@ export interface MapLandmark {
   shape?: MarkShape
 }
 
-/**
- * 世界坐标 → 网格坐标的换算参数。
- *
- * DST 每格对应 4 个世界单位（`TILE_SCALE`），网格 `(0,0)` 在世界的左上角，而世界原点
- * 在**地图中心**——因此换算必须知道地图尺寸，不能假设原点就是 `(0,0)`。
- * 这个数字需要对着真机样张校准，所以做成参数。
- */
 export interface WorldToTileTransform {
-  /** 每格对应的世界单位数 */
   unitsPerTile: number
 }
 
@@ -85,11 +49,6 @@ export const DEFAULT_WORLD_TO_TILE: WorldToTileTransform = {
   unitsPerTile: 4,
 }
 
-/**
- * 世界坐标 → 网格坐标。
- *
- * 结果可能落在图外（世界生成会给出图外参考点），由绘制侧裁剪。
- */
 export function worldToTile(
   x: number,
   z: number,
@@ -107,19 +66,24 @@ export function worldToTile(
 export interface RenderTerrainInput {
   width: number
   height: number
-  /** 每格一个地块 ID，长度必须等于 width * height */
   tiles: TileGrid
   landmarks?: MapLandmark[]
   palette?: Record<number, Rgb>
+  /** 游戏官方地块名映射（用于按官方名二级匹配色板） */
+  gameNames?: ReadonlyMap<number, string>
   transform?: WorldToTileTransform
   /** 每格像素数，默认 3，钳制 1–6 */
   scale?: number
-  /** 地块边界描边，默认 true（`scale` 为 1 时无意义，自动跳过） */
+  /** 地块边界描边，默认 true */
   outline?: boolean
   /** 坐标网格间隔（格）；0 或负数关闭，默认 50 */
   gridStep?: number
-  /** 标记半径（像素）；默认按 `scale` 推算 */
+  /** 标记半径（像素） */
   markRadius?: number
+  /** 是否把地标烤进 PNG；v2 交互地图传 false 输出纯净底图 */
+  drawLandmarks?: boolean
+  /** 渲染风格：classic（兼容旧单测）或 native（原版小地图手绘质感） */
+  style?: TerrainRenderStyle
 }
 
 function clampScale(value: number): number {
@@ -129,12 +93,156 @@ function clampScale(value: number): number {
   return Math.min(MAX_RENDER_SCALE, Math.max(1, Math.round(value)))
 }
 
-/** 线条宽度跟着放大倍率走：放大 3 倍时 1 像素线缩小显示后就看不见了 */
+function clampByte(value: number): number {
+  return Math.max(0, Math.min(255, Math.round(value)))
+}
+
+function adjustLightness(color: Rgb, delta: number): Rgb {
+  return {
+    r: clampByte(color.r + delta),
+    g: clampByte(color.g + delta),
+    b: clampByte(color.b + delta),
+  }
+}
+
 function lineWidthFor(scale: number): number {
   return scale < 2 ? 0 : Math.max(1, Math.round(scale / 2))
 }
 
-/** 把一块矩形区域按比例混向某个颜色；网格线用它，好让底下的地块色透出来 */
+/** 确定性 2D 整数哈希（0..1），确保同一世界每次导出像素完全一致 */
+function hash2d(x: number, y: number): number {
+  let h = Math.imul(x, 374761393) ^ Math.imul(y, 668265263)
+  h = Math.imul(h ^ (h >>> 13), 1274126177)
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967295
+}
+
+/** 轻量 2D 平滑值噪点（用于柔和有机笔触与纸张颗粒） */
+function valueNoise(x: number, y: number, cell: number): number {
+  const gx = Math.floor(x / cell)
+  const gy = Math.floor(y / cell)
+  const fx = (x - gx * cell) / cell
+  const fy = (y - gy * cell) / cell
+  const u = fx * fx * (3 - 2 * fx)
+  const v = fy * fy * (3 - 2 * fy)
+  const n00 = hash2d(gx, gy)
+  const n10 = hash2d(gx + 1, gy)
+  const n01 = hash2d(gx, gy + 1)
+  const n11 = hash2d(gx + 1, gy + 1)
+  const top = n00 + (n10 - n00) * u
+  const bottom = n01 + (n11 - n01) * u
+  return top + (bottom - top) * v
+}
+
+const VOID_TILES = new Set([0, 1, 65535])
+const OCEAN_TILES = new Set([200, 201, 203, 204, 205, 207, 208])
+const SHALLOW_TILES = new Set([202, 206])
+const FOREST_TILES = new Set([7, 30, 35])
+const GRASS_TILES = new Set([5, 6, 36])
+const DESERT_TILES = new Set([31, 42, 44, 257])
+const MARSH_TILES = new Set([8, 17])
+const ROCK_TILES = new Set([3, 13, 15, 16, 43, 45])
+const FUNGUS_TILES = new Set([14, 24, 25, 46])
+
+function isVoidTile(tile: number): boolean {
+  return VOID_TILES.has(tile)
+}
+
+function isWaterTile(tile: number): boolean {
+  return OCEAN_TILES.has(tile) || SHALLOW_TILES.has(tile) || (tile >= 261 && tile <= 288 && tile !== 264)
+}
+
+function isLandTile(tile: number): boolean {
+  return !isVoidTile(tile) && !isWaterTile(tile)
+}
+
+/**
+ * 原版小地图程序化手绘像素着色：
+ * 根据地块生物群系叠加克制的手绘纹理、纸面微噪与笔触，避免僵硬纯色块感。
+ */
+function shadeNativePixel(base: Rgb, tile: number, px: number, py: number): Rgb {
+  const grain = (hash2d(px, py) - 0.5) * 7
+  const macro = (valueNoise(px, py, 9) - 0.5) * 12
+
+  if (isVoidTile(tile)) {
+    // 暗雾纸底：极微细炭墨颗粒，与前端画布无缝融合
+    return adjustLightness(base, grain * 0.45)
+  }
+
+  if (OCEAN_TILES.has(tile) || (tile >= 261 && tile <= 288 && tile !== 264)) {
+    // 海面：柔和水平水波短纹 + 深浅微起伏
+    const wave = Math.sin(px * 0.24 + valueNoise(px, py, 14) * 5.2)
+    const crest = (py % 6 === 0 && wave > 0.42) ? 7.5 : (py % 6 === 3 && wave < -0.5) ? -4.5 : 0
+    return adjustLightness(base, macro * 0.55 + grain * 0.45 + crest)
+  }
+
+  if (SHALLOW_TILES.has(tile)) {
+    const ripple = Math.sin((px + py * 0.4) * 0.32) > 0.62 ? 8 : 0
+    return adjustLightness(base, macro * 0.5 + grain * 0.5 + ripple)
+  }
+
+  if (FOREST_TILES.has(tile)) {
+    // 森林/落叶林：手绘树冠点描斑驳感
+    const canopy = valueNoise(px, py, 4)
+    const dapple = canopy > 0.66 ? 11 : canopy < 0.3 ? -12 : 0
+    return adjustLightness(base, dapple + macro * 0.45 + grain * 0.7)
+  }
+
+  if (GRASS_TILES.has(tile)) {
+    // 草地/草原：细腻竖向短草丝与温暖起伏
+    const blade = (px % 4 === 0 && hash2d(px, py >> 1) > 0.7) ? 7 : 0
+    return adjustLightness(base, macro * 0.75 + grain * 0.65 + blade)
+  }
+
+  if (DESERT_TILES.has(tile)) {
+    // 沙漠/沙滩：柔和斜向沙丘细纹
+    const dune = Math.sin((px * 0.35 + py * 0.18) + valueNoise(px, py, 12) * 2.5) * 6.5
+    return adjustLightness(base, dune + macro * 0.45 + grain * 0.85)
+  }
+
+  if (MARSH_TILES.has(tile)) {
+    // 沼泽/泥沼：暗斑水洼 + 斑驳枯泥点
+    const puddle = valueNoise(px, py, 5)
+    const shift = puddle < 0.28 ? -14 : puddle > 0.76 ? 8 : 0
+    return adjustLightness(base, shift + grain * 0.9)
+  }
+
+  if (ROCK_TILES.has(tile)) {
+    // 岩石/洞穴地面：碎石斜向肌理与粗砺颗粒
+    const crack = ((px + py) % 7 === 0 && hash2d(px >> 1, py >> 1) > 0.62) ? -10 : 0
+    return adjustLightness(base, macro * 0.6 + grain * 1.15 + crack)
+  }
+
+  if (FUNGUS_TILES.has(tile)) {
+    // 洞穴荧光菌毯：细微菌落亮斑
+    const spore = hash2d(px >> 1, py >> 1) > 0.86 ? 16 : 0
+    return adjustLightness(base, macro * 0.65 + grain * 0.7 + spore)
+  }
+
+  if (tile === 2) {
+    // 小路：卵石暖棕颗粒
+    const pebble = ((px ^ py) & 1) === 0 ? 5 : -4
+    return adjustLightness(base, pebble + grain * 0.8)
+  }
+
+  return adjustLightness(base, macro * 0.55 + grain * 0.7)
+}
+
+function getPixelRgb(image: RgbImage, x: number, y: number): Rgb {
+  const offset = (y * image.width + x) * 3
+  return {
+    r: image.pixels[offset]!,
+    g: image.pixels[offset + 1]!,
+    b: image.pixels[offset + 2]!,
+  }
+}
+
+function blendPixel(image: RgbImage, x: number, y: number, overlay: Rgb, ratio: number): void {
+  if (x < 0 || y < 0 || x >= image.width || y >= image.height) {
+    return
+  }
+  setPixel(image, x, y, mix(getPixelRgb(image, x, y), overlay, ratio))
+}
+
 function blendRect(
   image: RgbImage,
   left: number,
@@ -150,28 +258,29 @@ function blendRect(
   const y1 = Math.min(image.height, Math.ceil(bottom))
   for (let y = y0; y < y1; y += 1) {
     for (let x = x0; x < x1; x += 1) {
-      const offset = (y * image.width + x) * 3
-      const base: Rgb = {
-        r: image.pixels[offset]!,
-        g: image.pixels[offset + 1]!,
-        b: image.pixels[offset + 2]!,
-      }
-      setPixel(image, x, y, mix(base, overlay, ratio))
+      blendPixel(image, x, y, overlay, ratio)
     }
   }
 }
 
-/** 画地块边界：只在**内部**交界处描线，不描图外框（外框是地图边界，不是地块交界） */
 function drawTileOutlines(
   image: RgbImage,
-  input: { width: number, height: number, tiles: TileGrid, palette: Record<number, Rgb>, scale: number, lineWidth: number },
+  input: {
+    width: number
+    height: number
+    tiles: TileGrid
+    palette: Record<number, Rgb>
+    gameNames?: ReadonlyMap<number, string>
+    scale: number
+    lineWidth: number
+  },
 ): void {
-  const { width, height, tiles, palette, scale, lineWidth } = input
+  const { width, height, tiles, palette, gameNames, scale, lineWidth } = input
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
       const index = y * width + x
       const tile = tiles[index]!
-      const edge = darken(resolveTileColor(tile, palette), OUTLINE_DARKEN)
+      const edge = darken(resolveTileColor(tile, palette, gameNames?.get(tile)), OUTLINE_DARKEN)
       if (x + 1 < width && tiles[index + 1] !== tile) {
         fillRect(image, (x + 1) * scale - lineWidth, y * scale, (x + 1) * scale, (y + 1) * scale, edge)
       }
@@ -182,7 +291,77 @@ function drawTileOutlines(
   }
 }
 
-/** 画坐标网格：每 `gridStep` 格一条线，越过最后一格不画（免得图边出现半格线） */
+/**
+ * 原版小地图风格海岸线、崖边与群系柔和过渡：
+ * 1. 陆海 / 陆渊交界：陆地边缘炭墨勾边 + 靠岸海面浅青白浪花晕染；
+ * 2. 陆地外角抗锯齿柔化，消除生硬阶梯感；
+ * 3. 不同陆地群系之间做克制的水彩晕染式柔和边界。
+ */
+function drawNativeEdges(
+  image: RgbImage,
+  input: {
+    width: number
+    height: number
+    tiles: TileGrid
+    scale: number
+  },
+): void {
+  const { width, height, tiles, scale } = input
+  const tileAt = (tx: number, ty: number) => (tx < 0 || ty < 0 || tx >= width || ty >= height) ? 1 : tiles[ty * width + tx]!
+  const coastWidth = Math.max(1, Math.min(2, Math.floor(scale / 2)))
+
+  for (let ty = 0; ty < height; ty += 1) {
+    for (let tx = 0; tx < width; tx += 1) {
+      const tile = tiles[ty * width + tx]!
+      const x0 = tx * scale
+      const y0 = ty * scale
+      const x1 = x0 + scale
+      const y1 = y0 + scale
+
+      const left = tileAt(tx - 1, ty)
+      const right = tileAt(tx + 1, ty)
+      const up = tileAt(tx, ty - 1)
+      const down = tileAt(tx, ty + 1)
+
+      if (isLandTile(tile)) {
+        const lDrop = !isLandTile(left)
+        const rDrop = !isLandTile(right)
+        const uDrop = !isLandTile(up)
+        const dDrop = !isLandTile(down)
+
+        // 陆地临海/临渊炭墨勾边
+        if (lDrop) blendRect(image, x0, y0, x0 + coastWidth, y1, NATIVE_INK_COLOR, 0.56)
+        if (rDrop) blendRect(image, x1 - coastWidth, y0, x1, y1, NATIVE_INK_COLOR, 0.56)
+        if (uDrop) blendRect(image, x0, y0, x1, y0 + coastWidth, NATIVE_INK_COLOR, 0.56)
+        if (dDrop) blendRect(image, x0, y1 - coastWidth, x1, y1, NATIVE_INK_COLOR, 0.56)
+
+        // 外角柔化：减少像素方角锯齿
+        if (scale >= 3) {
+          if (uDrop && lDrop) blendPixel(image, x0, y0, getPixelRgb(image, Math.max(0, x0 - 1), y0), 0.72)
+          if (uDrop && rDrop) blendPixel(image, x1 - 1, y0, getPixelRgb(image, Math.min(image.width - 1, x1), y0), 0.72)
+          if (dDrop && lDrop) blendPixel(image, x0, y1 - 1, getPixelRgb(image, Math.max(0, x0 - 1), y1 - 1), 0.72)
+          if (dDrop && rDrop) blendPixel(image, x1 - 1, y1 - 1, getPixelRgb(image, Math.min(image.width - 1, x1), y1 - 1), 0.72)
+        }
+
+        // 不同陆地群系之间的柔和暗边（非硬格子线）
+        if (!rDrop && right !== tile) blendRect(image, x1 - 1, y0, x1, y1, NATIVE_INK_COLOR, 0.22)
+        if (!dDrop && down !== tile) blendRect(image, x0, y1 - 1, x1, y1, NATIVE_INK_COLOR, 0.22)
+      }
+      else if (isWaterTile(tile)) {
+        // 靠岸海面轻浅白浪/海岸过渡
+        if (isLandTile(left)) blendRect(image, x0, y0, x0 + coastWidth, y1, NATIVE_FOAM_COLOR, 0.36)
+        if (isLandTile(right)) blendRect(image, x1 - coastWidth, y0, x1, y1, NATIVE_FOAM_COLOR, 0.36)
+        if (isLandTile(up)) blendRect(image, x0, y0, x1, y0 + coastWidth, NATIVE_FOAM_COLOR, 0.36)
+        if (isLandTile(down)) blendRect(image, x0, y1 - coastWidth, x1, y1, NATIVE_FOAM_COLOR, 0.36)
+
+        // 深海/浅海交界柔化（轻微浅色混合）
+        if (isWaterTile(right) && right !== tile) blendRect(image, x1 - 1, y0, x1, y1, NATIVE_INK_COLOR, 0.14)
+        if (isWaterTile(down) && down !== tile) blendRect(image, x0, y1 - 1, x1, y1, NATIVE_INK_COLOR, 0.14)
+      }
+    }
+  }
+}
+
 function drawGrid(image: RgbImage, input: { width: number, height: number, scale: number, step: number, lineWidth: number }): void {
   const { width, height, scale, step, lineWidth } = input
   for (let tileX = step; tileX < width; tileX += step) {
@@ -193,12 +372,6 @@ function drawGrid(image: RgbImage, input: { width: number, height: number, scale
   }
 }
 
-/**
- * 画一个带白色衬底的标记。
- *
- * 衬底是必需的：标记会落在任意地形上，深蓝海面与深绿森林里都可能出现同一个地标；
- * 白边让它在任何底色上都跳出来。
- */
 function drawMark(
   image: RgbImage,
   shape: MarkShape,
@@ -209,7 +382,6 @@ function drawMark(
 ): void {
   const paint = (r: number, paintColor: Rgb) => {
     if (shape === 'square') {
-      // fillRect 是左闭右开：+1 才能画出 (2r+1) 见方的方块
       fillRect(image, centerX - r, centerY - r, centerX + r + 1, centerY + r + 1, paintColor)
       return
     }
@@ -223,11 +395,7 @@ function drawMark(
   paint(radius, color)
 }
 
-/**
- * 渲染地形图。
- *
- * 一格渲染成 `scale × scale` 个像素，输出尺寸是 `width*scale × height*scale`。
- */
+/** 渲染地形图：输出尺寸为 `width*scale × height*scale` */
 export function renderTerrain(input: RenderTerrainInput): RgbImage {
   const { width, height, tiles } = input
   if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
@@ -237,49 +405,75 @@ export function renderTerrain(input: RenderTerrainInput): RgbImage {
     throw new Error(`地形数据长度不符：期望 ${width * height}，实际 ${tiles.length}`)
   }
   const palette = input.palette ?? DEFAULT_TILE_PALETTE
+  const gameNames = input.gameNames
   const transform = input.transform ?? DEFAULT_WORLD_TO_TILE
   const scale = clampScale(input.scale ?? DEFAULT_RENDER_SCALE)
+  const style = input.style ?? 'classic'
   const lineWidth = lineWidthFor(scale)
   const image = createRgbImage(width * scale, height * scale)
 
-  // 1) 放大填充：一格一个色块
-  for (let y = 0; y < height; y += 1) {
-    for (let x = 0; x < width; x += 1) {
-      const tile = tiles[y * width + x]!
-      // 没收录的地块按 ID 派生颜色：地图要能看，缺配色这件事由渲染侧之外去说
-      fillRect(
-        image,
-        x * scale,
-        y * scale,
-        (x + 1) * scale,
-        (y + 1) * scale,
-        resolveTileColor(tile, palette),
-      )
+  // 1) 地皮着色：native 风格启用分生物群系程序化手绘肌理，classic 保持纯平色块
+  if (style === 'native' && scale >= 2) {
+    for (let ty = 0; ty < height; ty += 1) {
+      for (let tx = 0; tx < width; tx += 1) {
+        const tile = tiles[ty * width + tx]!
+        const base = resolveTileColor(tile, palette, gameNames?.get(tile))
+        const px0 = tx * scale
+        const py0 = ty * scale
+        for (let dy = 0; dy < scale; dy += 1) {
+          const py = py0 + dy
+          for (let dx = 0; dx < scale; dx += 1) {
+            const px = px0 + dx
+            setPixel(image, px, py, shadeNativePixel(base, tile, px, py))
+          }
+        }
+      }
+    }
+  }
+  else {
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const tile = tiles[y * width + x]!
+        fillRect(
+          image,
+          x * scale,
+          y * scale,
+          (x + 1) * scale,
+          (y + 1) * scale,
+          resolveTileColor(tile, palette, gameNames?.get(tile)),
+        )
+      }
     }
   }
 
-  // 2) 地块边界：先描边再画网格，网格压在边界线上面时视觉更整齐
+  // 2) 地块边界 / 原版海岸线
   if ((input.outline ?? true) && lineWidth > 0) {
-    drawTileOutlines(image, { width, height, tiles, palette, scale, lineWidth })
+    if (style === 'native') {
+      drawNativeEdges(image, { width, height, tiles, scale })
+    }
+    else {
+      drawTileOutlines(image, { width, height, tiles, palette, gameNames, scale, lineWidth })
+    }
   }
 
-  // 3) 坐标网格
+  // 3) 坐标网格（v2 底图默认传 0，由前端按需叠层绘制）
   const gridStep = Math.floor(input.gridStep ?? DEFAULT_GRID_STEP)
   if (gridStep > 0 && lineWidth > 0) {
     drawGrid(image, { width, height, scale, step: gridStep, lineWidth })
   }
 
-  // 4) 地标：白衬底 + 分类色标记，落在图外的直接跳过。
-  //    半径按放大倍率走：地图缩到面板宽度显示时，太小的点会被降采样吃掉。
-  const markRadius = Math.max(3, Math.round(input.markRadius ?? scale * 2))
-  for (const landmark of input.landmarks ?? []) {
-    const { tileX, tileZ } = worldToTile(landmark.x, landmark.z, width, height, transform)
-    if (tileX < 0 || tileZ < 0 || tileX >= width || tileZ >= height) {
-      continue
+  // 4) 地标（v2 纯净底图传 drawLandmarks: false；旧模式/单测保持绘制）
+  if (input.drawLandmarks ?? true) {
+    const markRadius = Math.max(3, Math.round(input.markRadius ?? scale * 2))
+    for (const landmark of input.landmarks ?? []) {
+      const { tileX, tileZ } = worldToTile(landmark.x, landmark.z, width, height, transform)
+      if (tileX < 0 || tileZ < 0 || tileX >= width || tileZ >= height) {
+        continue
+      }
+      const centerX = tileX * scale + (scale - 1) / 2
+      const centerY = tileZ * scale + (scale - 1) / 2
+      drawMark(image, landmark.shape ?? 'circle', centerX, centerY, markRadius, landmark.color ?? LANDMARK_COLOR)
     }
-    const centerX = tileX * scale + (scale - 1) / 2
-    const centerY = tileZ * scale + (scale - 1) / 2
-    drawMark(image, landmark.shape ?? 'circle', centerX, centerY, markRadius, landmark.color ?? LANDMARK_COLOR)
   }
 
   return image

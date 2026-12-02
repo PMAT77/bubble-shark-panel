@@ -150,6 +150,26 @@ describe('map contracts', () => {
     assert.equal(ready.renderScale, 3)
     assert.equal(ready.landmarkCount, 12)
     assert.equal(ready.legend.length, 2)
+
+    const readyV2 = mapDtoSchema.parse({
+      ...ready,
+      renderVersion: 2,
+      landmarks: [{
+        id: 'cave_entrance:portal:1',
+        key: 'cave_entrance',
+        prefab: 'cave_entrance_open',
+        label: '洞穴入口',
+        category: 'world_portal',
+        tier: 'core',
+        x: -120,
+        z: 84,
+        tileX: 182,
+        tileZ: 233,
+        portalId: '1',
+      }],
+    })
+    assert.equal(readyV2.renderVersion, 2)
+    assert.equal(readyV2.landmarks?.[0]?.portalId, '1')
   })
 
   it('占比与时长越界会被拒绝（避免前端拿到不可能的数值）', () => {

@@ -97,6 +97,14 @@ describe('地形图例', () => {
     }
   })
 
+  it('通过游戏官方名二级识别 Docks / Grey Mosaic 等地块，不再标成未收录', () => {
+    const tiles = new Uint16Array([60101, 60102])
+    const gameNames = new Map([[60101, 'Docks'], [60102, 'Grey Mosaic']])
+    const legend = buildTerrainLegend(tiles, DEFAULT_TILE_PALETTE, gameNames)
+    assert.equal(legend.every(entry => entry.known), true)
+    assert.deepEqual(legend.map(entry => entry.label), ['码头地板', '灰马赛克地面'])
+  })
+
   it('图例颜色与图上用的完全同源', () => {
     // 收录的用地板色，没收录的用派生色；两者都必须与 renderTerrain 取到的一致
     const tiles = new Uint16Array([6, 263])

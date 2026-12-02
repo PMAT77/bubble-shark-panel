@@ -76,19 +76,19 @@ describe('脚本：只用真机确认可用的通道', () => {
     assert.equal(content.includes(`${MAP_EXPORT_DONE_MARKER}no-ents`), false)
   })
 
-  it('地标段输出：头行 + 按序号分块，且能被解码侧解析', () => {
+  it('地标段输出：头行 + 按序号分块，且附带洞口编号与虫洞互通组', () => {
     const content = script()
     assert.match(content, new RegExp(`${MAP_MARK_MARKER}head:ok:`))
-    // 用字面量而不是正则：Lua 的拼接符 `..` 与正则里的转义点很容易写混，
-    // 这条断言要表达的只是"这段拼接确实存在"
-    assert.equal(content.includes('hits[#hits+1]=p.."@"..math.floor(x+0.5)..","..math.floor(z+0.5)'), true)
+    assert.equal(content.includes('local s=p.."@"..math.floor(x+0.5)..","..math.floor(z+0.5)'), true)
+    assert.equal(content.includes('if P[e] then s=s.."#"..P[e] end'), true)
+    assert.equal(content.includes('s=s.."~"..G[k]'), true)
+    assert.equal(content.includes('hits[#hits+1]=s'), true)
     assert.equal(content.includes('table.concat(hits,";")'), true)
   })
 
   it('地块名段：把用到的每个地块都配上游戏自己的名字', () => {
     const content = script()
     // 编码时顺手记下用到过的地块；只在 cur 上记一次是不够的，每段开头的新地块也要记
-    assert.equal(content.includes('local used={}'), true)
     assert.equal(content.includes('used[t]=1'), true)
     assert.equal(content.includes('used[cur]=1'), true)
     // 名字来自游戏自己的 GROUND_NAMES——面板不认识的号靠它才有名字
@@ -223,16 +223,18 @@ describe('地标行解析', () => {
   const head = (status: string, total: number) => `${MAP_MARK_MARKER}head:${status}:${total}`
   const part = (index: number, total: number, body: string) => `${MAP_MARK_MARKER}${index}/${total}:${body}`
 
-  it('解析 prefab 与世界坐标', () => {
+  it('解析 prefab、世界坐标及可选洞口编号与虫洞互通组', () => {
     const parsed = parseMarkLines([
       head('ok', 1),
-      part(0, 1, 'pigking@-120,340;cave_entrance@55,-8'),
+      part(0, 1, 'pigking@-120,340;cave_entrance@55,-8#1;wormhole@10,20~w1;cave_exit@-30,40#2'),
     ], 'tok')
     assert.equal(parsed.status, 'ok')
     assert.equal(parsed.complete, true)
     assert.deepEqual(parsed.points, [
       { prefab: 'pigking', x: -120, z: 340 },
-      { prefab: 'cave_entrance', x: 55, z: -8 },
+      { prefab: 'cave_entrance', x: 55, z: -8, portalId: '1' },
+      { prefab: 'wormhole', x: 10, z: 20, pairGroup: 'w1' },
+      { prefab: 'cave_exit', x: -30, z: 40, portalId: '2' },
     ])
   })
 

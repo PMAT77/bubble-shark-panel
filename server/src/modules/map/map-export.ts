@@ -112,59 +112,48 @@ export function buildMapExportScript(input: BuildExportScriptInput): string {
     `local ok,w,h=pcall(function() return Map:${api.getSize}() end)`,
     `if not ok or type(w)~="number" or type(h)~="number" or w<=0 or h<=0 then print("${MAP_EXPORT_DONE_MARKER}bad-size") return end`,
     // 编码：同质段压成 <4 位十六进制次数><4 位十六进制地块>
-    `local buf={}`,
-    `local used={}`,
-    `local cur=Map:${api.getTile}(0,0) or 0`,
+    `local buf,used={},{ }`,
+    `local cur,run=Map:${api.getTile}(0,0) or 0,1`,
     `used[cur]=1`,
-    `local run=1`,
     `local well=pcall(function()`,
-    `for z=0,h-1 do`,
-    `for x=0,w-1 do`,
-    `if z==0 and x==0 then`,
-    `else`,
+    `for z=0,h-1 do for x=0,w-1 do if z>0 or x>0 then`,
     `local t=Map:${api.getTile}(x,z) or 0`,
     `if t==cur then run=run+1 else buf[#buf+1]=string.format("%04x%04x",run,cur%65536) cur=t run=1 used[t]=1 end`,
-    `end`,
-    `end`,
-    `end`,
+    `end end end`,
     `end)`,
     `if not well then print("${MAP_EXPORT_DONE_MARKER}tile-error") return end`,
     `buf[#buf+1]=string.format("%04x%04x",run,cur%65536)`,
     `local payload=table.concat(buf)`,
-    `local total=math.ceil(#payload/${chunkSize})`,
-    `if total<=0 then total=1 end`,
+    `local total=math.max(1,math.ceil(#payload/${chunkSize}))`,
     `if total>${maxChunks} then print("${MAP_EXPORT_DONE_MARKER}too-many-parts:"..tostring(total)) return end`,
     // 头行：尺寸、分片、种子、总块数。面板据此知道该等几块，以及这张图是哪来的
     `print("${MAP_EXPORT_DONE_MARKER}head:${input.shard}:"..w.."x"..h..":"..tostring((TheWorld.meta and TheWorld.meta.seed) or -1)..":"..total)`,
-    `for i=0,total-1 do`,
-    `print("${MAP_CHUNK_MARKER}"..i.."/"..total..":"..string.sub(payload,i*${chunkSize}+1,(i+1)*${chunkSize}))`,
-    `end`,
+    `for i=0,total-1 do print("${MAP_CHUNK_MARKER}"..i.."/"..total..":"..string.sub(payload,i*${chunkSize}+1,(i+1)*${chunkSize})) end`,
     // 地块名：这次用到的每个地块 ID 配上游戏自己的官方名，一行足够（几十个 ID）
     `local names={}`,
     `for id in pairs(used) do names[#names+1]=id.."="..tostring((GROUND_NAMES and GROUND_NAMES[id]) or "") end`,
     `print("${MAP_NAME_MARKER}"..table.concat(names,","))`,
-    // —— 地标：独立 pcall，实体表读不到也只回报 no-ents，地形已经传完了 ——
-    `local W={${whitelist}}`,
-    `local hits={}`,
+    // —— 地标：独立 pcall，采集坐标 + 洞口入口编号(#id) + 虫洞互通组(~wN) ——
+    `local W,P,G,gn,hits={${whitelist}},{},{},0,{}`,
     `local okm=pcall(function()`,
-    `for _,e in pairs(Ents) do`,
-    `local p=e and e.prefab`,
+    `for _,q in ipairs(ShardPortals or {}) do local m=q and q.components and q.components.worldmigrator if m and m.id then P[q]=tostring(m.id) end end`,
+    `for _,e in pairs(Ents) do local p=e and e.prefab`,
     `if p and W[p] and e.Transform then`,
-    `local x,y,z=e.Transform:GetWorldPosition()`,
-    `hits[#hits+1]=p.."@"..math.floor(x+0.5)..","..math.floor(z+0.5)`,
-    `end`,
-    `end`,
+    `local x,_,z=e.Transform:GetWorldPosition()`,
+    `local s=p.."@"..math.floor(x+0.5)..","..math.floor(z+0.5)`,
+    `if P[e] then s=s.."#"..P[e] end`,
+    `local c=e.components local t=c and c.teleporter and c.teleporter.targetTeleporter`,
+    `if t and e.GUID and t.GUID then local a,b=e.GUID,t.GUID if a>b then a,b=b,a end local k=a..":"..b if not G[k] then gn=gn+1 G[k]="w"..gn end s=s.."~"..G[k] end`,
+    `hits[#hits+1]=s`,
+    `end end`,
     `end)`,
     `if not okm then print("${MAP_MARK_MARKER}head:no-ents:0") return end`,
     `local mpay=table.concat(hits,";")`,
-    `local mtotal=0`,
-    `if #mpay>0 then mtotal=math.ceil(#mpay/${chunkSize}) end`,
+    `local mtotal=#mpay>0 and math.ceil(#mpay/${chunkSize}) or 0`,
     // 地标多到离谱时不传：宁可少一层标注，也不要把控制台日志冲掉
     `if mtotal>${maxChunks} then mtotal=0 end`,
     `print("${MAP_MARK_MARKER}head:ok:"..mtotal)`,
-    `for i=0,mtotal-1 do`,
-    `print("${MAP_MARK_MARKER}"..i.."/"..mtotal..":"..string.sub(mpay,i*${chunkSize}+1,(i+1)*${chunkSize}))`,
-    `end`,
+    `for i=0,mtotal-1 do print("${MAP_MARK_MARKER}"..i.."/"..mtotal..":"..string.sub(mpay,i*${chunkSize}+1,(i+1)*${chunkSize})) end`,
   ].join(' ')
 }
 
@@ -243,6 +232,10 @@ export interface LandmarkPoint {
   x: number
   /** 世界坐标 z（取整） */
   z: number
+  /** 世界入口的 worldmigrator.id（仅洞口/洞穴楼梯） */
+  portalId?: string
+  /** 同组互通标识（当前用于虫洞 1:1 互通连线） */
+  pairGroup?: string
 }
 
 /**
@@ -301,8 +294,8 @@ export interface ParsedMarkLines {
 /** 头行：`GSHMAPMARK:head:<ok|no-ents>:<总块数>` */
 const MARK_HEAD_PATTERN = /GSHMAPMARK:head:(ok|no-ents):(\d+)\s*$/
 
-/** 单点格式：`prefab@x,z` */
-const MARK_POINT_PATTERN = /^([a-z0-9_]+)@(-?\d+),(-?\d+)$/
+/** 单点格式：`prefab@x,z` + 可选 `#portalId` + 可选 `~pairGroup` */
+const MARK_POINT_PATTERN = /^([a-z0-9_]+)@(-?\d+),(-?\d+)(?:#([a-zA-Z0-9_.-]{1,80}))?(?:~([a-zA-Z0-9_.-]{1,32}))?$/
 
 function escapeForRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -374,11 +367,18 @@ export function parseMarkLines(lines: string[], queryToken: string): ParsedMarkL
     if (!matched) {
       continue
     }
-    points.push({
+    const point: LandmarkPoint = {
       prefab: matched[1]!,
       x: Number.parseInt(matched[2]!, 10),
       z: Number.parseInt(matched[3]!, 10),
-    })
+    }
+    if (matched[4]) {
+      point.portalId = matched[4]
+    }
+    if (matched[5]) {
+      point.pairGroup = matched[5]
+    }
+    points.push(point)
   }
 
   return {

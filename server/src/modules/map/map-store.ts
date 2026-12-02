@@ -1,6 +1,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { mapLegendEntrySchema, type MapLegendEntryDto } from '../../../../shared/contracts/map'
+import {
+  mapLandmarkPointSchema,
+  mapLegendEntrySchema,
+  type MapLandmarkPointDto,
+  type MapLegendEntryDto,
+} from '../../../../shared/contracts/map'
 import { worldIdSchema, type WorldId } from '../../../../shared/contracts/world'
 
 /**
@@ -30,10 +35,14 @@ export interface MapArtifacts {
   height: number
   /** 每格渲染成的像素数 */
   renderScale: number
+  /** 渲染版本：2 = 纯净原版质感底图 + 前端交互地标；1 = 旧版烤死地标图 */
+  renderVersion?: number
   /** 世界种子；游戏没记录时为 null */
   seed: string | null
   /** 图上标出的地标总数 */
   landmarkCount: number
+  /** 结构化地标点（v2 起落盘；旧缓存为空数组） */
+  landmarks?: MapLandmarkPointDto[]
   /** 图例：图上真实出现过的地形与地标类别 */
   legend: MapLegendEntryDto[]
   /** 非零地块的占比（0–1），用于界面上判断"这张图是不是基本空的" */
@@ -111,6 +120,11 @@ function normalizeLegend(value: unknown): MapLegendEntryDto[] {
   return parsed.success ? parsed.data : []
 }
 
+function normalizeLandmarks(value: unknown): MapLandmarkPointDto[] {
+  const parsed = mapLandmarkPointSchema.array().safeParse(value)
+  return parsed.success ? parsed.data : []
+}
+
 /**
  * 读元信息；目录不存在、JSON 损坏或关键字段缺失时返回 null。
  *
@@ -142,6 +156,8 @@ export function readMapArtifacts(dbPath: string, instanceId: string, shard: Worl
       landmarkCount: Number.isInteger(parsed.landmarkCount) ? parsed.landmarkCount : 0,
       // 更早的产物是"一格一像素"渲染的，缺这个字段时按 1 解释才与那张图相符
       renderScale: Number.isInteger(parsed.renderScale) && parsed.renderScale > 0 ? parsed.renderScale : 1,
+      renderVersion: typeof parsed.renderVersion === 'number' && Number.isInteger(parsed.renderVersion) && parsed.renderVersion > 0 ? parsed.renderVersion : 1,
+      landmarks: normalizeLandmarks(parsed.landmarks),
       legend: normalizeLegend(parsed.legend),
       filledRatio: Number.isFinite(parsed.filledRatio) ? parsed.filledRatio : 0,
     }

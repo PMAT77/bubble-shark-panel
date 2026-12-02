@@ -19,6 +19,7 @@ const portalKey = z.string().regex(/^[a-zA-Z0-9_.-]{1,80}$/)
 export const portalSchema = z.object({
   id: portalKey, prefab: portalKey, destination: portalKey.nullable(), receives: portalKey.nullable(),
   automatic: z.boolean(), available: z.boolean(), active: z.boolean(),
+  x: z.number().int().optional(), z: z.number().int().optional(),
 })
 export const portalSnapshotSchema = z.object({
   gameId: portalKey, session: portalKey, portals: z.array(portalSchema).max(512),

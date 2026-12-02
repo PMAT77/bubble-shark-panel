@@ -26,11 +26,15 @@ import apiInstance from '@/api/modules/instance'
 import apiShard from '@/api/modules/shard'
 import apiWorld, { type WorldConfigList } from '@/api/modules/world-config'
 import type { WorldRegistryDto } from '../../../../../shared/contracts/world'
-import WorldManagementPanel from './components/WorldManagementPanel.vue'
+import type { WorldPortalList } from '../../../../../shared/contracts/world-management'
+import WorldStripHeader from './components/WorldStripHeader.vue'
+import WorldPortalWorkspace from './components/WorldPortalWorkspace.vue'
 import ManagedWorldSettings from './components/ManagedWorldSettings.vue'
 import SeedRegenerateModal from './components/SeedRegenerateModal.vue'
 import ShardConfigPane, { type ShardSubTab } from './components/ShardConfigPane.vue'
 import ShardModsSection from './components/ShardModsSection.vue'
+import { describeWorldPortals } from './worldPortalPresentation'
+import { worldNameLabel } from './worldNameLabel'
 import { keyboardTabProps } from '@/utils/keyboardTab'
 import { useHostMemoryGuidance } from '@/composables/useHostMemoryGuidance'
 import { useNarrowFormLayout } from '@/composables/useNarrowFormLayout'
@@ -82,6 +86,19 @@ const shardList = ref<ShardListDto | null>(null)
 const registryView = ref<WorldRegistryDto | null>(null)
 const managedConfig = ref<WorldConfigList | null>(null)
 const managedDirty = ref(false)
+const managedDirtyWorlds = ref<Set<string>>(new Set())
+const selectedManagedWorldId = ref('')
+const managedViewMode = ref<'world' | 'portals'>('world')
+const portalList = ref<WorldPortalList | null>(null)
+const portalsReading = ref(false)
+const portalsError = ref('')
+const portalFocus = ref<{ worldId?: string, portalId?: string } | null>(null)
+
+const portalSummary = computed(() => describeWorldPortals(portalList.value ?? { worlds: [] }))
+const activeManagedWorldLabel = computed(() => {
+  const current = managedConfig.value?.worlds.find(w => w.id === selectedManagedWorldId.value)
+  return current ? worldNameLabel(current) : ''
+})
 
 const saveAndRestartDisabled = computed(() =>
   isInstanceInstallingStatus(shardList.value?.instanceStatus),
@@ -159,7 +176,7 @@ const cavesShard = computed(() => shardList.value?.shards.find(s => s.id === 'ca
 const currentShard = computed(() => currentShardId.value === 'master' ? masterShard.value : cavesShard.value)
 const currentConfigDirty = computed(() => shardDirty(currentShardId.value, true))
 const showSaveBar = computed(() => mainTab.value !== 'mods'
-  && (mainTab.value !== 'caves' || clusterShardEnabled.value)
+  && (mainTab.value !== 'caves' || (clusterShardEnabled.value && cavesSubTab.value !== 'map'))
   && (mainTab.value !== 'surface' || surfaceSubTab.value !== 'map'))
 
 const {
@@ -246,6 +263,41 @@ function applyShardToForm(shard: ShardSummaryDto) {
   }
 }
 
+async function refreshPortals() {
+  if (!instanceId.value || registryView.value?.source !== 'manifest' || portalsReading.value) {
+    return
+  }
+  const requestedId = instanceId.value
+  portalsReading.value = true
+  portalsError.value = ''
+  try {
+    const { data } = await apiWorld.portals(requestedId)
+    if (requestedId !== instanceId.value) return
+    portalList.value = data
+  }
+  catch (cause) {
+    if (requestedId !== instanceId.value) return
+    portalList.value = null
+    portalsError.value = apiErrorMessage(cause, '读取入口失败')
+  }
+  finally {
+    if (requestedId === instanceId.value) portalsReading.value = false
+  }
+}
+
+function selectManagedWorld(worldId: string) {
+  selectedManagedWorldId.value = worldId
+  managedViewMode.value = 'world'
+}
+
+function openPortalWorkspace(payload?: { worldId?: string, portalId?: string }) {
+  portalFocus.value = payload ? { ...payload } : null
+  managedViewMode.value = 'portals'
+  if (!portalList.value && !portalsReading.value) {
+    void refreshPortals()
+  }
+}
+
 async function loadConfig() {
   if (!instanceId.value) {
     return
@@ -260,9 +312,18 @@ async function loadConfig() {
     if (registry.data.source === 'manifest') {
       const worlds = await apiWorld.list(requestedInstanceId, true)
       if (requestedInstanceId !== instanceId.value) return
-      managedConfig.value = worlds.data; shardList.value = null; return
+      managedConfig.value = worlds.data
+      shardList.value = null
+      if (!selectedManagedWorldId.value || !worlds.data.worlds.some(w => w.id === selectedManagedWorldId.value)) {
+        selectedManagedWorldId.value = worlds.data.worlds[0]?.id ?? ''
+      }
+      void refreshPortals()
+      return
     }
     managedConfig.value = null
+    portalList.value = null
+    portalsError.value = ''
+    managedViewMode.value = 'world'
     const response = await apiShard.getShardList(requestedInstanceId, true)
     if (requestedInstanceId !== instanceId.value) return
     resetLocalWorldRules()
@@ -488,6 +549,12 @@ watch(instanceId, (id) => {
     shardList.value = null
     managedConfig.value = null
     managedDirty.value = false
+    managedDirtyWorlds.value = new Set()
+    selectedManagedWorldId.value = ''
+    managedViewMode.value = 'world'
+    portalList.value = null
+    portalsError.value = ''
+    portalFocus.value = null
     void loadConfig()
   }
 }, { immediate: true })
@@ -522,15 +589,89 @@ onActivated(() => {
       </div>
     </template>
 
-    <WorldManagementPanel
+    <WorldStripHeader
       v-if="registryView && (registryView.source === 'manifest' || shardList)"
       :key="`management-${instanceId}`"
       :registry="registryView"
       :status="(managedConfig ?? shardList)?.instanceStatus"
       :dirty="formDirty"
+      :dirty-worlds="managedDirtyWorlds"
+      :selected-world-id="selectedManagedWorldId"
+      :selectable="Boolean(managedConfig)"
+      :portal-list="portalList"
+      @select="selectManagedWorld"
       @changed="loadConfig"
     />
-    <ManagedWorldSettings v-if="managedConfig" :key="instanceId" :initial="managedConfig" @dirty-change="managedDirty = $event" />
+
+    <template v-if="managedConfig && registryView">
+      <!-- 多世界清单模式：平级主视角切换（单世界配置与地图 / 多世界入口配对） -->
+      <div class="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
+        <div class="inline-flex items-center gap-1 rounded-lg border border-border bg-card p-1">
+          <NButton
+            size="small"
+            :type="managedViewMode === 'world' ? 'primary' : 'default'"
+            :quaternary="managedViewMode !== 'world'"
+            @click="managedViewMode = 'world'"
+          >
+            <template #icon><FaIcon name="i-lucide:map" /></template>
+            单世界配置与地图
+            <NTag v-if="activeManagedWorldLabel" size="tiny" :bordered="false" class="ml-1.5">
+              {{ activeManagedWorldLabel }}
+            </NTag>
+          </NButton>
+          <NButton
+            size="small"
+            :type="managedViewMode === 'portals' ? 'primary' : 'default'"
+            :quaternary="managedViewMode !== 'portals'"
+            @click="openPortalWorkspace()"
+          >
+            <template #icon><FaIcon name="i-lucide:link-2" /></template>
+            多世界入口配对
+            <NTag
+              v-if="portalList"
+              size="tiny"
+              :bordered="false"
+              :type="portalSummary.unpairedCount > 0 ? 'warning' : 'success'"
+              class="ml-1.5"
+            >
+              {{ portalSummary.routes.length }} 配对{{ portalSummary.unpairedCount ? ` · ${portalSummary.unpairedCount} 待配` : '' }}
+            </NTag>
+          </NButton>
+        </div>
+
+        <NButton v-if="hasPermission('room:read')" size="small" text @click="goClusterSettings">
+          房间设置
+          <FaIcon name="i-lucide:arrow-right" class="size-4" />
+        </NButton>
+      </div>
+
+      <!-- 用 v-show 保留逐世界草稿与地图视口状态 -->
+      <div v-show="managedViewMode === 'world'">
+        <ManagedWorldSettings
+          :key="instanceId"
+          v-model:selected-world-id="selectedManagedWorldId"
+          :initial="managedConfig"
+          :portal-list="portalList"
+          :active="managedViewMode === 'world'"
+          hide-world-selector
+          @dirty-change="managedDirty = $event"
+          @dirty-worlds-change="managedDirtyWorlds = new Set($event)"
+          @open-portals="openPortalWorkspace"
+        />
+      </div>
+
+      <WorldPortalWorkspace
+        v-if="managedViewMode === 'portals'"
+        :instance-id="instanceId"
+        :registry="registryView"
+        :portal-list="portalList"
+        :reading="portalsReading"
+        :error="portalsError"
+        :initial-focus="portalFocus"
+        @refresh="refreshPortals()"
+        @observed="portalList = $event"
+      />
+    </template>
     <NSpin v-else-if="loading && !shardList" size="large" class="block mx-auto my-8" />
     <template v-else>
       <NEmpty
@@ -664,6 +805,7 @@ onActivated(() => {
               :resetting="seedResetLoading('caves')"
               :busy="draftBusy"
               :seed-pending="seedPending('caves')"
+              show-map-tab
               show-port-hint
               @update:worldgen-preset="cavesForm.worldgenPreset = $event as CavesWorldgenPreset"
               @update:world-seed="updateWorldSeedDraft('caves', $event)"

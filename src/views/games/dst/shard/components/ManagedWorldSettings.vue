@@ -8,6 +8,7 @@ import { ROUTE_NAMES, routeToInstanceDetail } from '@/navigation/game-routes'
 import { keyboardTabProps } from '@/utils/keyboardTab'
 import { dstSeasonLabel } from '@/views/node/instance/instanceCommandShortcuts'
 import { worldConfigSaveSchema } from '../../../../../../shared/contracts/world-config'
+import type { WorldPortalList } from '../../../../../../shared/contracts/world-management'
 import ConfigActionBar from '@/components/ConfigActionBar.vue'
 import ShardMapPanel from './ShardMapPanel.vue'
 import ShardWorldgenSection from './ShardWorldgenSection.vue'
@@ -16,14 +17,41 @@ import ShardModsSection from './ShardModsSection.vue'
 import { applyLeveldataOverridesFromServer } from '../utils/leveldataOverrides'
 import { worldNameLabel } from '../worldNameLabel'
 
-const props = defineProps<{ initial: WorldConfigList }>()
-const emit = defineEmits<{ dirtyChange: [dirty: boolean] }>()
+const props = withDefaults(defineProps<{
+  initial: WorldConfigList
+  selectedWorldId?: string
+  portalList?: WorldPortalList | null
+  hideWorldSelector?: boolean
+  active?: boolean
+}>(), {
+  portalList: null,
+  hideWorldSelector: false,
+  active: true,
+})
+const emit = defineEmits<{
+  dirtyChange: [dirty: boolean]
+  dirtyWorldsChange: [worldIds: string[]]
+  'update:selectedWorldId': [worldId: string]
+  openPortals: [payload: { worldId?: string, portalId?: string }]
+}>()
 const { auth: hasPermission } = useAppAuth()
 const router = useRouter()
 const { isNarrowViewport } = useNarrowFormLayout()
 const message = useMessage(); const dialog = useDialog()
 const data = ref(props.initial)
-const selected = ref(props.initial.worlds[0]?.id ?? '')
+const selected = ref(props.selectedWorldId && props.initial.worlds.some(w => w.id === props.selectedWorldId)
+  ? props.selectedWorldId
+  : (props.initial.worlds[0]?.id ?? ''))
+watch(() => props.selectedWorldId, (next) => {
+  if (next && data.value.worlds.some(w => w.id === next)) {
+    selected.value = next
+  }
+})
+watch(selected, (next) => {
+  if (next && next !== props.selectedWorldId) {
+    emit('update:selectedWorldId', next)
+  }
+})
 const tab = ref('rules')
 const busy = ref(false)
 const readingSeeds = ref(new Set<string>())
@@ -46,8 +74,10 @@ function initialize(world: WorldConfig) {
 }
 for (const world of data.value.worlds) initialize(world)
 const dirty = (id: string) => JSON.stringify(drafts.value[id]) !== JSON.stringify(saved.value[id])
-const anyDirty = computed(() => data.value.worlds.some(world => dirty(world.id)))
+const dirtyWorldIds = computed(() => data.value.worlds.filter(world => dirty(world.id)).map(world => world.id))
+const anyDirty = computed(() => dirtyWorldIds.value.length > 0)
 watch(anyDirty, value => emit('dirtyChange', value), { immediate: true })
+watch(dirtyWorldIds, value => emit('dirtyWorldsChange', value), { immediate: true })
 watch(() => props.initial, value => {
   if (anyDirty.value) return
   data.value = value
@@ -186,12 +216,17 @@ onActivated(refreshSelectedSeed)
 </script>
 
 <template>
-  <div class="space-y-6 pb-20">
-    <div class="flex flex-wrap items-center gap-3">
+  <div class="space-y-4 pb-20">
+    <div v-if="!hideWorldSelector" class="flex flex-wrap items-center gap-3">
       <label for="managed-world" class="text-sm">世界</label>
       <NSelect v-model:value="selected" :input-props="{ id: 'managed-world', 'aria-label': '世界' }" :options="options" class="w-72 max-w-full" />
       <NTag v-if="world" size="small" :bordered="false">{{ world.role === 'master' ? '主世界' : '从世界' }} · {{ world.kind === 'surface' ? '地上' : '洞穴' }}</NTag>
       <span v-if="currentState" class="text-sm">{{ currentState }}</span>
+    </div>
+    <div v-else-if="world" class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+      <span class="font-medium text-foreground">{{ worldNameLabel(world) }}</span>
+      <NTag size="tiny" :bordered="false">{{ world.role === 'master' ? '主世界' : '从世界' }} · {{ world.kind === 'surface' ? '地上' : '洞穴' }}</NTag>
+      <span v-if="currentState">{{ currentState }}</span>
     </div>
     <template v-if="world && draft">
       <NAlert v-if="world.configurationIssues.length && !configurationIssueDismissed" type="warning" :bordered="false" closable @close="dismissConfigurationIssue">
@@ -222,10 +257,21 @@ onActivated(refreshSelectedSeed)
             <NFormItem label="Steam 主端口"><NInputNumber v-model:value="draft.steamMasterPort" :min="1" :max="65535" :disabled="!portsEditable || busy" /></NFormItem>
           </div>
         </NTabPane>
-        <NTabPane :tab-props="keyboardTabProps(tab === 'map')" name="map" tab="地形图"><ShardMapPanel :key="world.id" :instance-id="data.instanceId" :world-id="world.id" :display-name="worldNameLabel(world)" :shard="kindFor(world)" /></NTabPane>
+        <NTabPane :tab-props="keyboardTabProps(tab === 'map')" name="map" tab="地形图">
+          <ShardMapPanel
+            :key="world.id"
+            :instance-id="data.instanceId"
+            :world-id="world.id"
+            :display-name="worldNameLabel(world)"
+            :shard="kindFor(world)"
+            :portal-list="portalList"
+            can-open-portals
+            @open-portals="emit('openPortals', $event)"
+          />
+        </NTabPane>
         <NTabPane :tab-props="keyboardTabProps(tab === 'mods')" name="mods" tab="Mod"><ShardModsSection :instance-id="data.instanceId" /></NTabPane>
       </NTabs>
-      <ConfigActionBar v-if="!['map', 'mods'].includes(tab) && hasPermission('world:write')" :dirty="canWrite && configDirty(world.id)" :reset-dirty="dirty(world.id)" :busy="busy" :saving="busy"
+      <ConfigActionBar v-if="active && !['map', 'mods'].includes(tab) && hasPermission('world:write')" :dirty="canWrite && configDirty(world.id)" :reset-dirty="dirty(world.id)" :busy="busy" :saving="busy"
         :status-text="dirty(world.id) ? '有未保存的修改' : '已保存'" :restart-disabled="!canWrite"
         :show-restart="hasPermission('instance:lifecycle')" :restart-needed="data.instanceStatus === 'running'"
         @save="save()" @save-and-restart="saveAndRestart" @reset="drafts[world.id] = clone(saved[world.id]!)" />

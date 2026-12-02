@@ -37,8 +37,9 @@ export function buildPortalCommand(token: string, mutation?: PortalMutation) {
     for _,p in ipairs(ShardPortals or {}) do local m=p.components.worldmigrator
       if m and m.id and (p.prefab=="cave_entrance" or p.prefab=="cave_entrance_open" or p.prefab=="cave_exit") then
         ${update}
+        local px,pz if p.Transform then local tx,_,tz=p.Transform:GetWorldPosition() px=math.floor(tx+0.5) pz=math.floor(tz+0.5) end
         table.insert(portals,{id=str(m.id),prefab=p.prefab,destination=str(m.linkedWorld),receives=str(m.receivedPortal),
-          automatic=m.auto==true,available=m.linkedWorld~=nil and Shard_IsWorldAvailable(m.linkedWorld) or false,active=m:IsActive() or false})
+          automatic=m.auto==true,available=m.linkedWorld~=nil and Shard_IsWorldAvailable(m.linkedWorld) or false,active=m:IsActive() or false,x=px,z=pz})
       end
     end
     print("BSPPORTALS:${token}|"..json.encode({gameId=str(TheShard:GetShardId()),session=session,portals=portals}))`.replace(/\s+/g, ' ').trim()

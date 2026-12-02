@@ -516,6 +516,41 @@ describe('地标与图例', () => {
     assert.equal(service.getState('inst-1', 'master').landmarkCount, 3)
   })
 
+  it('v2 导出下发结构化 landmarks（含洞口编号、虫洞互通组与层级），并兼容旧缓存回退', async () => {
+    const { service, dbPath } = createHarness({
+      width: 12,
+      height: 12,
+      marks: 'cave_entrance_open@0,0#1;cave_exit@4,0#2;wormhole@-8,0~w1;wormhole@8,0~w1;tentacle@0,8',
+    })
+    service.refresh({ instanceId: 'inst-1', shard: 'master' })
+    await service.waitForIdle('inst-1')
+
+    const state = service.getState('inst-1', 'master')
+    assert.equal(state.renderVersion, 2)
+    assert.equal(state.landmarks?.length, 5)
+    const cave = state.landmarks?.find(item => item.portalId === '1')
+    assert.equal(cave?.prefab, 'cave_entrance_open')
+    assert.equal(cave?.category, 'world_portal')
+    assert.equal(cave?.tier, 'core')
+    const wormholes = state.landmarks?.filter(item => item.key === 'wormhole') ?? []
+    assert.equal(wormholes.length, 2)
+    assert.equal(wormholes[0]?.pairGroup, 'w1')
+    assert.equal(wormholes[1]?.pairGroup, 'w1')
+    const tentacle = state.landmarks?.find(item => item.key === 'tentacle')
+    assert.equal(tentacle?.tier, 'dense')
+
+    // 模拟旧版 result.json（无 renderVersion 与 landmarks 字段）
+    const resultPath = path.join(path.dirname(resolveMapImagePath(dbPath, 'inst-1', 'master')), 'result.json')
+    const legacy = JSON.parse(fs.readFileSync(resultPath, 'utf8'))
+    delete legacy.renderVersion
+    delete legacy.landmarks
+    fs.writeFileSync(resultPath, JSON.stringify(legacy), 'utf8')
+    const legacyState = service.getState('inst-1', 'master')
+    assert.equal(legacyState.status, 'ready')
+    assert.equal(legacyState.renderVersion, 1)
+    assert.deepEqual(legacyState.landmarks, [])
+  })
+
   it('世界本来就没有地标时一切照常，不报警', async () => {
     const { service } = createHarness({ marks: '' })
     service.refresh({ instanceId: 'inst-1', shard: 'master' })

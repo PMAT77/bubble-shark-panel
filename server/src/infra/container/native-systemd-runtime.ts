@@ -437,6 +437,8 @@ export class NativeSystemdRuntime implements ContainerRuntime {
   private readonly unitVerifyOutput = new Map<string, string>()
   private readonly unitOperations = new Map<string, Promise<void>>()
   private readonly unitRefIdentities = new WeakMap<ContainerRef, string | null>()
+  private unitGenerationSeq = 0
+  private readonly unitGenerations = new Map<string, number>()
 
   constructor(options: NativeSystemdRuntimeOptions) {
     this.options = options
@@ -466,8 +468,10 @@ export class NativeSystemdRuntime implements ContainerRuntime {
 
   private readUnitIdentity(name: string): string | null {
     try {
-      const stat = fs.statSync(this.servicePaths(name).unitPath, { bigint: true })
-      return `${stat.dev}:${stat.ino}:${stat.ctimeNs}`
+      const unitPath = this.servicePaths(name).unitPath
+      const stat = fs.statSync(unitPath, { bigint: true })
+      const generation = this.unitGenerations.get(unitPath) ?? 0
+      return `${generation}:${stat.dev}:${stat.ino}:${stat.ctimeNs}`
     }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
@@ -591,6 +595,7 @@ export class NativeSystemdRuntime implements ContainerRuntime {
     rotateConsoleLogFile(paths.consoleLogPath)
     writeFileAtomic(paths.launcherPath, buildNativeLauncherScript(spec, paths.fifoPath), 0o700)
     writeFileAtomic(paths.unitPath, buildNativeSystemdUnit(spec, paths.launcherPath, paths.consoleLogPath), 0o600)
+    this.unitGenerations.set(paths.unitPath, ++this.unitGenerationSeq)
     await this.recordUnitVerify(paths.unitPath)
     await this.systemctl(['daemon-reload'])
     return this.unitRef(spec.name)
@@ -685,6 +690,7 @@ export class NativeSystemdRuntime implements ContainerRuntime {
       }
     }
     this.unitVerifyOutput.delete(paths.unitPath)
+    this.unitGenerations.delete(paths.unitPath)
     try {
       fs.rmdirSync(paths.serviceDir)
     }

@@ -10,6 +10,8 @@
   "scripts": {
     "postinstall": "pnpm -r --filter './packages/*' run stub --if-present",
     "dev": "pnpm run dev:prepare && run-p dev:web dev:server:watch",
+    "dev:docker": "node scripts/dev-mode.mjs docker",
+    "dev:native": "node scripts/dev-mode.mjs native",
     "dev:prepare": "pnpm -r --filter './packages/*' run stub --if-present && tsx ./server/scripts/dev.prepare.ts",
     "dev:web": "vite",
     "dev:server": "tsx ./server/src/main.ts",

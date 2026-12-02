@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [0.24.1] - 2026-12-02
+
+### Fixed
+
+- 修复 Native systemd 运行时在 Linux 环境下快速重建分片单元时的身份 ABA 竞态，避免旧清理引用误删新建分片配置与控制台管道。
+
 ## [0.24.0] - 2026-12-02
 
 ### Changed
@@ -1353,7 +1359,8 @@
 - DST 房间 / 世界 / Mod 管理
 - 面板与 DST 镜像 GHCR 发布（`v*` tag）
 
-[Unreleased]: https://github.com/PMAT77/bubble-shark-panel/compare/v0.24.0...HEAD
+[Unreleased]: https://github.com/PMAT77/bubble-shark-panel/compare/v0.24.1...HEAD
+[0.24.1]: https://github.com/PMAT77/bubble-shark-panel/compare/v0.24.0...v0.24.1
 [0.24.0]: https://github.com/PMAT77/bubble-shark-panel/compare/v0.23.2...v0.24.0
 [0.23.2]: https://github.com/PMAT77/bubble-shark-panel/compare/v0.23.1...v0.23.2
 [0.23.1]: https://github.com/PMAT77/bubble-shark-panel/compare/v0.23.0...v0.23.1

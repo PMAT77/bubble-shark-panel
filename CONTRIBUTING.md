@@ -6,9 +6,26 @@
 
 ## 开始之前
 
-1. 阅读 [README.md](README.md) 了解项目定位（当前为 **v0.x 公测**，DST 优先）
+1. 阅读 [README.md](README.md) 了解项目定位（当前优先支持 DST，支持 Docker 与 Native 双部署模式）
 2. 大改动请先开 [Issue](https://github.com/PMAT77/bubble-shark-panel/issues) 讨论，避免重复劳动
-3. 本地开发环境（Node 版本、`pnpm install`、数据库与迁移、开发栈启动方式）在 `docs_local/DEVELOPMENT.md`（内部文档，不在公开仓库内）；面向使用者的部署方式见 [Docker 模式安装](docs/install-docker.md) 与 [Native systemd 模式安装](docs/install-native.md)
+3. 面向使用者的部署方式见 [Docker 模式安装](docs/install-docker.md) 与 [Native systemd 模式安装](docs/install-native.md)
+
+## 本地开发环境
+
+项目运行目标是 Linux（推荐 Debian 12 或 Ubuntu 22.04+ 虚拟机配合 IDE Remote-SSH 在原生 `ext4` 目录开发），需 Node.js `^22.13.0 || >=24` 与 pnpm `10.33+`：
+
+```bash
+# Debian 12 / Ubuntu 24.04 开发机可一键准备 32 位 DST 库、Node 22、Docker、systemd --user 与 SteamCMD
+sudo bash scripts/dev-vm-bootstrap.sh --user "$USER"
+
+pnpm install --frozen-lockfile
+cp .env.development.example .env.development
+cp server/.env.development.example server/.env.development
+
+# 按需选择运行时启动（自动隔离 SQLite、日志与实例目录）
+pnpm run dev:docker
+pnpm run dev:native
+```
 
 ---
 
@@ -37,11 +54,11 @@ git checkout -b feat/your-topic
 ### 2. 本地检查
 
 ```bash
-pnpm install
+pnpm install --frozen-lockfile
 pnpm run release:check
 ```
 
-本地、普通 CI 与 tag CI 共用质量门禁，包含前后端构建。后端迭代可单独运行 `pnpm test:server`。
+本地、普通 CI 与 tag CI 共用 16 步质量门禁（含类型检查、oxlint、前端 UI 分层与权限静态守卫、文档校验、全量单元测试、前端组件测试、安装器冒烟及前后端生产构建）。后端迭代可单独运行 `pnpm test:server`，前端组件测试可运行 `pnpm test:components`。
 
 涉及界面展示的改动，打开相关页面核对文案、窄屏布局和普通页签切换。
 

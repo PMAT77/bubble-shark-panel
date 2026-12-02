@@ -189,6 +189,10 @@ function mapUrlFor(worldId: string): string {
   return `${buildMapImageUrl(dto.imagePath, token)}&v=${ver}`
 }
 
+function flipXFor(worldId: string): boolean {
+  return (worldMaps.value[worldId]?.renderVersion ?? 1) >= 3
+}
+
 function enrichedLandmarksFor(worldId: string) {
   const dto = worldMaps.value[worldId]
   if (!dto?.width || !dto?.height) return []
@@ -198,6 +202,7 @@ function enrichedLandmarksFor(worldId: string) {
     mapHeight: dto.height,
     worldId,
     portalList: props.portalList,
+    flipX: flipXFor(worldId),
   })
 }
 
@@ -853,6 +858,7 @@ onBeforeUnmount(() => {
             :world-name="panel.world?.displayName"
             :landmarks="enrichedLandmarksFor(panel.worldId)"
             :legacy-mode="(worldMaps[panel.worldId]?.renderVersion ?? 1) < 2"
+            :flip-x="flipXFor(panel.worldId)"
             :selected-portal-id="selectedPortalIdFor(panel.side)"
             :highlighted-portal-id="highlightedPortalIdFor(panel.worldId)"
             @select-portal="handleMapSelectPortal(panel.side, panel.worldId, $event)"

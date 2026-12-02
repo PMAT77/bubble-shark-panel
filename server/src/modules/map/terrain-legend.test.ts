@@ -7,12 +7,10 @@ import { buildLandmarkLegend, buildTerrainLegend, buildLegend } from './terrain-
 import type { MapLandmark } from './terrain-render'
 
 /**
- * 真机上出现过、但面板还没收录配色的三个地块。
- *
- * 它们是这一层最真实的用例：游戏版本新增地块后，面板不认识这些号。要求只有一条——
- * **三个都要各自处理，不能只认第一个**：各自有独立的派生色、各自单独成项、各自带「未收录」。
+ * 用于测试「未收录地块」展示与排序逻辑的合成 ID。
+ * 原真机未收录样本 #263 / #269 / #272 与 #260 已补录进 TILE_CATALOG。
  */
-const REAL_UNCATALOGUED_IDS = [263, 269, 272]
+const SYNTHETIC_UNCATALOGUED_IDS = [60263, 60269, 60272]
 
 describe('地形图例', () => {
   it('按格数降序，占比之和为 1', () => {
@@ -37,16 +35,16 @@ describe('地形图例', () => {
   it('三个没收录的地块各自成项、各有独立颜色，且都排在最前面', () => {
     // 真机上的实际情形：这三种地块面积都很小，混在一堆海洋里
     const tiles = new Uint16Array(1000).fill(203)
-    tiles[0] = 263
-    tiles[1] = 263
-    tiles[2] = 269
-    tiles[3] = 272
+    tiles[0] = 60263
+    tiles[1] = 60263
+    tiles[2] = 60269
+    tiles[3] = 60272
 
     const legend = buildTerrainLegend(tiles, DEFAULT_TILE_PALETTE)
     const uncatalogued = legend.filter(entry => entry.key.startsWith('terrain:') && !entry.known)
     assert.deepEqual(
       uncatalogued.map(entry => entry.key),
-      ['terrain:263', 'terrain:269', 'terrain:272'],
+      ['terrain:60263', 'terrain:60269', 'terrain:60272'],
       '三个都要出现，一个都不能漏',
     )
     // 各自独立成项 = 各自独立颜色，否则图上三块分不开
@@ -55,15 +53,15 @@ describe('地形图例', () => {
     // 按占比排的话它们会沉到最底下（各只占 0.1%），而那恰恰是要处理的三项
     assert.deepEqual(
       legend.slice(0, 3).map(entry => entry.key),
-      ['terrain:263', 'terrain:269', 'terrain:272'],
+      ['terrain:60263', 'terrain:60269', 'terrain:60272'],
     )
     // 占比仍然照实给：排序提前不代表可以虚报数字
     assert.equal(legend[0]!.ratio, 0.002)
   })
 
   it('游戏报回来的名字会替代"未收录地块 #N"', () => {
-    const tiles = new Uint16Array([263, 269, 272])
-    const gameNames = new Map([[263, 'Ice Floe'], [269, 'Moon Crater'], [272, 'Rocky Beach']])
+    const tiles = new Uint16Array([60263, 60269, 60272])
+    const gameNames = new Map([[60263, 'Ice Floe'], [60269, 'Moon Crater'], [60272, 'Rocky Beach']])
     const legend = buildTerrainLegend(tiles, DEFAULT_TILE_PALETTE, gameNames)
     assert.deepEqual(
       legend.map(entry => entry.label),
@@ -72,20 +70,20 @@ describe('地形图例', () => {
   })
 
   it('游戏没给名字时退回带 ID 的说法，而不是空字符串', () => {
-    const legend = buildTerrainLegend(new Uint16Array([269]), DEFAULT_TILE_PALETTE)
-    assert.equal(legend[0]!.label, '未收录地块 #269')
+    const legend = buildTerrainLegend(new Uint16Array([60269]), DEFAULT_TILE_PALETTE)
+    assert.equal(legend[0]!.label, '未收录地块 #60269')
   })
 
   it('游戏只报了其中一部分名字时，其余仍然有说法', () => {
     const legend = buildTerrainLegend(
-      new Uint16Array([263, 269, 272]),
+      new Uint16Array([60263, 60269, 60272]),
       DEFAULT_TILE_PALETTE,
-      new Map([[269, 'Moon Crater']]),
+      new Map([[60269, 'Moon Crater']]),
     )
     const labels = legend.filter(entry => !entry.known).map(entry => entry.label)
     assert.equal(labels.includes('Moon Crater（未收录）'), true)
-    assert.equal(labels.includes('未收录地块 #263'), true)
-    assert.equal(labels.includes('未收录地块 #272'), true)
+    assert.equal(labels.includes('未收录地块 #60263'), true)
+    assert.equal(labels.includes('未收录地块 #60272'), true)
   })
 
   it('收录过的地块不会被打上"未收录"', () => {
@@ -107,12 +105,12 @@ describe('地形图例', () => {
 
   it('图例颜色与图上用的完全同源', () => {
     // 收录的用地板色，没收录的用派生色；两者都必须与 renderTerrain 取到的一致
-    const tiles = new Uint16Array([6, 263])
+    const tiles = new Uint16Array([6, 60263])
     const legend = buildTerrainLegend(tiles, DEFAULT_TILE_PALETTE)
     assert.equal(legend.find(entry => entry.key === 'terrain:6')!.color, toHexColor(DEFAULT_TILE_PALETTE[6]!))
     // 派生色不进色板，但两次生成必须一致
     const again = buildTerrainLegend(tiles, DEFAULT_TILE_PALETTE)
-    assert.equal(again.find(entry => entry.key === 'terrain:263')!.color, legend.find(entry => entry.key === 'terrain:263')!.color)
+    assert.equal(again.find(entry => entry.key === 'terrain:60263')!.color, legend.find(entry => entry.key === 'terrain:60263')!.color)
   })
 
   it('地形项没有形状，占比之外还带 known', () => {
@@ -184,15 +182,17 @@ describe('合并图例', () => {
     }
   })
 
-  it('真机那三个地块目前仍是"未收录"（补录后这条要跟着改）', () => {
-    // 注意：这三个号的**着色**已经收敛到所属 ID 段的基调色系（见 terrain-render.test.ts 的
-    // 「未收录地块的派生色」），但"有没有收录"这件事与着色无关——本条钉的是图例上的「未收录」标记。
-    for (const id of REAL_UNCATALOGUED_IDS) {
-      assert.equal(
-        isKnownTile(id),
-        false,
-        `地块 ${id} 已经补进色板了——把本文件里依赖"未收录"的用例换成合成 ID（例如 60001/60002/60003）再跑`,
-      )
+  it('真机捕获的 260/263/269/272 已补录进目录并带中文名，合成 ID 保持未收录', () => {
+    const legend = buildTerrainLegend(new Uint16Array([260, 263, 269, 272]), DEFAULT_TILE_PALETTE)
+    assert.equal(legend.every(entry => entry.known), true)
+    const labels = new Map(legend.map(entry => [entry.key, entry.label]))
+    assert.equal(labels.get('terrain:260'), '喷气地板')
+    assert.equal(labels.get('terrain:263'), '码头地板')
+    assert.equal(labels.get('terrain:269'), '灰马赛克地面')
+    assert.equal(labels.get('terrain:272'), '地毯地面')
+
+    for (const id of SYNTHETIC_UNCATALOGUED_IDS) {
+      assert.equal(isKnownTile(id), false)
     }
   })
 })

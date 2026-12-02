@@ -84,6 +84,8 @@ export interface RenderTerrainInput {
   drawLandmarks?: boolean
   /** 渲染风格：classic（兼容旧单测）或 native（原版小地图手绘质感） */
   style?: TerrainRenderStyle
+  /** 是否按 DST 右手俯视坐标系水平翻转 X 轴（+X 朝左）；默认 false 保持单测兼容 */
+  flipX?: boolean
 }
 
 function clampScale(value: number): number {
@@ -136,6 +138,7 @@ function valueNoise(x: number, y: number, cell: number): number {
 const VOID_TILES = new Set([0, 1, 65535])
 const OCEAN_TILES = new Set([200, 201, 203, 204, 205, 207, 208])
 const SHALLOW_TILES = new Set([202, 206])
+const NON_WATER_HIGH_TILES = new Set([263, 264, 269, 272])
 const FOREST_TILES = new Set([7, 30, 35])
 const GRASS_TILES = new Set([5, 6, 36])
 const DESERT_TILES = new Set([31, 42, 44, 257])
@@ -148,7 +151,7 @@ function isVoidTile(tile: number): boolean {
 }
 
 function isWaterTile(tile: number): boolean {
-  return OCEAN_TILES.has(tile) || SHALLOW_TILES.has(tile) || (tile >= 261 && tile <= 288 && tile !== 264)
+  return OCEAN_TILES.has(tile) || SHALLOW_TILES.has(tile) || (tile >= 261 && tile <= 288 && !NON_WATER_HIGH_TILES.has(tile))
 }
 
 function isLandTile(tile: number): boolean {
@@ -168,7 +171,7 @@ function shadeNativePixel(base: Rgb, tile: number, px: number, py: number): Rgb 
     return adjustLightness(base, grain * 0.45)
   }
 
-  if (OCEAN_TILES.has(tile) || (tile >= 261 && tile <= 288 && tile !== 264)) {
+  if (OCEAN_TILES.has(tile) || (tile >= 261 && tile <= 288 && !NON_WATER_HIGH_TILES.has(tile))) {
     // 海面：柔和水平水波短纹 + 深浅微起伏
     const wave = Math.sin(px * 0.24 + valueNoise(px, py, 14) * 5.2)
     const crest = (py % 6 === 0 && wave > 0.42) ? 7.5 : (py % 6 === 3 && wave < -0.5) ? -4.5 : 0
@@ -409,14 +412,27 @@ export function renderTerrain(input: RenderTerrainInput): RgbImage {
   const transform = input.transform ?? DEFAULT_WORLD_TO_TILE
   const scale = clampScale(input.scale ?? DEFAULT_RENDER_SCALE)
   const style = input.style ?? 'classic'
+  const flipX = Boolean(input.flipX)
   const lineWidth = lineWidthFor(scale)
   const image = createRgbImage(width * scale, height * scale)
+
+  let renderTiles = tiles
+  if (flipX) {
+    const flipped = new Uint16Array(tiles.length)
+    for (let ty = 0; ty < height; ty += 1) {
+      const rowOffset = ty * width
+      for (let tx = 0; tx < width; tx += 1) {
+        flipped[rowOffset + (width - 1 - tx)] = tiles[rowOffset + tx]!
+      }
+    }
+    renderTiles = flipped
+  }
 
   // 1) 地皮着色：native 风格启用分生物群系程序化手绘肌理，classic 保持纯平色块
   if (style === 'native' && scale >= 2) {
     for (let ty = 0; ty < height; ty += 1) {
       for (let tx = 0; tx < width; tx += 1) {
-        const tile = tiles[ty * width + tx]!
+        const tile = renderTiles[ty * width + tx]!
         const base = resolveTileColor(tile, palette, gameNames?.get(tile))
         const px0 = tx * scale
         const py0 = ty * scale
@@ -433,7 +449,7 @@ export function renderTerrain(input: RenderTerrainInput): RgbImage {
   else {
     for (let y = 0; y < height; y += 1) {
       for (let x = 0; x < width; x += 1) {
-        const tile = tiles[y * width + x]!
+        const tile = renderTiles[y * width + x]!
         fillRect(
           image,
           x * scale,
@@ -449,10 +465,10 @@ export function renderTerrain(input: RenderTerrainInput): RgbImage {
   // 2) 地块边界 / 原版海岸线
   if ((input.outline ?? true) && lineWidth > 0) {
     if (style === 'native') {
-      drawNativeEdges(image, { width, height, tiles, scale })
+      drawNativeEdges(image, { width, height, tiles: renderTiles, scale })
     }
     else {
-      drawTileOutlines(image, { width, height, tiles, palette, gameNames, scale, lineWidth })
+      drawTileOutlines(image, { width, height, tiles: renderTiles, palette, gameNames, scale, lineWidth })
     }
   }
 
@@ -470,7 +486,8 @@ export function renderTerrain(input: RenderTerrainInput): RgbImage {
       if (tileX < 0 || tileZ < 0 || tileX >= width || tileZ >= height) {
         continue
       }
-      const centerX = tileX * scale + (scale - 1) / 2
+      const renderTileX = flipX ? (width - 1 - tileX) : tileX
+      const centerX = renderTileX * scale + (scale - 1) / 2
       const centerY = tileZ * scale + (scale - 1) / 2
       drawMark(image, landmark.shape ?? 'circle', centerX, centerY, markRadius, landmark.color ?? LANDMARK_COLOR)
     }

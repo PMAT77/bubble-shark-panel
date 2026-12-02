@@ -72,10 +72,10 @@ describe('renderTerrain 基本渲染', () => {
       0,
       0,
     )
-    const first = draw(263)
+    const first = draw(60263)
     assert.notDeepEqual(first, { r: 0, g: 0, b: 0 }, '不能是黑块')
-    assert.deepEqual(draw(263), first, '同一个 ID 每次都要是同一个颜色')
-    assert.notDeepEqual(draw(258), first, '两个没收录的地块不能撞成同一个颜色')
+    assert.deepEqual(draw(60263), first, '同一个 ID 每次都要是同一个颜色')
+    assert.notDeepEqual(draw(60264), first, '两个没收录的地块不能撞成同一个颜色')
   })
 
   it('自定义色板生效', () => {
@@ -427,5 +427,54 @@ describe('地标标注', () => {
     // 陆地临海边缘应被炭墨勾边调暗
     const coastLandEdge = pixelAt(first, 3, 4)
     assert.equal(coastLandEdge.g < DEFAULT_TILE_PALETTE[6]!.g, true)
+  })
+
+  it('flipX:true 按 DST 右手俯视坐标系水平翻转地形格与地标，且 263/269/272 不触发水体岸线泡沫', () => {
+    const tiles = new Uint16Array([
+      6, 201, 269, 272,
+      263, 2, 3, 7,
+    ])
+    const flipped = renderTerrain({
+      width: 4,
+      height: 2,
+      tiles,
+      scale: 1,
+      outline: false,
+      gridStep: 0,
+      drawLandmarks: false,
+      flipX: true,
+    })
+    // 第一行 tx=0(草地 6) 翻到 x=3；tx=1(海 201) 翻到 x=2；tx=2(269) 翻到 x=1；tx=3(272) 翻到 x=0
+    assert.deepEqual(pixelAt(flipped, 3, 0), DEFAULT_TILE_PALETTE[6])
+    assert.deepEqual(pixelAt(flipped, 2, 0), DEFAULT_TILE_PALETTE[201])
+    assert.deepEqual(pixelAt(flipped, 1, 0), DEFAULT_TILE_PALETTE[269])
+    assert.deepEqual(pixelAt(flipped, 0, 0), DEFAULT_TILE_PALETTE[272])
+    assert.deepEqual(pixelAt(flipped, 3, 1), DEFAULT_TILE_PALETTE[263])
+
+    // 9x9 地图上 (x=8, z=0) 的原本网格位置为 (6, 4)；flipX:true 后应翻到 (2, 4)，中心像素 x = 2*3 + 1 = 7, y = 4*3 + 1 = 13
+    const landmarkColor = { r: 255, g: 0, b: 255 }
+    const withMark = renderTerrain({
+      width: 9,
+      height: 9,
+      tiles: new Uint16Array(81).fill(3),
+      scale: 3,
+      outline: false,
+      gridStep: 0,
+      flipX: true,
+      landmarks: [{ key: 'pigking', x: 8, z: 0, color: landmarkColor }],
+    })
+    assert.deepEqual(pixelAt(withMark, 7, 13), landmarkColor)
+    assert.deepEqual(pixelAt(withMark, 19, 13), DEFAULT_TILE_PALETTE[3])
+
+    // 263/269/272 属于陆地/地板而非水域：全部铺 263/269/272 与草地 6 相邻时，边界不应出现水波浅蓝泡沫像素
+    const nonWaterTiles = new Uint16Array([
+      6, 263, 269,
+      6, 272, 260,
+      6, 6, 6,
+    ])
+    const nativeImg = renderTerrain({ width: 3, height: 3, tiles: nonWaterTiles, scale: 3, style: 'native', gridStep: 0, drawLandmarks: false, flipX: true })
+    // 263 靠左一侧是原本 tx=2(269)，右侧是原本 tx=0(6)，均为非水域，绿色通道不应出现接近 NATIVE_FOAM_COLOR.b(224) 的泛蓝
+    const borderPixel = pixelAt(nativeImg, 6, 1)
+    assert.equal(borderPixel.b < 160, true)
   })
 })

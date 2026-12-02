@@ -64,10 +64,10 @@ export function clampZoom(zoom: number): number {
   return Math.min(MAX_MAP_ZOOM, Math.max(MIN_MAP_ZOOM, zoom))
 }
 
-/** 世界坐标 → 连续网格坐标（用于高精度图标定位，不丢失亚格位置） */
-export function worldToGrid(x: number, z: number, width: number, height: number): { gridX: number, gridZ: number } {
+/** 世界坐标 → 连续网格坐标（用于高精度图标定位，不丢失亚格位置；DST 右手俯视坐标系 +X 朝左） */
+export function worldToGrid(x: number, z: number, width: number, height: number, flipX = true): { gridX: number, gridZ: number } {
   return {
-    gridX: x / UNITS_PER_TILE + width / 2,
+    gridX: flipX ? width / 2 - x / UNITS_PER_TILE : x / UNITS_PER_TILE + width / 2,
     gridZ: z / UNITS_PER_TILE + height / 2,
   }
 }
@@ -80,13 +80,14 @@ export function screenToWorld(
   baseScale: number,
   mapWidth: number,
   mapHeight: number,
+  flipX = true,
 ): { x: number, z: number } {
   const effectiveScale = baseScale * viewport.zoom
   if (effectiveScale <= 0) return { x: 0, z: 0 }
   const gridX = (clientOffsetX - viewport.panX) / effectiveScale
   const gridZ = (clientOffsetY - viewport.panY) / effectiveScale
   return {
-    x: Math.round((gridX - mapWidth / 2) * UNITS_PER_TILE),
+    x: Math.round((flipX ? mapWidth / 2 - gridX : gridX - mapWidth / 2) * UNITS_PER_TILE),
     z: Math.round((gridZ - mapHeight / 2) * UNITS_PER_TILE),
   }
 }
@@ -140,9 +141,10 @@ export function focusViewportOnWorld(
   containerHeight: number,
   baseScale: number,
   targetZoom = 2.2,
+  flipX = true,
 ): MapViewportState {
   const zoom = clampZoom(targetZoom)
-  const { gridX, gridZ } = worldToGrid(x, z, mapWidth, mapHeight)
+  const { gridX, gridZ } = worldToGrid(x, z, mapWidth, mapHeight, flipX)
   const scale = baseScale * zoom
   return {
     zoom,
@@ -169,8 +171,9 @@ export function enrichMapLandmarksWithPortals(input: {
   mapHeight: number
   worldId?: string
   portalList?: WorldPortalList | null
+  flipX?: boolean
 }): EnrichedMapLandmark[] {
-  const { landmarks, mapWidth, mapHeight, worldId, portalList } = input
+  const { landmarks, mapWidth, mapHeight, worldId, portalList, flipX = true } = input
   const portalView = portalList ? describeWorldPortals(portalList) : null
   const worldGroup = worldId && portalView
     ? portalView.worlds.find(w => w.worldId === worldId)
@@ -208,7 +211,7 @@ export function enrichMapLandmarksWithPortals(input: {
   }
 
   const enriched: EnrichedMapLandmark[] = landmarks.map((lm) => {
-    const { gridX, gridZ } = worldToGrid(lm.x, lm.z, mapWidth, mapHeight)
+    const { gridX, gridZ } = worldToGrid(lm.x, lm.z, mapWidth, mapHeight, flipX)
     let entry = lm.portalId ? byId.get(lm.portalId) : undefined
 
     if (!entry && lm.category === 'world_portal' && portalEntries.length > 0) {
@@ -259,7 +262,7 @@ export function enrichMapLandmarksWithPortals(input: {
     for (const entry of portalEntries) {
       if (matchedIds.has(entry.endpoint.id)) continue
       if (entry.x === undefined || entry.z === undefined) continue
-      const { gridX, gridZ } = worldToGrid(entry.x, entry.z, mapWidth, mapHeight)
+      const { gridX, gridZ } = worldToGrid(entry.x, entry.z, mapWidth, mapHeight, flipX)
       if (gridX < 0 || gridZ < 0 || gridX >= mapWidth || gridZ >= mapHeight) continue
       const isExit = entry.prefab === 'cave_exit'
       enriched.push({

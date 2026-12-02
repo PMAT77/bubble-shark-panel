@@ -101,8 +101,8 @@ const DEFAULT_MARK_WAIT_ATTEMPTS = 8
 
 /** 渲染倍率的默认值；与 `terrain-render.ts` 保持一致 */
 const DEFAULT_RENDER_SCALE = 3
-/** 当前渲染格式版本：2 = 原版手绘质感纯净底图 + 前端交互地标 */
-const CURRENT_RENDER_VERSION = 2
+/** 当前渲染格式版本：3 = 右手系水平校准底图 + 原版手绘质感纯净底图 + 前端交互地标 */
+const CURRENT_RENDER_VERSION = 3
 
 const DEFAULT_SHARD_LABELS: Record<'master' | 'caves', string> = {
   master: '地上',
@@ -470,6 +470,7 @@ export class MapService {
       style: 'native',
       gridStep: 0,
       drawLandmarks: false,
+      flipX: true,
     }), 6)
     writeMapImage(this.deps.dbPath, instanceId, shard, image)
     const legend = buildLegend({ tiles, palette: DEFAULT_TILE_PALETTE, landmarks: renderLandmarks, gameNames })

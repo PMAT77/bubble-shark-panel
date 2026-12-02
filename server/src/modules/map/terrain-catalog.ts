@@ -93,6 +93,10 @@ export const TILE_CATALOG: readonly TileSpec[] = [
   { id: 36, name: 'Gorge Park Grass', label: '公园草地', category: 'special', color: { r: 118, g: 142, b: 80 } },
   { id: 39, name: 'Gorge Soil', label: '园土', category: 'special', color: { r: 92, g: 74, b: 54 } },
   { id: 45, name: 'Archives', label: '档案库地面', category: 'special', color: { r: 148, g: 142, b: 122 } },
+  { id: 260, name: 'Vent Flooring', label: '喷气地板', category: 'special', color: { r: 92, g: 88, b: 86 } },
+  { id: 263, name: 'Docks', label: '码头地板', category: 'land', color: { r: 148, g: 116, b: 82 } },
+  { id: 269, name: 'Grey Mosaic', label: '灰马赛克地面', category: 'land', color: { r: 132, g: 130, b: 126 } },
+  { id: 272, name: 'Carpet', label: '地毯地面', category: 'special', color: { r: 136, g: 72, b: 66 } },
 ]
 
 /**
@@ -101,6 +105,7 @@ export const TILE_CATALOG: readonly TileSpec[] = [
  * 避免依赖猜测数字 ID。
  */
 const TILE_NAME_ALIASES: Record<string, TileNameAlias> = {
+  'vent flooring': { label: '喷气地板', category: 'special', color: { r: 92, g: 88, b: 86 } },
   docks: { label: '码头地板', category: 'land', color: { r: 148, g: 116, b: 82 } },
   'monkey dock': { label: '猴岛码头', category: 'land', color: { r: 148, g: 116, b: 82 } },
   carpet: { label: '地毯地面', category: 'special', color: { r: 136, g: 72, b: 66 } },

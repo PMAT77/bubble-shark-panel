@@ -15,15 +15,25 @@ import {
 } from './mapViewport'
 
 describe('mapViewport 坐标与视口数学', () => {
-  it('世界原点与屏幕坐标往返一致', () => {
+  it('世界原点与屏幕坐标往返一致（默认 DST 右手系 +X 朝左，同时兼容 v2 flipX=false）', () => {
     const { baseScale, viewport } = fitMapToContainer(800, 600, 400, 400, 20)
     assert.equal(baseScale > 0, true)
     const center = worldToGrid(0, 0, 400, 400)
     assert.deepEqual(center, { gridX: 200, gridZ: 200 })
 
-    const screenX = viewport.panX + center.gridX * baseScale * viewport.zoom
-    const screenY = viewport.panY + center.gridZ * baseScale * viewport.zoom
-    assert.deepEqual(screenToWorld(screenX, screenY, viewport, baseScale, 400, 400), { x: 0, z: 0 })
+    // 默认 flipX=true 时，+X 指向左侧（gridX < width/2）
+    const eastPoint = worldToGrid(80, 40, 400, 400)
+    assert.deepEqual(eastPoint, { gridX: 180, gridZ: 210 })
+    const screenX = viewport.panX + eastPoint.gridX * baseScale * viewport.zoom
+    const screenY = viewport.panY + eastPoint.gridZ * baseScale * viewport.zoom
+    assert.deepEqual(screenToWorld(screenX, screenY, viewport, baseScale, 400, 400), { x: 80, z: 40 })
+
+    // 兼容旧版 v2 缓存（flipX=false 时 +X 朝右）
+    const legacyPoint = worldToGrid(80, 40, 400, 400, false)
+    assert.deepEqual(legacyPoint, { gridX: 220, gridZ: 210 })
+    const legacyScreenX = viewport.panX + legacyPoint.gridX * baseScale * viewport.zoom
+    const legacyScreenY = viewport.panY + legacyPoint.gridZ * baseScale * viewport.zoom
+    assert.deepEqual(screenToWorld(legacyScreenX, legacyScreenY, viewport, baseScale, 400, 400, false), { x: 80, z: 40 })
   })
 
   it('以锚点缩放时锚点对应的地图点不发生漂移', () => {

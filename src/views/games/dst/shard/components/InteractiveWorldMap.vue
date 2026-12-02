@@ -25,6 +25,7 @@ const props = withDefaults(defineProps<{
   visibleKeys?: ReadonlySet<string>
   mode?: 'explore' | 'pair-pick'
   legacyMode?: boolean
+  flipX?: boolean
   selectedPortalId?: string | null
   highlightedPortalId?: string | null
   hasDenseLandmarks?: boolean
@@ -35,6 +36,7 @@ const props = withDefaults(defineProps<{
   worldName: '',
   mode: 'explore',
   legacyMode: false,
+  flipX: true,
   selectedPortalId: null,
   highlightedPortalId: null,
   hasDenseLandmarks: false,
@@ -258,6 +260,7 @@ function focusWorldPoint(x: number, z: number, targetZoom = 2.2) {
     containerHeight.value,
     baseScale.value,
     targetZoom,
+    props.flipX,
   )
   drawCanvas()
 }
@@ -316,7 +319,7 @@ function onPointerMove(event: PointerEvent) {
     const rect = stage.getBoundingClientRect()
     const ox = event.clientX - rect.left
     const oy = event.clientY - rect.top
-    cursorCoord.value = screenToWorld(ox, oy, viewport.value, baseScale.value, props.mapWidth, props.mapHeight)
+    cursorCoord.value = screenToWorld(ox, oy, viewport.value, baseScale.value, props.mapWidth, props.mapHeight, props.flipX)
     if (hoveredLandmark.value) {
       tooltipPos.value = {
         left: Math.min(Math.max(12, ox + 16), Math.max(12, rect.width - 248)),

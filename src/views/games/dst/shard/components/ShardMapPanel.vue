@@ -70,6 +70,8 @@ const generating = computed(() => state.value?.status === 'generating')
 const hasImage = computed(() => Boolean(state.value?.imagePath))
 const canViewMap = computed(() => hasPermission('world.map:read'))
 const isLegacyMap = computed(() => hasImage.value && (state.value?.renderVersion ?? 1) < 2)
+const mapFlipX = computed(() => (state.value?.renderVersion ?? 1) >= 3)
+const isOrientationLegacyMap = computed(() => hasImage.value && !isLegacyMap.value && !mapFlipX.value)
 
 const imageUrl = computed(() => {
   const path = state.value?.imagePath
@@ -93,6 +95,7 @@ const enrichedLandmarks = computed(() => enrichMapLandmarksWithPortals({
   mapHeight: state.value?.height ?? 0,
   worldId: props.worldId ?? props.shard,
   portalList: props.portalList,
+  flipX: mapFlipX.value,
 }))
 
 const denseKeys = computed(() => {
@@ -314,6 +317,10 @@ onBeforeUnmount(() => {
         当前为旧版静态地图缓存；重新生成即可启用原版手绘质感底图、DST 图标筛选与虫洞/入口交互。
       </NAlert>
 
+      <NAlert v-else-if="isOrientationLegacyMap" type="info" :bordered="false">
+        当前为旧版缓存底图，重新生成可校准左右方向并补充喷气地板等新地块配色。
+      </NAlert>
+
       <NAlert v-if="state?.message" :type="state.status === 'failed' ? 'error' : 'info'" :bordered="false">
         {{ state.message }}
       </NAlert>
@@ -331,6 +338,7 @@ onBeforeUnmount(() => {
               :landmarks="enrichedLandmarks"
               :visible-keys="visibleKeys"
               :legacy-mode="isLegacyMap"
+              :flip-x="mapFlipX"
               :highlighted-portal-id="highlightedPortalId"
               :has-dense-landmarks="hasDenseLandmarks"
               :dense-visible="denseVisible"

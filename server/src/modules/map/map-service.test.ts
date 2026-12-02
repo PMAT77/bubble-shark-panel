@@ -467,9 +467,9 @@ describe('地标与图例', () => {
   it('脚本回传的地块名会用进图例：没收录的地块不再只有一个数字', async () => {
     const width = 4
     const height = 4
-    // 263 是真机上出现过、但面板还没收录的地块
-    const tiles = new Uint16Array(width * height).fill(263)
-    const { service } = createHarness({ width, height, tiles, tileNames: '263=Ice Floe' })
+    // 60263 模拟游戏新增但面板尚未收录的地块
+    const tiles = new Uint16Array(width * height).fill(60263)
+    const { service } = createHarness({ width, height, tiles, tileNames: '60263=Ice Floe' })
     service.refresh({ instanceId: 'inst-1', shard: 'master' })
     await service.waitForIdle('inst-1')
 
@@ -480,18 +480,18 @@ describe('地标与图例', () => {
     assert.equal(entry.known, false)
     assert.equal(entry.label, 'Ice Floe（未收录）')
     // 未收录的地块要排在最前面：它通常面积极小，按占比排会沉到最底下，而它恰恰是要处理的那一项
-    assert.equal(state.legend[0]!.key, 'terrain:263')
+    assert.equal(state.legend[0]!.key, 'terrain:60263')
     assert.match(state.message ?? '', /未收录/)
   })
 
   it('游戏没给名字时退回"未收录地块 #N"，不会崩也不会空着', async () => {
     const width = 4
     const height = 4
-    const { service } = createHarness({ width, height, tiles: new Uint16Array(width * height).fill(263) })
+    const { service } = createHarness({ width, height, tiles: new Uint16Array(width * height).fill(60263) })
     service.refresh({ instanceId: 'inst-1', shard: 'master' })
     await service.waitForIdle('inst-1')
     const [entry] = service.getState('inst-1', 'master').legend.filter(item => item.kind === 'terrain')
-    assert.equal(entry?.label, '未收录地块 #263')
+    assert.equal(entry?.label, '未收录地块 #60263')
   })
 
   it('图外的地标不画也不计数（图例不能出现图上找不到的项）', async () => {
@@ -526,7 +526,7 @@ describe('地标与图例', () => {
     await service.waitForIdle('inst-1')
 
     const state = service.getState('inst-1', 'master')
-    assert.equal(state.renderVersion, 2)
+    assert.equal(state.renderVersion, 3)
     assert.equal(state.landmarks?.length, 5)
     const cave = state.landmarks?.find(item => item.portalId === '1')
     assert.equal(cave?.prefab, 'cave_entrance_open')

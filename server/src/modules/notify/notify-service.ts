@@ -163,9 +163,20 @@ export async function sendTestNotification(app: FastifyInstance, channelId: stri
   if (!outgoing) {
     throw new Error('渠道配置不完整，请先补全必填配置')
   }
-  await sendNotification(outgoing)
+  try {
+    await sendNotification(outgoing)
+  }
+  catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    await updateNotifyChannel(channel.id, {
+      healthStatus: 'failing',
+      lastErrorAt: new Date().toISOString(),
+      lastErrorMessage: message,
+    })
+    throw error
+  }
   failureCounts.delete(channel.id)
-  if (channel.healthStatus !== 'healthy') {
+  if (channel.healthStatus !== 'healthy' || channel.lastErrorAt || channel.lastErrorMessage) {
     await updateNotifyChannel(channel.id, { healthStatus: 'healthy', lastErrorAt: null, lastErrorMessage: null })
   }
   app.log.info({ channelId }, '通知测试消息已发送')

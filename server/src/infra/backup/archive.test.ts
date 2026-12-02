@@ -5,7 +5,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { after, before, describe, it } from 'node:test'
 import { gzipSync } from 'node:zlib'
-import { createDirectoryArchive, extractArchive, getDirectorySizeBytes, replaceDirectory } from './archive'
+import { createDirectoryArchive, extractArchive, getDirectorySizeBytes, isBenignTarFileChangedStderr, replaceDirectory } from './archive'
 
 let workDir: string
 
@@ -132,5 +132,33 @@ describe('backup archive infra', () => {
     fs.writeFileSync(path.join(dir, 'nested', 'b.txt'), 'b'.repeat(2048))
     const size = getDirectorySizeBytes(dir)
     assert.equal(size, 1024 + 2048)
+  })
+
+  it('recognizes benign GNU tar file-changed stderr while rejecting real errors', () => {
+    assert.equal(
+      isBenignTarFileChangedStderr(
+        'tar: klei-storage/DoNotStarveTogether/Cluster_1/Master/server_log.txt: file changed as we read it\ntar: Exiting with failure status due to previous errors\n',
+      ),
+      true,
+    )
+    assert.equal(
+      isBenignTarFileChangedStderr(
+        'tar: klei-storage/tmp.dat: File removed before we read it\ntar: Exiting with failure status due to previous errors\n',
+      ),
+      true,
+    )
+    assert.equal(isBenignTarFileChangedStderr(''), false)
+    assert.equal(
+      isBenignTarFileChangedStderr(
+        'tar: klei-storage/secret: Cannot open: Permission denied\ntar: Exiting with failure status due to previous errors\n',
+      ),
+      false,
+    )
+    assert.equal(
+      isBenignTarFileChangedStderr(
+        'tar: a.log: file changed as we read it\ntar: b.dat: Cannot open: Permission denied\ntar: Exiting with failure status due to previous errors\n',
+      ),
+      false,
+    )
   })
 })

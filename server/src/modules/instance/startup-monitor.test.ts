@@ -12,6 +12,7 @@ import { buildHostResourceSnapshot } from '../../infra/container/memory-budget'
 import { closeDatabase, createGameInstance, deleteGameInstanceById, getGameInstanceById, initDatabase, updateGameInstanceRuntime } from '../../shared/db'
 import { instanceConsoleLogStore } from '../../shared/instance-runtime/console-log-store'
 import { runStartupMonitor } from './startup-monitor'
+import { findShardLuaFailure } from './container-log-probe'
 import { queryStartupShard } from './container-lifecycle'
 import {
   cancelStartupTask, changeStartupPhase, createStartupTask, currentStartupTask,
@@ -492,4 +493,17 @@ it('加载采样共享宿主快照，使用当前安全余量而不重复加上�
   delete f.task.snapshot.swapAdvice
   await recordStartupSwapAdvice(f.task, host, 4096)
   assert.equal(f.task.snapshot.swapAdvice, undefined, 'obsolete tasks cannot save a new warning')
+})
+
+it('日志出现 E_INVALID_TOKEN 时快速判定启动失败，不拖到 300s 超时', async (t) => {
+  const f = await fixture(t, 'invalid-token-fast-fail')
+  instanceConsoleLogStore.appendDockerLine(f.instance.id, 'Your Server Will Not Start: E_INVALID_TOKEN (Account Failed (6))', 'master')
+  const reason = findShardLuaFailure(f.instance.id, undefined, f.task.snapshot.startedAt, 'master')
+  assert.match(reason ?? '', /E_INVALID_TOKEN/)
+  await f.run({
+    waitSec: 5,
+    luaFailure: shard => findShardLuaFailure(f.instance.id, undefined, f.task.snapshot.startedAt, shard),
+  })
+  assert.equal(f.task.snapshot.status, 'failed')
+  assert.match(f.task.snapshot.diagnosis?.message ?? '', /E_INVALID_TOKEN/)
 })

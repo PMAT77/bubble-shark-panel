@@ -13,7 +13,7 @@ import {
   saveNotifySettings,
 } from '../../shared/db/index'
 import type { DbNotifyChannel } from '../../shared/db/index'
-import { deliverToChannel, dispatchToChannels, resetNotifyStateForTests } from './notify-service'
+import { deliverToChannel, dispatchToChannels, resetNotifyStateForTests, sendTestNotification } from './notify-service'
 import type { PanelEvent } from './events'
 
 const dbFilePath = path.join(os.tmpdir(), `bsp-notify-test-${randomUUID()}.sqlite`)
@@ -149,5 +149,21 @@ describe('notify service delivery', () => {
     const updated = await getNotifyChannelById(channel.id)
     assert.equal(updated?.healthStatus, 'healthy')
     assert.equal(updated?.lastErrorMessage, null)
+  })
+
+  it('updates healthStatus on manual sendTestNotification failure and recovery', async () => {
+    installFetchStub('fail')
+    await assert.rejects(() => sendTestNotification(stubApp, channel.id), /ECONNREFUSED/)
+    const failed = await getNotifyChannelById(channel.id)
+    assert.equal(failed?.healthStatus, 'failing')
+    assert.ok(failed?.lastErrorAt)
+    assert.ok(failed?.lastErrorMessage?.includes('ECONNREFUSED'))
+
+    installFetchStub('ok')
+    await sendTestNotification(stubApp, channel.id)
+    const recovered = await getNotifyChannelById(channel.id)
+    assert.equal(recovered?.healthStatus, 'healthy')
+    assert.equal(recovered?.lastErrorAt, null)
+    assert.equal(recovered?.lastErrorMessage, null)
   })
 })

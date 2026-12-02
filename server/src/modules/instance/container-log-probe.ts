@@ -86,7 +86,12 @@ function readTailText(filePath: string, maxBytes = 64 * 1024): string | null {
   }
 }
 
+const INVALID_TOKEN_FAILURE = /\bE_INVALID_TOKEN\b|Account Failed \(6\)|Your Server Will Not Start/i
+
 function parseShardLuaFailure(text: string, shard: 'master' | 'caves'): string | null {
+  if (INVALID_TOKEN_FAILURE.test(text)) {
+    return `${shard === 'master' ? '主世界' : '洞穴'}分片启动失败：Klei 集群令牌缺失或无效（E_INVALID_TOKEN），请在「房间设置」填写有效令牌，或切换为「离线」模式后重启。`
+  }
   if (!/LUA ERROR stack traceback:/.test(text)) return null
   const detail = text.split(/\r?\n/).find(line => /\[string .+\]:\d+:/.test(line))?.trim()
   return `${shard === 'master' ? '主世界' : '洞穴'}分片发生 Lua 致命错误${detail ? `：${detail.slice(0, 500)}` : ''}。请检查 Mod 与存档，完整日志见控制台。`
@@ -191,6 +196,9 @@ export function findManagedWorldLuaFailure(
     if (!since || fs.statSync(file).mtimeMs >= since) text += `\n${readTailText(file, 64 * 1024) ?? ''}`
   }
   catch { /* 日志文件缺失时仍使用本轮已采集输出。 */ }
+  if (INVALID_TOKEN_FAILURE.test(text)) {
+    return `${world.displayName}启动失败：Klei 集群令牌缺失或无效（E_INVALID_TOKEN），请在「房间设置」填写有效令牌，或切换为「离线」模式后重启。`
+  }
   return /LUA ERROR stack traceback:/.test(text) ? `${world.displayName}发生 Lua 致命错误，请查看控制台并检查 Mod 与存档` : null
 }
 

@@ -237,9 +237,23 @@ export async function runStartupMonitor(app: FastifyInstance, input: {
     while (Date.now() < deadline && !cancelled()) {
       const tick = Date.now()
       const masterLuaFailure = shard === 'caves' ? input.luaFailure('master') : null
-      if (masterLuaFailure) { stateFor('master').state = 'failed'; await fail('lua_error', '主世界出现 Lua 致命错误，请查看控制台', masterLuaFailure); return false }
+      if (masterLuaFailure) {
+        stateFor('master').state = 'failed'
+        const summary = masterLuaFailure.includes('E_INVALID_TOKEN')
+          ? '主世界 Klei 集群令牌缺失或无效（E_INVALID_TOKEN），请在「房间设置」填写令牌或切换为离线模式'
+          : '主世界出现 Lua 致命错误，请查看控制台'
+        await fail('lua_error', summary, masterLuaFailure)
+        return false
+      }
       const luaFailure = input.luaFailure(shard)
-      if (luaFailure) { stateFor(shard).state = 'failed'; await fail('lua_error', `${label(shard)}出现 Lua 致命错误，请查看控制台`, luaFailure); return false }
+      if (luaFailure) {
+        stateFor(shard).state = 'failed'
+        const summary = luaFailure.includes('E_INVALID_TOKEN')
+          ? `${label(shard)} Klei 集群令牌缺失或无效（E_INVALID_TOKEN），请在「房间设置」填写令牌或切换为离线模式`
+          : `${label(shard)}出现 Lua 致命错误，请查看控制台`
+        await fail('lua_error', summary, luaFailure)
+        return false
+      }
       let inspect: ContainerInspect | null = null
       let resources: RuntimeResourceSnapshot | null = null
       const results = await Promise.allSettled([

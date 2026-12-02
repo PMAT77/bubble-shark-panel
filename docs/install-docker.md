@@ -2,7 +2,7 @@
 
 面板与游戏分片运行在 Docker 容器中，由 Docker Compose 编排，适合游戏社区与习惯容器部署的服务器。
 
-**环境要求**：Debian 12 或 Ubuntu 22.04 / 24.04（仅支持 apt 系 Linux），`root` 或 `sudo`，至少 4 GiB 内存，根分区至少 4 GiB 空闲（离线镜像包约 227 MB，导入后本地镜像约 560 MB，另需为游戏本体与存档备份预留空间）。Windows 仅用于本机开发调试，不是部署目标。
+**环境要求**：Debian 12 或 Ubuntu 22.04 / 24.04（仅支持 apt 系 Linux），`root` 或 `sudo`，至少 4 GiB 内存，根分区至少 4 GiB 空闲（离线镜像包约 242 MB，导入后本地镜像约 614 MB，另需为游戏本体与存档备份预留空间）。Windows 仅用于本机开发调试，不是部署目标。
 
 **自动 Swap 与内存保护**：首次安装时，若主机总内存低于 8192 MiB 且当前没有启用中的 Swap，安装器会自动创建 Swap 文件并写入 `/etc/fstab`（低于 3800 MiB 创建 4 GiB、3800–5119 MiB 创建 3 GiB、5120–8191 MiB 创建 2 GiB）；加 `--no-swap` 可关闭，显式 `BSP_SWAP_SIZE` 优先，已有 Swap 保持不变。旧部署可执行 `sudo bsp setup-swap` 补配 Swap，执行 `sudo bsp setup-memory-budget` 配置共享内存保护，详见[内存档位](MEMORY.md)。
 

@@ -14,10 +14,43 @@ import { createGunzip } from 'node:zlib'
  * - 解包逐条校验普通文件和目录，不允许链接和特殊文件。
  */
 
-function runTar(args: string[], signal?: AbortSignal): Promise<void> {
+const TAR_STDERR_MAX_BYTES = 4096
+const BENIGN_TAR_FILE_CHANGED_PATTERN = /file changed as we read it|File removed before we read it|file shrunk by/i
+const BENIGN_TAR_SUMMARY_PATTERN = /Exiting with failure status due to previous errors/i
+
+/** 判断 GNU tar 退出码 1 是否仅由运行中日志/文件的并发写入引起（无权限/IO 失败）。 */
+export function isBenignTarFileChangedStderr(stderr: string): boolean {
+  const lines = stderr.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+  if (lines.length === 0) return false
+  let sawFileChanged = false
+  for (const line of lines) {
+    if (BENIGN_TAR_FILE_CHANGED_PATTERN.test(line)) {
+      sawFileChanged = true
+      continue
+    }
+    if (BENIGN_TAR_SUMMARY_PATTERN.test(line)) {
+      continue
+    }
+    return false
+  }
+  return sawFileChanged
+}
+
+export interface TarArchiveOptions {
+  /** 允许 GNU tar 因并发读取变动文件返回退出码 1（核心存档一致性另由上层指纹校验）。 */
+  allowFileChanged?: boolean
+}
+
+function runTar(args: string[], signal?: AbortSignal, options?: TarArchiveOptions): Promise<void> {
   signal?.throwIfAborted()
   return new Promise((resolve, reject) => {
-    const child = spawn('tar', args, { stdio: 'ignore', windowsHide: true })
+    const child = spawn('tar', args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
+    let stderrText = ''
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (stderrText.length < TAR_STDERR_MAX_BYTES) {
+        stderrText += chunk.toString('utf8', 0, Math.max(0, TAR_STDERR_MAX_BYTES - stderrText.length))
+      }
+    })
     let killTimer: ReturnType<typeof setTimeout> | undefined
     const cancel = () => {
       child.kill('SIGTERM')
@@ -32,24 +65,30 @@ function runTar(args: string[], signal?: AbortSignal): Promise<void> {
       signal?.removeEventListener('abort', cancel)
       if (killTimer) clearTimeout(killTimer)
       if (signal?.aborted) { reject(signal.reason); return }
-      if (code === 0) {
+      if (code === 0 || (options?.allowFileChanged && code === 1 && isBenignTarFileChangedStderr(stderrText))) {
         resolve()
         return
       }
-      reject(new Error(`tar 执行失败，退出码 ${code ?? 'unknown'}`))
+      const detail = stderrText.trim().split(/\r?\n/).filter(Boolean).slice(0, 3).join(' | ').slice(0, 300)
+      reject(new Error(`tar 执行失败，退出码 ${code ?? 'unknown'}${detail ? `: ${detail}` : ''}`))
     })
   })
 }
 
 /** 打包目录为 tar.gz，包内顶层目录名保持为源目录的 basename（恢复时可按顶层目录对齐） */
-export async function createDirectoryArchive(sourceDir: string, targetPath: string, signal?: AbortSignal): Promise<void> {
+export async function createDirectoryArchive(
+  sourceDir: string,
+  targetPath: string,
+  signal?: AbortSignal,
+  options?: TarArchiveOptions,
+): Promise<void> {
   if (!fs.existsSync(sourceDir)) {
     throw new Error(`待备份目录不存在: ${sourceDir}`)
   }
   fs.mkdirSync(path.dirname(targetPath), { recursive: true })
   const parent = path.dirname(sourceDir)
   const base = path.basename(sourceDir)
-  await runTar(['-czf', targetPath, '-C', parent, base], signal)
+  await runTar(['-czf', targetPath, '-C', parent, base], signal, options)
 }
 
 /** tar.gz 与 ZIP 共用路径、类型和资源限制。 */

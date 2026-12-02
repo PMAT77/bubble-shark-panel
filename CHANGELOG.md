@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- 修复运行中实例热备份在 GNU `tar` 读取并发写入日志文件（退出码 `1`、`file changed as we read it`）时直接失败的问题，并在失败时保留 `stderr` 摘要（核心存档一致性仍由指纹校验严格保证）。
+- 通知渠道手动测试发送失败或恢复时同步更新列表 `healthStatus` 与最近错误信息。
+- 启动探针识别 `E_INVALID_TOKEN` / `Account Failed (6)`，缺失或无效 Klei 集群令牌时立即给出明确错误提示而不再等待启动超时。
+- 更新 Docker 离线镜像包与导入体积说明（约 `242 MB` / `614 MB`）。
+
 ## [0.24.3] - 2026-12-02
 
 ### Fixed

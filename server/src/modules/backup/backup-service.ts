@@ -182,7 +182,12 @@ export async function createInstanceBackupUnlocked(options: CreateInstanceBackup
 }
 
 /** 并发自动保存或淘汰改变源文件时，丢弃归档并最多重试一次。 */
-export async function archiveStableWorldSave(storageRoot: string, targetPath: string, signal?: AbortSignal, archive = createDirectoryArchive): Promise<void> {
+export async function archiveStableWorldSave(
+  storageRoot: string,
+  targetPath: string,
+  signal?: AbortSignal,
+  archive = (src: string, dst: string, sig?: AbortSignal) => createDirectoryArchive(src, dst, sig, { allowFileChanged: true }),
+): Promise<void> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const fingerprint = worldSaveFingerprint(path.dirname(storageRoot))
     await archive(storageRoot, targetPath, signal)

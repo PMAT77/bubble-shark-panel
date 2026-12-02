@@ -245,7 +245,7 @@ PREFLIGHT_WARNINGS=0 # 体检中「警告」的条目数（只提示，不中止
 PREFLIGHT_NEXT_STEP="" # 体检给出的第一步建议；失败时由收尾逻辑打印出来。
 PREFLIGHT_REPORT_LINES=() # 体检报告的每一行；安装模式下整段追加到状态文件。
 INSTALL_STARTED_AT=0 # 体检通过时的 epoch 秒，用于摘要里的安装耗时。
-# 离线镜像包约 227 MB，远大于安装资源；单次下载上限必须单独放宽，否则弱网下会被 45 秒掐断。
+# 离线镜像包约 242 MB，远大于安装资源；单次下载上限必须单独放宽，否则弱网下会被 45 秒掐断。
 OFFLINE_IMAGE_MAX_TIME_SECONDS="${OFFLINE_IMAGE_MAX_TIME_SECONDS:-1800}"
 
 # 基础日志函数，统一输出格式。
@@ -2931,7 +2931,7 @@ download_release_offline_image() {
   fi
   target_path="${target_dir}/${filename}"
 
-  log_info "正在下载离线镜像包 ${filename}（约 227 MB，单次下载上限 ${OFFLINE_IMAGE_MAX_TIME_SECONDS}s）..."
+  log_info "正在下载离线镜像包 ${filename}（约 242 MB，单次下载上限 ${OFFLINE_IMAGE_MAX_TIME_SECONDS}s）..."
   # build_github_url_variants 返回逗号分隔列表，必须按逗号切分：用默认 IFS 会把整串
   # 当成一个 URL（"a,b,c" 里的逗号不是分隔符），下载必然失败。
   for source in $(build_github_url_variants "${asset_url}" | tr ',' '\n'); do
@@ -2978,7 +2978,7 @@ import_release_offline_image() {
     OFFLINE_IMAGE_IMPORTED=1
     return 0
   fi
-  log_info "正在导入离线镜像包（约 560 MB）..."
+  log_info "正在导入离线镜像包（约 614 MB）..."
   if ! run_as_root docker load -i "${RELEASE_OFFLINE_IMAGE_PATH}"; then
     log_error "docker load 失败：${RELEASE_OFFLINE_IMAGE_PATH}"
     return 1

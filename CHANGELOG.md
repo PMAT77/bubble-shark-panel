@@ -4,6 +4,24 @@
 
 ## [Unreleased]
 
+## [0.24.5] - 2026-12-03
+
+### Changed
+
+- 世界设置页「地形图」预览（多世界与传统双分片）及「多世界入口配对」双地图模式在桌面宽屏下自适应占满页面剩余视口高度，保留 `420px` 最小高度兜底，图例侧栏等高内部滚动，已配对路线胶囊区增设柔和限高；其余配置页签与分列连线拓扑维持原有自然高度。
+- Docker 模式 SteamCMD 新增隔离式运行态持久化缓存卷（默认 `bsp-steamcmd-cache`，支持 `BSP_STEAMCMD_CACHE_VOLUME=off` 关闭），跨容器保留自更新运行态与匿名元数据缓存，消除重复解压耗时并提升冷启动连接成功率；日志与 Depot 缓存仍按次与按实例隔离，卷不可写时静默降级直连。
+- Steam 连接不可达（离线自检失败、`http error 0` 及零进度建连失败）触发快速熔断，不再等待满 5~8 轮重试；下载期断连仍完整保留断点续传重试预算。
+- SteamCMD 全局队列锁的冷却改为惰性冷却（任务结束立即释放锁，仅在下一任务启动前按需补齐冷却间隔），消除重试等待叠加与安装成功后的额外阻塞。
+- 安装日志弹窗进度条改为同步展示总体安装进度，与上方「安装进度 XX%」数值一致；系统设置 SteamCMD 诊断支持按 `BSP_STEAMCMD_HTTPS_PROXY` 探测自更新入口与 Steam 目录 API。
+
+### Fixed
+
+- 修复 Linux 宿主机非容器直接以 Docker 模式运行时误拒实例目录直连挂载的问题。
+- 修复 SteamCMD 启动参数回显、`setlocale`、资源快照子行与 `Unloading Steam API` 导致的误报异常警告和阶段倒退，补充识别 `reconfiguring` 与 `preallocating` 状态。
+- 修复 Docker 版 `app-info` 版本查询未接入全局锁与容器自更新超时被拉长至 60 分钟的问题，并在 `bridge` 模式下自动将本地回环代理改写为 `host.docker.internal`。
+- 首次安装重试跳过空备份，未安装成功的异常实例跳过后台版本查询；失败诊断补采 `connection_log.txt` 与 `appinfo_log.txt` 并细化 Steam CM 超时提示。
+- `pnpm run dev:server:stop` 补充 Linux 进程与端口停服支持，本地 `dev:docker` 启动自动透传宿主机代理至 SteamCMD 容器。
+
 ## [0.24.4] - 2026-12-02
 
 ### Fixed

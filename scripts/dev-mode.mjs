@@ -7,7 +7,8 @@ import path from 'node:path'
 import process from 'node:process'
 
 const mode = process.argv[2]?.trim()
-if (mode !== 'docker' && mode !== 'native') {
+const isCliEntry = Boolean(process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename)
+if (isCliEntry && mode !== 'docker' && mode !== 'native') {
   console.error('用法：node scripts/dev-mode.mjs <docker|native>')
   process.exit(2)
 }
@@ -22,6 +23,47 @@ function setDefaultEnv(key, value) {
   }
 }
 
+function hasAnyEnv(keys) {
+  return keys.some(key => Boolean(env[key]?.trim()))
+}
+
+export function resolveContainerReachableProxy(raw) {
+  const trimmed = raw.trim()
+  if (!trimmed) {
+    return ''
+  }
+  try {
+    const parsed = new URL(trimmed)
+    if (['127.0.0.1', 'localhost', '::1', '[::1]'].includes(parsed.hostname.toLowerCase())) {
+      parsed.hostname = 'host.docker.internal'
+      return parsed.toString().replace(/\/$/, parsed.pathname === '/' && !trimmed.endsWith('/') ? '' : '/')
+    }
+    return trimmed
+  }
+  catch {
+    return trimmed
+  }
+}
+
+export function redactProxyForLog(raw) {
+  const trimmed = raw.trim()
+  if (!trimmed) {
+    return ''
+  }
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.username || parsed.password) {
+      parsed.username = ''
+      parsed.password = ''
+      return parsed.toString().replace(/\/$/, parsed.pathname === '/' && !trimmed.endsWith('/') ? '' : '/')
+    }
+    return trimmed
+  }
+  catch {
+    return trimmed
+  }
+}
+
 env.BSP_RUNTIME_MODE = mode
 setDefaultEnv('DB_PATH', `./data/dev-${mode}.sqlite`)
 setDefaultEnv('SERVER_LOG_DIR', `./logs/dev-${mode}`)
@@ -30,6 +72,27 @@ setDefaultEnv('BSP_BACKUPS_ROOT', path.join(modeRoot, 'backups'))
 setDefaultEnv('BSP_NATIVE_RUNTIME_DIR', path.join(modeRoot, 'runtime'))
 setDefaultEnv('BSP_NATIVE_UPDATE_DIR', path.join(modeRoot, 'panel-update'))
 setDefaultEnv('BSP_PLUGINS_ROOT', path.join(modeRoot, 'plugins'))
+
+if (mode === 'docker') {
+  if (!hasAnyEnv(['BSP_STEAMCMD_HTTP_PROXY', 'GSH_STEAMCMD_HTTP_PROXY'])) {
+    const hostHttpProxy = env.HTTP_PROXY?.trim() || env.http_proxy?.trim() || ''
+    if (hostHttpProxy) {
+      env.BSP_STEAMCMD_HTTP_PROXY = resolveContainerReachableProxy(hostHttpProxy)
+    }
+  }
+  if (!hasAnyEnv(['BSP_STEAMCMD_HTTPS_PROXY', 'GSH_STEAMCMD_HTTPS_PROXY'])) {
+    const hostHttpsProxy = env.HTTPS_PROXY?.trim() || env.https_proxy?.trim() || env.BSP_STEAMCMD_HTTP_PROXY?.trim() || ''
+    if (hostHttpsProxy) {
+      env.BSP_STEAMCMD_HTTPS_PROXY = resolveContainerReachableProxy(hostHttpsProxy)
+    }
+  }
+  if (!hasAnyEnv(['BSP_STEAMCMD_NO_PROXY', 'GSH_STEAMCMD_NO_PROXY'])) {
+    const hostNoProxy = env.NO_PROXY?.trim() || env.no_proxy?.trim() || ''
+    if (hostNoProxy) {
+      env.BSP_STEAMCMD_NO_PROXY = hostNoProxy
+    }
+  }
+}
 
 if (mode === 'native') {
   const userSteamcmd = path.join(os.homedir(), 'runtime', 'steamcmd', 'steamcmd.sh')
@@ -50,21 +113,30 @@ if (mode === 'native') {
   }
 }
 
-console.log(
-  `[dev-mode] mode=${env.BSP_RUNTIME_MODE} db=${env.DB_PATH} instances=${env.BSP_INSTANCES_ROOT}`
-  + (mode === 'native' ? ` steamcmd=${env.BSP_NATIVE_STEAMCMD_PATH || 'default'}` : ''),
-)
+if (isCliEntry) {
+  const steamcmdProxy = env.BSP_STEAMCMD_HTTPS_PROXY?.trim()
+    || env.GSH_STEAMCMD_HTTPS_PROXY?.trim()
+    || env.BSP_STEAMCMD_HTTP_PROXY?.trim()
+    || env.GSH_STEAMCMD_HTTP_PROXY?.trim()
+    || ''
 
-const result = spawnSync('pnpm', ['run', 'dev'], {
-  cwd: repoRoot,
-  env,
-  stdio: 'inherit',
-  shell: process.platform === 'win32',
-})
+  console.log(
+    `[dev-mode] mode=${env.BSP_RUNTIME_MODE} db=${env.DB_PATH} instances=${env.BSP_INSTANCES_ROOT}`
+    + (mode === 'native' ? ` steamcmd=${env.BSP_NATIVE_STEAMCMD_PATH || 'default'}` : '')
+    + (mode === 'docker' && steamcmdProxy ? ` steamcmdProxy=${redactProxyForLog(steamcmdProxy)}` : ''),
+  )
 
-if (result.error) {
-  console.error(`[dev-mode] 启动失败：${result.error.message}`)
-  process.exit(1)
+  const result = spawnSync('pnpm', ['run', 'dev'], {
+    cwd: repoRoot,
+    env,
+    stdio: 'inherit',
+    shell: process.platform === 'win32',
+  })
+
+  if (result.error) {
+    console.error(`[dev-mode] 启动失败：${result.error.message}`)
+    process.exit(1)
+  }
+
+  process.exit(result.status ?? 1)
 }
-
-process.exit(result.status ?? 1)

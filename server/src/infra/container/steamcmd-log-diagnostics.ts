@@ -6,10 +6,18 @@ import { pipeline } from 'node:stream/promises'
 import type Docker from 'dockerode'
 import tar from 'tar-stream'
 
-export const STEAMCMD_LOG_FILES = ['content_log.txt', 'stderr.txt', 'bootstrap_log.txt'] as const
+export const STEAMCMD_LOG_FILES = ['content_log.txt', 'connection_log.txt', 'appinfo_log.txt', 'stderr.txt', 'bootstrap_log.txt'] as const
 const MAX_TAIL_BYTES = 64 * 1024
 const MAX_ARCHIVE_BYTES = 8 * 1024 * 1024
 const COLLECTION_TIMEOUT_MS = 5000
+
+const LOG_FILE_MAX_LINES: Record<(typeof STEAMCMD_LOG_FILES)[number], number> = {
+  'content_log.txt': 80,
+  'connection_log.txt': 60,
+  'appinfo_log.txt': 60,
+  'stderr.txt': 80,
+  'bootstrap_log.txt': 80,
+}
 
 export function steamcmdLogDirectory(line: string): string | undefined {
   const value = /Logging directory:\s*['"]?(.+?)['"]?$/.exec(line)?.[1]
@@ -17,8 +25,8 @@ export function steamcmdLogDirectory(line: string): string | undefined {
   return value && path.isAbsolute(value) ? value : undefined
 }
 
-function tailLines(bytes: Buffer): string[] {
-  return bytes.toString('utf8').split(/\r?\n/).filter(line => line.trim()).slice(-80)
+function tailLines(bytes: Buffer, maxLines = 80): string[] {
+  return bytes.toString('utf8').split(/\r?\n/).filter(line => line.trim()).slice(-maxLines)
 }
 
 function appendTail(previous: Buffer, chunk: Buffer): Buffer {
@@ -83,8 +91,9 @@ export async function collectDockerSteamcmdDiagnostics(
         })
         await pipeline(archive as NodeJS.ReadableStream, counter, extract, { signal: controller.signal })
         if (!found) throw new Error('归档中没有指定的普通文件')
-        emit(`[SteamCMD 诊断] ${name}（最多 64 KiB / 80 行）`)
-        for (const line of tailLines(tail)) emit(line)
+        const maxLines = LOG_FILE_MAX_LINES[name]
+        emit(`[SteamCMD 诊断] ${name}（最多 64 KiB / ${maxLines} 行）`)
+        for (const line of tailLines(tail, maxLines)) emit(line)
       }
       catch (error) {
         emit(`[SteamCMD 诊断] ${name} 未采集：${error instanceof Error ? error.message : String(error)}`)
@@ -184,8 +193,9 @@ export class NativeSteamcmdLogDiagnostics {
           tail = tail.subarray(0, bytes)
         }
         finally { fs.closeSync(fd) }
-        emit(`[SteamCMD 诊断] ${name}（本次任务，最多 64 KiB / 80 行）`)
-        for (const line of tailLines(tail)) emit(line)
+        const maxLines = LOG_FILE_MAX_LINES[name]
+        emit(`[SteamCMD 诊断] ${name}（本次任务，最多 64 KiB / ${maxLines} 行）`)
+        for (const line of tailLines(tail, maxLines)) emit(line)
       }
       catch (error) {
         emit(`[SteamCMD 诊断] ${name} 未采集：${error instanceof Error ? error.message : String(error)}`)

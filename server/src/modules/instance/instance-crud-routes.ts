@@ -255,10 +255,11 @@ export function registerInstanceCrudRoutes(app: FastifyInstance) {
       installPercent: null,
       installLogStatus: 'running',
     })
+    const installKind = current.lastErrorPhase === 'install' || current.installLogStatus === 'cancelled' ? 'install' : 'update'
     const started = startInstallJob(app, {
       instanceId: id,
-      kind: current.lastErrorPhase === 'install' || current.installLogStatus === 'cancelled' ? 'install' : 'update',
-      backupBeforeUpdate: backupSettings.autoBackupBeforeUpdate && fs.existsSync(path.join(installPath, 'klei-storage')),
+      kind: installKind,
+      backupBeforeUpdate: installKind === 'update' && backupSettings.autoBackupBeforeUpdate && fs.existsSync(path.join(installPath, 'klei-storage')),
       appId: current.gameCode,
       instanceName: current.name,
       gamePort: current.gamePort,

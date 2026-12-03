@@ -79,7 +79,7 @@ RUN dpkg --add-architecture i386 \
     libcurl4:i386 \
     libgcc-s1 \
     libstdc++6 \
-  && install -d -m 0755 -o 1000 -g 1000 /home/steam /home/steam/steamcmd \
+  && install -d -m 0755 -o 1000 -g 1000 /home/steam /home/steam/steamcmd /home/steam/.bsp-cache \
   && curl --fail --location --retry 3 --retry-delay 2 --output /tmp/steamcmd.tar.gz "${STEAMCMD_ARCHIVE_URL}" \
   && if [ -n "${STEAMCMD_ARCHIVE_SHA256}" ]; then echo "${STEAMCMD_ARCHIVE_SHA256}  /tmp/steamcmd.tar.gz" | sha256sum --check --strict; fi \
   && tar --extract --gzip --file /tmp/steamcmd.tar.gz --directory /home/steam/steamcmd \

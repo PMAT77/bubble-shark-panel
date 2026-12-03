@@ -70,3 +70,17 @@ it('ignores diagnostic history and disposes deadlines after completion or cancel
   t.mock.timers.tick(STEAMCMD_BOOTSTRAP_TIMEOUT_MS)
   assert.equal(calls, 1)
 })
+
+it('caps bootstrap timeout when an explicit shorter bootstrap budget is supplied', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 })
+  let expired = false
+  const timeout = new SteamcmdTimeout(90_000, () => { expired = true }, 120_000)
+  timeout.observe('[  0%] Checking for available updates...')
+  t.mock.timers.tick(119_999)
+  assert.equal(expired, false)
+  t.mock.timers.tick(1)
+  assert.equal(expired, true)
+  assert.equal(timeout.expiredPhase, 'bootstrap')
+  assert.match(formatSteamcmdTimeoutMessage('bootstrap', 90_000, '容器', 120_000), /自更新超过 2 分钟/)
+  timeout.dispose()
+})

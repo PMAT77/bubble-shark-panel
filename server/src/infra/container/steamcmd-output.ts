@@ -1,4 +1,4 @@
-import { STEAMCMD_FAILURE_LINE } from './steamcmd-errors'
+import { isBenignSteamcmdLogLine, STEAMCMD_FAILURE_LINE } from './steamcmd-errors'
 
 /** app-info 是待解析的数据，不能按安装日志的尾部截断。 */
 export const STEAMCMD_APP_INFO_MAX_BYTES = 1024 * 1024
@@ -36,7 +36,7 @@ export class SteamcmdOutput {
       return
     }
     this.lines.push(line)
-    if (!this.full && STEAMCMD_FAILURE_LINE.test(line) && !line.startsWith('[SteamCMD 诊断]')) {
+    if (!this.full && STEAMCMD_FAILURE_LINE.test(line) && !line.startsWith('[SteamCMD 诊断]') && !isBenignSteamcmdLogLine(line)) {
       this.failures.push(line)
       if (this.failures.length > 20) this.failures.shift()
     }

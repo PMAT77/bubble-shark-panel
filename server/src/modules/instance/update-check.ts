@@ -6,6 +6,7 @@ import type {
   InstanceUpdateStatusItem,
 } from '../../../../shared/contracts/instance'
 import fs from 'node:fs'
+import path from 'node:path'
 import { resolveInstanceUpdateState } from '../../../../shared/instance-update-state'
 import process from 'node:process'
 import type { InstallSeedDonor } from './install-seed'
@@ -120,12 +121,20 @@ export function isUpdateCheckStale(instance: Pick<DbGameInstance, 'updateChecked
   return Date.now() - checkedAt > UPDATE_CHECK_STALE_MS
 }
 
-export function canCheckInstanceUpdate(instance: Pick<DbGameInstance, 'status' | 'nodeId'>): boolean {
+export function canCheckInstanceUpdate(
+  instance: Pick<DbGameInstance, 'status' | 'nodeId'> & Partial<Pick<DbGameInstance, 'lastErrorPhase' | 'installPath' | 'gameCode'>>,
+): boolean {
   if (instance.nodeId !== LOCAL_NODE_ID) {
     return false
   }
   if (instance.status === 'pending_install' || instance.status === 'installing') {
     return false
+  }
+  if (instance.status === 'error' && instance.lastErrorPhase === 'install' && instance.installPath && instance.gameCode) {
+    const manifestPath = path.join(instance.installPath, 'steamapps', `appmanifest_${instance.gameCode.trim()}.acf`)
+    if (!fs.existsSync(manifestPath)) {
+      return false
+    }
   }
   return true
 }

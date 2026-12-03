@@ -2,14 +2,16 @@ import type Docker from 'dockerode'
 import DockerClient from 'dockerode'
 import { resolveDockerConnectOptions } from '../docker-connect'
 import { getServerContainerConfig } from '../../shared/config/container'
-import { buildSteamcmdContainerEnv, loadSteamcmdRuntimeConfig } from '../../shared/config/steamcmd'
+import { buildSteamcmdContainerEnv, loadSteamcmdRuntimeConfig, resolveContainerProxyUrl, resolveSteamcmdCacheVolumeName } from '../../shared/config/steamcmd'
 import { decodeDockerMultiplexLogChunk } from './docker-log'
 import { redactSteamcmdLogLine, steamcmdLogSecrets, STEAMCMD_OOM_MARKER } from './steamcmd-errors'
 import { resolveSteamcmdContainerMemoryLimits } from './steamcmd-container-resources'
+import { appendSteamcmdBindMountOptions, resolveSteamcmdContainerUidGid } from './steamcmd-container-user'
+import { STEAMCMD_CACHE_CONTAINER_MOUNT, wrapSteamcmdRuntimeCacheCommand } from './steamcmd-depot-cache'
 import { SteamcmdOutput } from './steamcmd-output'
 import { collectDockerSteamcmdDiagnostics, steamcmdLogDirectory } from './steamcmd-log-diagnostics'
 import { abortable } from '../../shared/abort'
-import { SteamcmdTimeout, formatSteamcmdTimeoutMessage, type SteamcmdTimeoutPhase } from './steamcmd-timeout'
+import { STEAMCMD_BOOTSTRAP_TIMEOUT_MS, SteamcmdTimeout, formatSteamcmdTimeoutMessage, type SteamcmdTimeoutPhase } from './steamcmd-timeout'
 import { cancelQueuedSteamcmdJob } from './steamcmd-app-update-queue'
 
 export const STEAMCMD_LABEL_MANAGED = 'bsp.managed'
@@ -26,6 +28,60 @@ async function listManagedContainers(docker: Docker, options: { all?: boolean, f
 
 const activeSteamcmdInstallContainers = new Map<string, Docker.Container>()
 const cancelledSteamcmdInstallKeys = new Set<string>()
+const initializedCacheVolumes = new Set<string>()
+
+function isAnonymousOrUnauthenticatedSteamcmdCmd(cmd: string[]): boolean {
+  const loginIndex = cmd.indexOf('+login')
+  if (loginIndex < 0) {
+    return true
+  }
+  return cmd[loginIndex + 1]?.trim() === 'anonymous'
+}
+
+async function ensureSteamcmdCacheVolumeOwnership(
+  docker: Docker,
+  image: string,
+  volumeName: string,
+): Promise<void> {
+  const { uid, gid } = resolveSteamcmdContainerUidGid()
+  if (uid === 0) {
+    return
+  }
+  const cacheKey = `${volumeName}:${uid}:${gid}`
+  if (initializedCacheVolumes.has(cacheKey)) {
+    return
+  }
+  try {
+    const initContainer = await abortable(docker.createContainer({
+      Image: image,
+      User: '0:0',
+      Cmd: [
+        '/bin/sh',
+        '-ec',
+        'chown -R "$1:$2" "$3" && chmod 0755 "$3"',
+        'bsp-cache-init',
+        String(uid),
+        String(gid),
+        STEAMCMD_CACHE_CONTAINER_MOUNT,
+      ],
+      HostConfig: {
+        Binds: [appendSteamcmdBindMountOptions(`${volumeName}:${STEAMCMD_CACHE_CONTAINER_MOUNT}`)],
+        AutoRemove: true,
+      },
+    }), AbortSignal.timeout(10_000))
+    try {
+      await abortable(initContainer.start(), AbortSignal.timeout(10_000))
+      await abortable(initContainer.wait(), AbortSignal.timeout(10_000))
+      initializedCacheVolumes.add(cacheKey)
+    }
+    catch {
+      await abortable(initContainer.remove({ force: true }), AbortSignal.timeout(5_000)).catch(() => {})
+    }
+  }
+  catch {
+    // 卷初始化失败时让主任务容器的壳脚本自动降级回无缓存模式，绝不阻断安装。
+  }
+}
 
 function resolveDocker(): Docker {
   const { dockerHost } = getServerContainerConfig()
@@ -237,6 +293,8 @@ export interface SteamcmdJobSpec {
   jobId?: string
   kind?: 'app-update' | 'app-info'
   timeoutMs: number
+  bootstrapTimeoutMs?: number
+  shouldCollectDiagnostics?: (info: { ok: boolean, exitCode: number, output: string }) => boolean
   onLogLine?: (line: string) => void
   onStarted?: () => void
 }
@@ -350,11 +408,26 @@ export async function runSteamcmdJob(spec: SteamcmdJobSpec): Promise<SteamcmdJob
     labels[STEAMCMD_LABEL_JOB] = jobId
   }
 
+  const cacheVolume = resolveSteamcmdCacheVolumeName()
+  if (cacheVolume) {
+    await ensureSteamcmdCacheVolumeOwnership(docker, spec.image, cacheVolume)
+  }
+
+  const hostBinds = [
+    ...(spec.hostBinds ?? []),
+    ...(cacheVolume ? [appendSteamcmdBindMountOptions(`${cacheVolume}:${STEAMCMD_CACHE_CONTAINER_MOUNT}`)] : []),
+  ]
+  const containerCmd = cacheVolume
+    ? wrapSteamcmdRuntimeCacheCommand(spec.cmd, {
+        shareConfig: isAnonymousOrUnauthenticatedSteamcmdCmd(spec.cmd),
+      })
+    : spec.cmd
+
   const memoryLimits = resolveSteamcmdContainerMemoryLimits(
     spec.kind === 'app-info' ? 'app-info' : 'app-update',
   )
   const hostConfig: NonNullable<Docker.ContainerCreateOptions['HostConfig']> = {
-    Binds: spec.hostBinds,
+    Binds: hostBinds.length > 0 ? hostBinds : undefined,
     AutoRemove: false,
     Ulimits: [{ Name: 'nofile', Soft: 65536, Hard: 65536 }],
     ...(memoryLimits
@@ -362,11 +435,14 @@ export async function runSteamcmdJob(spec: SteamcmdJobSpec): Promise<SteamcmdJob
       : {}),
     ...(steamcmdConfig.networkMode === 'host' ? { NetworkMode: 'host' } : {}),
     ...(steamcmdConfig.networkMode !== 'host' && [steamcmdConfig.httpProxy, steamcmdConfig.httpsProxy].some(proxy => {
-      try { return new URL(proxy).hostname === 'host.docker.internal' } catch { return false }
+      try { return new URL(resolveContainerProxyUrl(proxy, steamcmdConfig.networkMode).url).hostname === 'host.docker.internal' } catch { return false }
     }) ? { ExtraHosts: ['host.docker.internal:host-gateway'] } : {}),
   }
 
   const containerEnv = buildSteamcmdContainerEnv(steamcmdConfig)
+  if (!containerEnv.some(item => item.startsWith('HOME='))) {
+    containerEnv.push('HOME=/home/steam')
+  }
 
   if (jobId && cancelledSteamcmdInstallKeys.has(jobId)) {
     cancelledSteamcmdInstallKeys.delete(jobId)
@@ -383,7 +459,7 @@ export async function runSteamcmdJob(spec: SteamcmdJobSpec): Promise<SteamcmdJob
   container = await docker.createContainer({
     name: containerName,
     Image: spec.image,
-    Cmd: spec.cmd,
+    Cmd: containerCmd,
     User: spec.user,
     // v0.2.0 统一镜像 WORKDIR=/app；显式固定 steamcmd 工作目录以兼容 uid 1000 写入需求（与旧 steamcmd-base 镜像一致）。
     WorkingDir: '/home/steam/steamcmd',
@@ -415,6 +491,11 @@ export async function runSteamcmdJob(spec: SteamcmdJobSpec): Promise<SteamcmdJob
   spec.signal?.addEventListener('abort', cancel, { once: true })
   if (spec.signal?.aborted) cancel()
 
+  const bootstrapTimeoutMs = spec.bootstrapTimeoutMs ?? (
+    kind === 'app-info'
+      ? Math.min(Math.max(spec.timeoutMs, 120_000), STEAMCMD_BOOTSTRAP_TIMEOUT_MS)
+      : STEAMCMD_BOOTSTRAP_TIMEOUT_MS
+  )
   try {
     if (!isCancelled()) {
       await abortable(container.start(), AbortSignal.any([execution.signal, AbortSignal.timeout(15_000)]))
@@ -423,7 +504,7 @@ export async function runSteamcmdJob(spec: SteamcmdJobSpec): Promise<SteamcmdJob
         timedOut = true
         execution.abort(new Error('SteamCMD 任务超时'))
         void safeKillContainer(container).catch(() => {})
-      })
+      }, bootstrapTimeoutMs)
       spec.onStarted?.()
       pushLine('SteamCMD 容器已启动')
       if (isCancelled()) await safeKillContainer(container)
@@ -460,9 +541,14 @@ export async function runSteamcmdJob(spec: SteamcmdJobSpec): Promise<SteamcmdJob
           pushLine('[SteamCMD 诊断] Docker OOM 状态未知，不能据退出码推断')
         }
         if (timedOut) {
-          pushLine(formatSteamcmdTimeoutMessage(timeout?.expiredPhase ?? 'task', spec.timeoutMs, '容器'))
+          pushLine(formatSteamcmdTimeoutMessage(timeout?.expiredPhase ?? 'task', spec.timeoutMs, '容器', bootstrapTimeoutMs))
         }
-        if (kind !== 'app-info' && (exitCode !== 0 || timedOut || oomKilled || taskFailed) && !isCancelled()) {
+        const cancelled = isCancelled()
+        const baseOk = exitCode === 0 && !timedOut && !cancelled && !oomKilled && !taskFailed && !collected.overflowed
+        const needsDiagnostics = kind !== 'app-info' && !cancelled && (
+          !baseOk || Boolean(spec.shouldCollectDiagnostics?.({ ok: baseOk, exitCode, output: collected.output }))
+        )
+        if (needsDiagnostics) {
           await abortable(collectDockerSteamcmdDiagnostics(container, logDirectory, line => {
             const text = redactSteamcmdLogLine(line, secrets)
             if (text) {

@@ -13,10 +13,12 @@ export class SteamcmdTimeout {
   private timer?: ReturnType<typeof setTimeout>
   expiredPhase?: SteamcmdTimeoutPhase
   private readonly taskTimeoutMs: number
+  private readonly bootstrapTimeoutMs: number
   private readonly expire: () => void
 
-  constructor(taskTimeoutMs: number, expire: () => void) {
+  constructor(taskTimeoutMs: number, expire: () => void, bootstrapTimeoutMs = STEAMCMD_BOOTSTRAP_TIMEOUT_MS) {
     this.taskTimeoutMs = taskTimeoutMs
+    this.bootstrapTimeoutMs = bootstrapTimeoutMs
     this.expire = expire
     this.arm(this.startedAt + taskTimeoutMs)
   }
@@ -35,7 +37,7 @@ export class SteamcmdTimeout {
     else if (this.phase !== 'bootstrap' && /Checking for (?:available updates|update on startup)|Downloading update\b|Verifying installation\b|Installing update\b|Extracting package\b|Unpacking.*update|Restarting SteamCMD\b/i.test(line)) {
       this.phase = 'bootstrap'
       // Repeated progress and SteamCMD self-restarts cannot extend this absolute deadline.
-      this.arm(this.startedAt + STEAMCMD_BOOTSTRAP_TIMEOUT_MS)
+      this.arm(this.startedAt + this.bootstrapTimeoutMs)
     }
   }
 
@@ -53,8 +55,13 @@ export class SteamcmdTimeout {
   }
 }
 
-export function formatSteamcmdTimeoutMessage(phase: SteamcmdTimeoutPhase, taskTimeoutMs: number, target: '进程' | '容器'): string {
+export function formatSteamcmdTimeoutMessage(
+  phase: SteamcmdTimeoutPhase,
+  taskTimeoutMs: number,
+  target: '进程' | '容器',
+  bootstrapTimeoutMs = STEAMCMD_BOOTSTRAP_TIMEOUT_MS,
+): string {
   return phase === 'bootstrap'
-    ? `${STEAMCMD_TIMEOUT_MARKER}: SteamCMD 自更新超过 ${formatSteamcmdTimeoutForLog(STEAMCMD_BOOTSTRAP_TIMEOUT_MS)} 上限，已终止${target}；未完成的自更新组件重试时可能重新下载`
+    ? `${STEAMCMD_TIMEOUT_MARKER}: SteamCMD 自更新超过 ${formatSteamcmdTimeoutForLog(bootstrapTimeoutMs)} 上限，已终止${target}；未完成的自更新组件重试时可能重新下载`
     : `${STEAMCMD_TIMEOUT_MARKER}: SteamCMD 任务超过 ${formatSteamcmdTimeoutForLog(taskTimeoutMs)} 上限，已终止${target}；重试时未完成内容可能重新下载`
 }

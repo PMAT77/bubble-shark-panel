@@ -12,9 +12,11 @@ export const INSTALL_PHASE_LABELS: Record<InstanceInstallProgress['phaseCode'], 
 /** 只识别有阶段含义的输出，技术诊断与孤立百分比不改变阶段。 */
 export function parseInstallLogPhase(line: string): InstanceInstallProgress['phaseCode'] | null {
   if (/^\[(?:SteamCMD 诊断|资源快照)/.test(line)) return null
-  const state = line.match(/Update state \(0x[0-9a-f]+\)\s+(downloading|verifying|validating|staging|committing)\b/i)
+  const state = line.match(/Update state \(0x[0-9a-f]+\)\s+(reconfiguring|preallocating|downloading|verifying|validating|staging|committing)\b/i)
   if (state) {
     switch (state[1].toLowerCase()) {
+      case 'reconfiguring': return 'connect'
+      case 'preallocating':
       case 'downloading': return 'download'
       case 'verifying': case 'validating': return 'verify'
       case 'staging': return 'stage'
@@ -26,7 +28,7 @@ export function parseInstallLogPhase(line: string): InstanceInstallProgress['pha
   if (/正在准备游戏运行环境镜像/.test(line)) return 'runtime'
   if (/正在复制本地游戏文件|已从实例.*复制游戏文件/.test(line)) return 'copy'
   if (/fully installed|app_update 已完成|正在准备启动文件/i.test(line)) return 'finalize'
-  if (/Connecting|Waiting for (?:client config|user info)|Loading Steam API|登录安装|账号登录重试/i.test(line)) return 'connect'
+  if (/Connecting|Waiting for (?:client config|user info)|(?<!Un)Loading Steam API|登录安装|账号登录重试/i.test(line)) return 'connect'
   if (/安装任务启动|正在启动 SteamCMD|容器已启动|Checking for available updates|Verifying installation|^\[\s*(?:\d{1,3}%|----)\]/i.test(line)) return 'prepare'
   return null
 }

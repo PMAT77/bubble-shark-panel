@@ -3,9 +3,12 @@ import { describe, it } from 'node:test'
 import {
   classifySteamcmdInstallFailure,
   formatSteamcmdAppUpdateFailureMessage,
+  isBenignSteamcmdLogLine,
   isRetriableSteamcmdInstallOutput,
   redactSteamcmdLogLine,
+  resolveSteamcmdInstallRetryBudget,
   steamcmdLogSecrets,
+  STEAMCMD_FAILURE_LINE,
   STEAMCMD_OOM_MARKER,
   sanitizeSteamcmdLogLine,
   STEAMCMD_TIMEOUT_MARKER,
@@ -115,6 +118,63 @@ describe('isRetriableSteamcmdInstallOutput', () => {
   })
 })
 
+describe('resolveSteamcmdInstallRetryBudget', () => {
+  it('stops immediately on offline startup check without download progress', () => {
+    assert.deepEqual(
+      resolveSteamcmdInstallRetryBudget('Fatal Error: Steamcmd needs to be online to update', 5),
+      { retriable: false, maxAttempts: 1, earlyStopReason: 'offline' },
+    )
+  })
+
+  it('caps zero-progress connection failures at 2 attempts and respects maxAttempts=1', () => {
+    for (const sample of ['Error: ECONNREFUSED', 'ENOTFOUND client-update.steamstatic.com', 'Could not connect to Steam']) {
+      assert.deepEqual(
+        resolveSteamcmdInstallRetryBudget(sample, 5),
+        { retriable: true, maxAttempts: 2, earlyStopReason: 'connect_failed' },
+      )
+    }
+    assert.deepEqual(
+      resolveSteamcmdInstallRetryBudget('Error: ECONNREFUSED', 1),
+      { retriable: false, maxAttempts: 1, earlyStopReason: 'connect_failed' },
+    )
+  })
+
+  it('keeps full retry budget once download progress has started', () => {
+    for (const sample of [
+      'Update state (0x61) downloading, progress: 12.5\nCould not connect',
+      'Update state (0x61) downloading, progress: 1.0\nFatal Error: Steamcmd needs to be online to update',
+    ]) {
+      assert.deepEqual(
+        resolveSteamcmdInstallRetryBudget(sample, 5),
+        { retriable: true, maxAttempts: 5 },
+      )
+    }
+  })
+
+  it('keeps full retry budget for resumable errors and 1 attempt for permanent failures', () => {
+    for (const sample of [
+      'Error! App \'343050\' state is 0x402 after update job.',
+      'Error! App \'343050\' state is 0x602 after update job.',
+      'Missing configuration',
+      `${STEAMCMD_TIMEOUT_MARKER}: app_update timeout`,
+      'HTTP error 503',
+      'CDepotDownloadMgr::BYldRequestDepotManifest(App: 343050, Depot: 343052, Manifest: 5351080740317260085, branch: ): Failed to get manifest request code, \'Access Denied\'',
+    ]) {
+      assert.deepEqual(
+        resolveSteamcmdInstallRetryBudget(sample, 5),
+        { retriable: true, maxAttempts: 5 },
+      )
+    }
+
+    for (const sample of ['Not enough disk space', 'Permission denied', 'No subscription', STEAMCMD_OOM_MARKER, 'Fatal Error: unexpected local failure']) {
+      assert.deepEqual(
+        resolveSteamcmdInstallRetryBudget(sample, 5),
+        { retriable: false, maxAttempts: 1 },
+      )
+    }
+  })
+})
+
 describe('failure evidence and redaction', () => {
   it('reports the real manifest denial from diagnostics instead of harmless bootstrap cache messages', () => {
     const denial = "[SteamCMD 诊断] CDepotDownloadMgr::BYldRequestDepotManifest(App: 343050, Depot: 343052, Manifest: 5351080740317260085, branch: ): Failed to get manifest request code, 'Access Denied'"
@@ -150,5 +210,31 @@ describe('failure evidence and redaction', () => {
     const text = redactSteamcmdLogLine('private-user private-password proxy-password https://u:p@cdn/file?token=abc&foo=ok&authKey=def', secrets)
     assert.doesNotMatch(text, /private-user|private-password|proxy-password|u:p|abc|def/)
     assert.match(text, /foo=ok/)
+  })
+
+  it('treats http error 0 as zero-progress connectivity failure and attributes CM timeouts in Missing configuration', () => {
+    assert.equal(
+      classifySteamcmdInstallFailure('Error: Download failed: http error 0 (client-update.steamstatic.com/steam_cmd_steamrt64)'),
+      'network',
+    )
+    assert.deepEqual(
+      resolveSteamcmdInstallRetryBudget('Error: Download failed: http error 0', 5),
+      { retriable: true, maxAttempts: 2, earlyStopReason: 'connect_failed' },
+    )
+    const cmMessage = formatSteamcmdAppUpdateFailureMessage({
+      appId: '343050',
+      output: "ERROR! Failed to install app '343050' (Missing configuration)\n[SteamCMD 诊断] connection_log.txt\n[SteamCMD 诊断] PingWebSocketCM timed out",
+      mode: 'anonymous',
+      hasAccountCredentials: false,
+    })
+    assert.match(cmMessage, /Steam CM 控制面连接或应用元数据拉取超时/)
+  })
+
+  it('does not treat SteamCMD cvar echoes, compat notices, or JSON timedOut fields as failure lines', () => {
+    assert.equal(STEAMCMD_FAILURE_LINE.test('"@ShutdownOnFailedCommand" = "1"'), false)
+    assert.equal(STEAMCMD_FAILURE_LINE.test('Loading Steam API...CCompatManager::UpdateInvalidPlatformTracking: ignoring k_nAppIdAll'), false)
+    assert.equal(STEAMCMD_FAILURE_LINE.test('{"ok":true,"timedOut":false}'), false)
+    assert.equal(isBenignSteamcmdLogLine('"@ShutdownOnFailedCommand" = "1"'), true)
+    assert.equal(isBenignSteamcmdLogLine('Loading Steam API...CCompatManager::UpdateInvalidPlatformTracking'), true)
   })
 })

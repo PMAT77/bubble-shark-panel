@@ -18,6 +18,7 @@ import {
   formatSteamcmdTimeoutForLog,
   formatSteamcmdDownloadRegionForLog,
   loadSteamcmdRuntimeConfig,
+  resolveContainerProxyUrl,
   resolveSteamcmdAppUpdateTimeoutMs,
   resolveSteamcmdWorkshopDownloadTimeoutMs,
 } from '../../shared/config/steamcmd'
@@ -165,7 +166,12 @@ async function runSteamcmdAppUpdateInContainerUnlocked(input: {
   const steamcmdConfig = loadSteamcmdRuntimeConfig()
   pushLine(formatSteamcmdDownloadRegionForLog(steamcmdConfig.downloadRegion))
   if (steamcmdConfig.httpProxy || steamcmdConfig.httpsProxy) {
-    pushLine('SteamCMD 代理：已配置（HTTP/HTTPS；游戏 CDN 是否走代理需实际验证）')
+    pushLine('SteamCMD 代理：已配置（覆盖自更新、目录 API 与 HTTPS 游戏/Mod CDN；Steam CM 控制面长连接直连出网）')
+    const rewritten = [steamcmdConfig.httpProxy, steamcmdConfig.httpsProxy]
+      .some(proxy => Boolean(proxy) && resolveContainerProxyUrl(proxy, steamcmdConfig.networkMode).rewrittenLoopback)
+    if (rewritten) {
+      pushLine('SteamCMD 代理提示：已将 bridge 模式下的本地回环地址自动改写为 host.docker.internal')
+    }
   }
   if (steamcmdConfig.networkMode === 'host') {
     pushLine('SteamCMD 网络模式：host')
@@ -212,6 +218,7 @@ async function runSteamcmdAppUpdateInContainerUnlocked(input: {
     jobId: input.cancelKey,
     kind: 'app-update',
     timeoutMs: appUpdateTimeoutMs,
+    shouldCollectDiagnostics: ({ ok, exitCode, output }) => !validateSteamcmdAppUpdateResult({ ok, exitCode, output }, input.hostInstallPath, input.appId).ok,
     onLogLine: input.onLogLine,
   }), input.hostInstallPath, input.appId), input)
 
@@ -360,16 +367,23 @@ export async function runSteamcmdAppInfoInContainer(appId: string): Promise<{ ok
   if (getServerContainerConfig().runtimeMode === 'native') {
     return runSteamcmdAppInfoNative(appId)
   }
+  const normalizedAppId = appId.trim()
   const { steamcmdImage } = getServerContainerConfig()
-  const result = await runSteamcmdJob({
-    image: steamcmdImage,
-    cmd: [
-      '/home/steam/steamcmd/steamcmd.sh',
-      ...buildSteamcmdAppInfoArgs(appId.trim()),
-    ],
-    kind: 'app-info',
-    timeoutMs: STEAMCMD_APP_INFO_TIMEOUT_MS,
-  })
+  const jobId = `app-info-${normalizedAppId}`
+  const result = await withSteamcmdAppUpdateLock(jobId, async () => {
+    return runSteamcmdJob({
+      image: steamcmdImage,
+      cmd: [
+        '/home/steam/steamcmd/steamcmd.sh',
+        ...buildSteamcmdAppInfoArgs(normalizedAppId),
+      ],
+      user: resolveSteamcmdContainerUser(),
+      jobId,
+      kind: 'app-info',
+      timeoutMs: STEAMCMD_APP_INFO_TIMEOUT_MS,
+      bootstrapTimeoutMs: Math.max(STEAMCMD_APP_INFO_TIMEOUT_MS, 120_000),
+    })
+  }, { kind: 'app-info' })
 
   const output = result.output
   return {

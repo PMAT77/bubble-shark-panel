@@ -97,3 +97,31 @@ for (const mode of ['sync', 'async', 'body']) {
     assert.equal(isSteamcmdAppUpdateQueued(), false)
   })
 }
+
+describe('lazy cooldown', () => {
+  it('releases the finished job immediately and enforces remaining cooldown before the next job starts', async () => {
+    try {
+      const firstStart = Date.now()
+      await withSteamcmdAppUpdateLock('first-cool', async () => {
+        process.env.BSP_STEAMCMD_INTER_JOB_COOLDOWN_MS = '80'
+      })
+      const firstElapsed = Date.now() - firstStart
+      assert.ok(firstElapsed < 50, `expected immediate release without waiting 80ms, got ${firstElapsed}ms`)
+
+      const secondStart = Date.now()
+      let secondBodyAt = 0
+      await withSteamcmdAppUpdateLock('second-cool', async () => {
+        secondBodyAt = Date.now()
+      })
+      assert.ok(secondBodyAt - secondStart >= 50, `expected second job to wait remaining cooldown, got ${secondBodyAt - secondStart}ms`)
+
+      const controller = new AbortController()
+      const aborted = withSteamcmdAppUpdateLock('aborted-cool', async () => assert.fail('must not run'), { signal: controller.signal })
+      controller.abort(new Error('cancel during cooldown'))
+      await assert.rejects(aborted, /cancel during cooldown/)
+    }
+    finally {
+      process.env.BSP_STEAMCMD_INTER_JOB_COOLDOWN_MS = '0'
+    }
+  })
+})

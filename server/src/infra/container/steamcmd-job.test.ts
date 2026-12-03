@@ -14,11 +14,14 @@ import { withSteamcmdAppUpdateLock } from './steamcmd-app-update-queue'
 import { abortable } from '../../shared/abort'
 
 const previousProxy = process.env.BSP_STEAMCMD_HTTPS_PROXY
+const previousCacheVolume = process.env.BSP_STEAMCMD_CACHE_VOLUME
 afterEach(() => {
   mock.restoreAll()
   clearSteamcmdJobCancelFlag('job-fixture')
   if (previousProxy === undefined) delete process.env.BSP_STEAMCMD_HTTPS_PROXY
   else process.env.BSP_STEAMCMD_HTTPS_PROXY = previousProxy
+  if (previousCacheVolume === undefined) delete process.env.BSP_STEAMCMD_CACHE_VOLUME
+  else process.env.BSP_STEAMCMD_CACHE_VOLUME = previousCacheVolume
 })
 
 function fakeDocker(options: { text?: string, code?: number, oom?: boolean, inspectFails?: boolean, archiveFails?: boolean, duringCreate?: () => Promise<void>, duringStart?: () => Promise<void>, timeout?: boolean, startFails?: boolean } = {}) {
@@ -98,6 +101,7 @@ it('inspects and collects diagnostics before removing containers, mapping host p
   assert.equal(result.oomKilled, false)
   assert.equal(fake.createOptions?.HostConfig?.AutoRemove, false)
   assert.deepEqual(fake.createOptions?.HostConfig?.ExtraHosts, ['host.docker.internal:host-gateway'])
+  assert.ok(fake.createOptions?.Env?.includes('HOME=/home/steam'))
   assert.ok(fake.events.indexOf('inspect') < fake.events.indexOf('archive'))
   assert.ok(fake.events.indexOf('archive') < fake.events.indexOf('remove'))
   assert.match(result.output, /0x402/)
@@ -253,4 +257,30 @@ it('splits Docker progress on carriage returns and fragmented frames without mer
   const result = await runSteamcmdJob({ image: 'fixture', cmd: ['+login', 'anonymous'], timeoutMs: 1000, onLogLine: line => received.push(line) })
   assert.equal(result.ok, true)
   for (const line of text.split(/\r\n|\r|\n/)) assert.ok(received.includes(line), line)
+})
+
+it('appends the SteamCMD runtime cache volume at the end of Binds when enabled', async () => {
+  process.env.BSP_STEAMCMD_CACHE_VOLUME = 'bsp-steamcmd-cache-test'
+  const fake = fakeDocker({ code: 0, text: 'Success!\n' })
+  const result = await runSteamcmdJob({
+    ...spec,
+    hostBinds: ['/host/game:/game'],
+  })
+  assert.equal(result.ok, true)
+  assert.equal(fake.createOptions?.HostConfig?.Binds?.[0], '/host/game:/game')
+  assert.equal(fake.createOptions?.HostConfig?.Binds?.[1], 'bsp-steamcmd-cache-test:/home/steam/.bsp-cache')
+  assert.equal(fake.createOptions?.Cmd?.[3], 'bsp-steamcmd-cache')
+  assert.equal(fake.createOptions?.Cmd?.[4], '/home/steam/.bsp-cache')
+})
+
+it('collects diagnostics before removing container when shouldCollectDiagnostics flags a zero-exit failure', async () => {
+  const fake = fakeDocker({ code: 0, text: "Logging directory: '/logs'\nSuccess!\n" })
+  const result = await runSteamcmdJob({
+    ...spec,
+    shouldCollectDiagnostics: () => true,
+  })
+  assert.equal(result.ok, true)
+  assert.ok(fake.events.indexOf('archive') >= 0)
+  assert.ok(fake.events.indexOf('archive') < fake.events.indexOf('remove'))
+  assert.match(result.output, /HTTP error 503/)
 })

@@ -21,6 +21,7 @@ const now = ref(Date.now())
 const viewportRef = ref<HTMLElement | null>(null)
 const eventsRef = ref<HTMLElement | null>(null)
 const progress = computed(() => meta.value?.progress)
+const overallProgressPercent = computed(() => progress.value?.overallPercent ?? progress.value?.percent ?? null)
 const formattedContent = computed(() => formatInstallLogForDisplay(rawContent.value))
 const percentLabel = computed(() => progress.value?.percent == null ? '' : `${Number(progress.value.percent.toFixed(2))}%`)
 const phaseLabel = computed(() => progress.value?.phase || meta.value?.phase || getInstallLogStatusLabel(meta.value?.status))
@@ -172,9 +173,9 @@ defineExpose({ stopPolling })
           安装进度 {{ progress.overallPercent }}%
         </p>
         <NProgress
-          v-if="meta?.status === 'running' && progress?.percent != null"
+          v-if="meta?.status === 'running' && overallProgressPercent != null"
           type="line"
-          :percentage="progress.percent"
+          :percentage="overallProgressPercent"
           :show-indicator="false"
           :processing="true"
         />

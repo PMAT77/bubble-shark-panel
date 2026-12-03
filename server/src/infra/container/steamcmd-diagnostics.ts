@@ -2,11 +2,13 @@ import { readBrandEnv } from '../../../../shared/brand-env'
 import fs from 'node:fs'
 import { resolveDockerStatus } from '../docker'
 import { resolveRuntimeStatus } from '../runtime'
-import { formatSteamcmdDownloadRegionForLog, loadSteamcmdRuntimeConfig } from '../../shared/config/steamcmd'
+import { steamHttpRequest, type SteamProxyConfig } from '../game-adapter/dst/steam-http'
+import { isRunningInContainer } from './steamcmd-install-bind'
+import { formatSteamcmdDownloadRegionForLog, loadSteamcmdRuntimeConfig, resolveContainerProxyUrl } from '../../shared/config/steamcmd'
 import { getServerContainerConfig } from '../../shared/config/container'
 
-const STEAMCDN_PROBE_URL = 'https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz'
-const STEAM_STORE_HOST = 'store.steampowered.com'
+const STEAMCMD_BOOTSTRAP_PROBE_URL = 'https://client-update.steamstatic.com/steam_cmd_steamrt64'
+const STEAM_DIRECTORY_PROBE_URL = 'https://api.steampowered.com/ISteamDirectory/GetCMListForConnect/v1/?cellid=0'
 
 export interface SteamcmdDiagnosticsCheck {
   id: string
@@ -30,32 +32,71 @@ export interface SteamcmdDiagnosticsResult {
   suggestions: string[]
 }
 
-async function probeSteamCdn(timeoutMs = 10_000): Promise<{ ok: boolean, message: string }> {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+function buildDiagnosticProxyConfig(
+  config: ReturnType<typeof loadSteamcmdRuntimeConfig>,
+  runtimeMode: 'docker' | 'native',
+): { proxy: SteamProxyConfig | null, rewrittenLoopback: boolean } {
+  const raw = config.httpsProxy || config.httpProxy
+  const containerProxy = resolveContainerProxyUrl(raw, runtimeMode === 'docker' ? config.networkMode : 'host')
+  if (!raw) {
+    return { proxy: null, rewrittenLoopback: false }
+  }
+  let probeUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw.trim()) ? raw.trim() : `http://${raw.trim()}`
   try {
-    const response = await fetch(STEAMCDN_PROBE_URL, {
-      method: 'HEAD',
-      signal: controller.signal,
-    })
-    if (response.ok) {
-      return { ok: true, message: `SteamCMD 安装包地址可达（面板进程探测，HTTP ${response.status}；不代表 Workshop 文件下载可用）` }
+    const parsed = new URL(probeUrl)
+    if (!isRunningInContainer() && parsed.hostname.toLowerCase() === 'host.docker.internal') {
+      parsed.hostname = '127.0.0.1'
+      probeUrl = parsed.toString()
     }
-    return { ok: false, message: `SteamCMD 安装包地址响应异常（HTTP ${response.status}）` }
+  }
+  catch {
+    // 保留原值，由请求层报错
+  }
+  const bypass = config.noProxy
+    .split(',')
+    .map(item => item.trim().toLowerCase())
+    .filter(Boolean)
+  return {
+    proxy: {
+      url: probeUrl,
+      bypass,
+      source: config.httpsProxy ? 'BSP_STEAMCMD_HTTPS_PROXY' : 'BSP_STEAMCMD_HTTP_PROXY',
+    },
+    rewrittenLoopback: runtimeMode === 'docker' && containerProxy.rewrittenLoopback,
+  }
+}
+
+async function probeSteamEndpoint(
+  label: string,
+  url: string,
+  proxy: SteamProxyConfig | null,
+  timeoutMs = 10_000,
+): Promise<{ ok: boolean, message: string }> {
+  try {
+    const response = await steamHttpRequest(url, {
+      method: 'GET',
+      timeoutMs,
+      proxy,
+    })
+    const via = proxy ? '经 SteamCMD 代理' : '面板直连'
+    if (response.status >= 200 && response.status < 300) {
+      return { ok: true, message: `${label}可达（${via}，HTTP ${response.status}；Steam CM 长连接仍直连出网）` }
+    }
+    return { ok: false, message: `${label}响应异常（${via}，HTTP ${response.status}）` }
   }
   catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    return { ok: false, message: `SteamCMD 安装包地址探测失败：${message}` }
-  }
-  finally {
-    clearTimeout(timer)
+    const via = proxy ? '经 SteamCMD 代理' : '面板直连'
+    return { ok: false, message: `${label}探测失败（${via}）：${message}` }
   }
 }
 
 function buildSuggestions(input: {
   cdnOk: boolean
+  directoryOk: boolean
   runtimeOk: boolean
   runtimeMode: 'docker' | 'native'
+  rewrittenLoopback: boolean
   config: ReturnType<typeof loadSteamcmdRuntimeConfig>
 }): string[] {
   const suggestions: string[] = []
@@ -64,9 +105,15 @@ function buildSuggestions(input: {
       ? 'systemd 用户服务管理器不可用：请确认 bsp 用户已启用 linger 且 user bus 正常。'
       : 'Docker 不可用：请确认 docker.sock 已挂载且 Docker 服务已启动。')
   }
-  if (!input.cdnOk) {
+  if (input.rewrittenLoopback) {
+    suggestions.push('检测到 bridge 模式下代理地址使用了本地回环（127.0.0.1/localhost），容器内已自动改写为 host.docker.internal；建议在配置中直接写 http://host.docker.internal:端口。')
+  }
+  if (!input.cdnOk || !input.directoryOk) {
     if (!input.config.httpsProxy && !input.config.httpProxy) {
-      suggestions.push('可配置 BSP_STEAMCMD_HTTPS_PROXY；游戏 CDN 是否走代理需实际验证。')
+      suggestions.push('可配置 BSP_STEAMCMD_HTTPS_PROXY（覆盖自更新、目录 API 与 HTTPS 游戏/Mod CDN；Steam CM 长连接直连出网）。')
+    }
+    else {
+      suggestions.push('请确认 SteamCMD 代理端口允许来自 Docker 网桥（172.17.0.0/16）的请求。')
     }
     suggestions.push('检查宿主机 DNS（建议 223.5.5.5 / 114.114.114.114）与系统时间同步（chrony）。')
     if (input.runtimeMode === 'docker' && input.config.networkMode !== 'host') {
@@ -77,7 +124,7 @@ function buildSuggestions(input: {
     suggestions.push(formatSteamcmdDownloadRegionForLog(input.config.downloadRegion))
   }
   if (suggestions.length === 0) {
-    suggestions.push('SteamCMD 安装包地址探测通过；游戏和 Workshop 内容服务器尚未验证。安装失败时请查看任务日志中的 SteamCMD 诊断。')
+    suggestions.push('SteamCMD 自更新与目录 API 探测通过；注意 Steam CM 控制面长连接直连出网，若卡在登录/获取配置请查看安装日志中的 connection_log 诊断。')
   }
   return suggestions
 }
@@ -93,10 +140,25 @@ export async function runSteamcmdDiagnostics(): Promise<SteamcmdDiagnosticsResul
   const nativeSteamcmdOk = containerConfig.runtimeMode === 'native'
     && fs.existsSync(containerConfig.nativeSteamcmdPath)
   const runtimeOk = runtimeStatus === 'running'
+  const { proxy, rewrittenLoopback } = buildDiagnosticProxyConfig(steamcmdConfig, containerConfig.runtimeMode)
 
-  const cdnProbe = isSteamcmdDiagnosticsOfflineMode()
-    ? { ok: true, message: '已跳过 SteamCMD 安装包地址探测；Workshop 文件下载尚未验证' }
-    : await probeSteamCdn()
+  const offline = isSteamcmdDiagnosticsOfflineMode()
+  const [cdnProbe, directoryProbe] = offline
+    ? [
+        { ok: true, message: '已跳过 SteamCMD 自更新入口探测' },
+        { ok: true, message: '已跳过 Steam 目录 API 探测' },
+      ]
+    : await Promise.all([
+        probeSteamEndpoint('SteamCMD 自更新入口', STEAMCMD_BOOTSTRAP_PROBE_URL, proxy),
+        probeSteamEndpoint('Steam 目录 API', STEAM_DIRECTORY_PROBE_URL, proxy),
+      ])
+
+  const proxyMessage = !proxy
+    ? '未配置 SteamCMD 代理（HTTP/HTTPS 与 CM 长连接均直连出网）'
+    : rewrittenLoopback
+      ? '已配置 SteamCMD 代理（bridge 下本地回环已自动改写为 host.docker.internal；覆盖自更新、目录 API 与 HTTPS CDN，CM 长连接直连）'
+      : '已配置 SteamCMD 代理（覆盖自更新、目录 API 与 HTTPS 游戏/Mod CDN；Steam CM 控制面长连接直连出网）'
+
   const checks: SteamcmdDiagnosticsCheck[] = [
     {
       id: 'runtime',
@@ -120,9 +182,14 @@ export async function runSteamcmdDiagnostics(): Promise<SteamcmdDiagnosticsResul
       message: cdnProbe.message,
     },
     {
-      id: 'steam_store_dns',
+      id: 'steam_directory',
+      ok: directoryProbe.ok,
+      message: directoryProbe.message,
+    },
+    {
+      id: 'proxy_config',
       ok: true,
-      message: `Steam 商店参考域名：${STEAM_STORE_HOST}（未执行 DNS 探测，不代表游戏内容服务器可达）`,
+      message: proxyMessage,
     },
     {
       id: 'download_region',
@@ -153,8 +220,10 @@ export async function runSteamcmdDiagnostics(): Promise<SteamcmdDiagnosticsResul
     },
     suggestions: buildSuggestions({
       cdnOk: cdnProbe.ok,
+      directoryOk: directoryProbe.ok,
       runtimeOk,
       runtimeMode: containerConfig.runtimeMode,
+      rewrittenLoopback,
       config: steamcmdConfig,
     }),
   }

@@ -93,6 +93,22 @@ export function resolveSteamcmdWorkshopDownloadTimeoutMs(): number {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : 10 * 60 * 1000
 }
 
+/** SteamCMD 容器运行态持久化缓存卷名（设 off/0/false/none 禁用；单测环境默认关闭） */
+export function resolveSteamcmdCacheVolumeName(): string | null {
+  const raw = readBrandEnv('BSP_STEAMCMD_CACHE_VOLUME')?.trim()
+  if (raw !== undefined && raw !== '') {
+    if (/^(?:off|0|false|none)$/i.test(raw)) {
+      return null
+    }
+    return raw
+  }
+  if (process.env.BSP_UNIT_TEST === '1') {
+    return null
+  }
+  const prefix = readBrandEnv('BSP_RESOURCE_PREFIX')?.trim() || 'bsp'
+  return `${prefix}-steamcmd-cache`
+}
+
 /** CDN jobs are timed per item after scheduling; an explicit existing limit wins. */
 export function resolveWorkshopCdnDownloadTimeoutMs(): number {
   const parsed = Number.parseInt(readBrandEnv('BSP_STEAMCMD_WORKSHOP_DOWNLOAD_TIMEOUT_MS') ?? '', 10)
@@ -109,14 +125,42 @@ export function formatSteamcmdDownloadRegionForLog(region: string): string {
     : '下载节点由 SteamCMD 自动选择'
 }
 
-/** 注入 SteamCMD 临时容器的代理环境变量。配置不代表游戏 CDN 已验证走代理。 */
+/** 将容器内不可达的回环代理地址在 bridge 模式下自动改写为 host.docker.internal，并补全 scheme */
+export function resolveContainerProxyUrl(
+  raw: string,
+  networkMode: 'bridge' | 'host' = 'bridge',
+): { url: string, rewrittenLoopback: boolean } {
+  const trimmed = raw.trim()
+  if (!trimmed) {
+    return { url: '', rewrittenLoopback: false }
+  }
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`
+  try {
+    const parsed = new URL(withScheme)
+    if (networkMode !== 'host' && ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(parsed.hostname.toLowerCase())) {
+      parsed.hostname = 'host.docker.internal'
+      return {
+        url: parsed.toString().replace(/\/$/, parsed.pathname === '/' && !withScheme.endsWith('/') ? '' : '/'),
+        rewrittenLoopback: true,
+      }
+    }
+    return { url: withScheme, rewrittenLoopback: false }
+  }
+  catch {
+    return { url: trimmed, rewrittenLoopback: false }
+  }
+}
+
+/** 注入 SteamCMD 临时容器的代理环境变量（覆盖自更新、目录 API 与 HTTPS 游戏/Mod CDN；CM 控制面长连接直连）。 */
 export function buildSteamcmdContainerEnv(config: SteamcmdRuntimeConfig = loadSteamcmdRuntimeConfig()): string[] {
   const env: string[] = []
-  if (config.httpProxy) {
-    env.push(`http_proxy=${config.httpProxy}`, `HTTP_PROXY=${config.httpProxy}`)
+  const httpProxy = resolveContainerProxyUrl(config.httpProxy, config.networkMode).url
+  const httpsProxy = resolveContainerProxyUrl(config.httpsProxy, config.networkMode).url
+  if (httpProxy) {
+    env.push(`http_proxy=${httpProxy}`, `HTTP_PROXY=${httpProxy}`)
   }
-  if (config.httpsProxy) {
-    env.push(`https_proxy=${config.httpsProxy}`, `HTTPS_PROXY=${config.httpsProxy}`)
+  if (httpsProxy) {
+    env.push(`https_proxy=${httpsProxy}`, `HTTPS_PROXY=${httpsProxy}`)
   }
   if (config.noProxy) {
     env.push(`no_proxy=${config.noProxy}`, `NO_PROXY=${config.noProxy}`)

@@ -7,13 +7,14 @@ it('preserves stage percentages and distinguishes actual SteamCMD stages', () =>
   assert.equal(parseSteamcmdProgressPercent('[ 42%] Downloading update'), 42)
   assert.equal(parseSteamcmdProgressPercent('progress: 120'), 100)
   assert.equal(parseSteamcmdProgressPercent('progress: unknown'), null)
-  for (const [state, expected] of [['downloading', 'download'], ['verifying', 'verify'], ['validating', 'verify'], ['staging', 'stage'], ['committing', 'commit']] as const) {
+  for (const [state, expected] of [['reconfiguring', 'connect'], ['preallocating', 'download'], ['downloading', 'download'], ['verifying', 'verify'], ['validating', 'verify'], ['staging', 'stage'], ['committing', 'commit']] as const) {
     assert.equal(parseInstallLogPhase(`Update state (0x61) ${state}, progress: 50`), expected)
   }
   assert.equal(parseInstallLogPhase('Connecting anonymously to Steam Public...Retrying...'), 'connect')
+  assert.equal(parseInstallLogPhase('Loading Steam API...OK'), 'connect')
   assert.equal(parseInstallLogPhase("Success! App '343050' fully installed."), 'finalize')
   assert.equal(parseInstallLogPhase('正在准备游戏运行环境镜像'), 'runtime')
-  for (const text of ['progress: 90', '[SteamCMD 诊断] Update state (0x61) downloading, progress: 20', '[资源快照] progress: 50', 'Unknown update message']) {
+  for (const text of ['progress: 90', 'Unloading Steam API...OK', '[SteamCMD 诊断] Update state (0x61) downloading, progress: 20', '[资源快照] progress: 50', 'Unknown update message']) {
     assert.equal(parseInstallLogPhase(text), null)
   }
 })

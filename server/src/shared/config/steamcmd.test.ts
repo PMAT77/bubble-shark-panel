@@ -4,6 +4,7 @@ import {
   buildSteamcmdContainerEnv,
   loadSteamcmdRuntimeConfig,
   formatSteamcmdDownloadRegionForLog,
+  resolveContainerProxyUrl,
   resolveSteamcmdAppUpdateTimeoutMs,
   resolveSteamcmdWorkshopDownloadTimeoutMs,
   resolveSteamcmdInstallMaxAttempts,
@@ -67,12 +68,21 @@ describe('loadSteamcmdRuntimeConfig', () => {
     assert.equal(resolveSteamcmdWorkshopDownloadTimeoutMs(), 600_000)
   })
 
-  it('builds proxy env for SteamCMD container', () => {
+  it('builds proxy env for SteamCMD container and rewrites loopback in bridge mode', () => {
     process.env.BSP_STEAMCMD_HTTPS_PROXY = 'http://127.0.0.1:7890'
     process.env.BSP_STEAMCMD_DOWNLOAD_REGION = 'cn'
-    const env = buildSteamcmdContainerEnv()
-    assert.ok(env.includes('https_proxy=http://127.0.0.1:7890'))
-    assert.ok(!env.some(value => value.startsWith('STEAMCMD_FORCE_DOWNLOAD_REGION=')))
+    const bridgeEnv = buildSteamcmdContainerEnv()
+    assert.ok(bridgeEnv.includes('https_proxy=http://host.docker.internal:7890'))
+    assert.ok(!bridgeEnv.some(value => value.startsWith('STEAMCMD_FORCE_DOWNLOAD_REGION=')))
+
+    process.env.BSP_STEAMCMD_NETWORK_MODE = 'host'
+    const hostEnv = buildSteamcmdContainerEnv()
+    assert.ok(hostEnv.includes('https_proxy=http://127.0.0.1:7890'))
+
+    assert.deepEqual(resolveContainerProxyUrl('127.0.0.1:7890', 'bridge'), {
+      url: 'http://host.docker.internal:7890',
+      rewrittenLoopback: true,
+    })
   })
 
   it('reads legacy region aliases only for a deprecation notice', () => {

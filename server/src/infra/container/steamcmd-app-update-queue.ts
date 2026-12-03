@@ -1,7 +1,8 @@
 import { readBrandEnv } from '../../../../shared/brand-env'
-import { abortable } from '../../shared/abort'
+import { abortable, abortableDelay } from '../../shared/abort'
 let chain: Promise<void> = Promise.resolve()
 let inFlight = 0
+let lastFinishedAt = 0
 /** 只统计会改写游戏文件的任务；只读的版本查询不能算作安装/更新占用。 */
 let fileWriteJobs = 0
 const queuedJobs = new Map<string, AbortController>()
@@ -24,10 +25,6 @@ function resolveInterJobCooldownMs(): number {
     }
   }
   return 4000
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms))
 }
 
 /** 是否有 SteamCMD 任务正在改写游戏文件（app_update / Workshop 下载）；只读版本查询不计入 */
@@ -84,6 +81,14 @@ export async function withSteamcmdAppUpdateLock<T>(
     }
     await abortable(previous, signal)
     signal?.throwIfAborted()
+    const cooldownMs = resolveInterJobCooldownMs()
+    if (cooldownMs > 0 && lastFinishedAt > 0) {
+      const remaining = cooldownMs - (Date.now() - lastFinishedAt)
+      if (remaining > 0) {
+        await abortableDelay(remaining, signal)
+        signal?.throwIfAborted()
+      }
+    }
     forgetQueuedJob()
     started = true
     return await fn()
@@ -93,8 +98,7 @@ export async function withSteamcmdAppUpdateLock<T>(
     inFlight--
     if (writesFiles) fileWriteJobs--
     if (started) {
-      const cooldownMs = resolveInterJobCooldownMs()
-      if (cooldownMs > 0) await sleep(cooldownMs)
+      lastFinishedAt = Date.now()
       release()
     }
     else {

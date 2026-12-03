@@ -79,3 +79,60 @@ it('reads a bounded UTF-8 tail and cleans up both raw log and snapshot', (t) => 
   assert.equal(readInstallLogTail(dir, 'test'), null)
   assert.equal(readInstallProgress(dir, 'test'), null)
 })
+
+it('ignores benign setlocale warnings and env var hints while keeping real failure warnings', (t) => {
+  const { writer } = fixture(t)
+  writer.appendLine("WARNING: setlocale('en_US.UTF-8') failed, using locale: 'C'. International characters may not work.")
+  writer.appendLine('SteamCMD app_update 单次超时上限: 60 分钟（BSP_STEAMCMD_APP_UPDATE_TIMEOUT_MS 可调；大体积游戏慢速下载需调高）')
+  assert.equal(writer.progress.events.some(event => event.message.includes('SteamCMD 返回异常')), false)
+
+  writer.appendLine("ERROR! Failed to install app '343050' (Missing configuration)")
+  assert.equal(writer.progress.events.some(event => event.message.includes('SteamCMD 返回异常')), true)
+
+  const { writer: timeoutWriter } = fixture(t)
+  timeoutWriter.appendLine('GSH-STEAMCMD-TIMEOUT: app_update 超过 60 分钟上限，已终止容器')
+  assert.equal(timeoutWriter.progress.events.some(event => event.message.includes('SteamCMD 返回异常')), true)
+})
+
+it('replays a clean Docker install log without false warnings or phase regressions', (t) => {
+  const { writer } = fixture(t)
+  writer.beginAttempt(1, 5, false)
+  const lines = [
+    'SteamCMD 容器已启动',
+    "WARNING: setlocale('en_US.UTF-8') failed, using locale: 'C'.",
+    '[ 0%] Checking for available updates...',
+    'Loading Steam API...CCompatManager::UpdateInvalidPlatformTracking: ignoring k_nAppIdAll',
+    '"@ShutdownOnFailedCommand" = "1"',
+    'Connecting anonymously to Steam Public...OK',
+    'Update state (0x3) reconfiguring, progress: 0.00 (0 / 0)',
+    'Update state (0x3) reconfiguring, progress: 0.00 (0 / 0)',
+    'Update state (0x11) preallocating, progress: 49.60 (2281728624 / 4600524118)',
+    'Update state (0x61) downloading, progress: 12.50 (575065514 / 4600524118)',
+    'Update state (0x81) verifying update, progress: 100.00 (4600524118 / 4600524118)',
+    'Update state (0x101) committing, progress: 100.00 (4600524118 / 4600524118)',
+    "Success! App '343050' fully installed.",
+    'Unloading Steam API...OK',
+    'SteamCMD app_update 已完成',
+    '[资源快照 steamcmd_after] 2026-12-02T15:52:10.473Z',
+    '[资源快照]   附加: {"ok":true,"exitCode":0,"cancelled":false,"timedOut":false,"oomKilled":false}',
+  ]
+  for (const line of lines) {
+    writer.appendLine(line)
+  }
+  assert.equal(writer.progress.phaseCode, 'finalize')
+  assert.equal(writer.progress.events.some(event => event.level === 'warning'), false)
+  assert.deepEqual(
+    writer.progress.events.map(event => event.message),
+    [
+      '安装任务已开始',
+      '连接 Steam',
+      '第 1/5 次尝试，匿名连接 Steam',
+      '正在获取游戏配置与文件清单…',
+      '下载游戏文件',
+      '正在预分配磁盘空间…',
+      '校验游戏文件',
+      '提交游戏文件',
+      '准备启动文件',
+    ],
+  )
+})

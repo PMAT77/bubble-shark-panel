@@ -50,3 +50,12 @@ it('keeps the principal error and timeout marker alongside bounded diagnostics',
   assert.match(output.output, /BSP-STEAMCMD-OOM/)
   assert.match(output.output, /Not enough disk space/)
 })
+
+it('filters benign cvar echoes and platform tracking notices from failure summaries', () => {
+  const output = new SteamcmdOutput(false)
+  output.push('"@ShutdownOnFailedCommand" = "1"')
+  output.push('Loading Steam API...CCompatManager::UpdateInvalidPlatformTracking: ignoring k_nAppIdAll')
+  output.push("WARNING: setlocale('en_US.UTF-8') failed, using locale: 'C'.")
+  for (let i = 0; i < 40; i++) output.push(`progress ${i}`)
+  assert.doesNotMatch(output.output, /ShutdownOnFailedCommand|UpdateInvalidPlatformTracking|setlocale/)
+})

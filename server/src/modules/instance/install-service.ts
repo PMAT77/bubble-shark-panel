@@ -528,24 +528,29 @@ async function runInstallPipeline(
     || (loginMode === 'account-fallback' && Boolean(input.steamcmdCredentials))
 
   const withRetries = (run: () => Promise<{ ok: boolean, output: string, cancelled?: boolean }>, account = false) => {
-    let attempt = 1
     const installMaxAttempts = input.maxAttempts ?? loadSteamcmdRuntimeConfig().installMaxAttempts
     return retrySteamcmdInstall({
       maxAttempts: installMaxAttempts,
       signal: installSignal(input.instanceId),
-      run: async () => {
-        logWriter.beginAttempt(attempt, installMaxAttempts, account)
+      run: async (currentAttempt, currentMaxAttempts) => {
+        logWriter.beginAttempt(currentAttempt, currentMaxAttempts, account)
         const result = await run()
         return result
       },
       isCancelled: () => isInstallCancelled(input.instanceId),
       onRetry: async (nextAttempt, maxAttempts, delayMs) => {
-        attempt = nextAttempt
-        logWriter.waitForRetry(attempt, maxAttempts, delayMs)
-        logWriter.appendLine(`Steam 更新未完成或发生临时错误，${Math.round(delayMs / 1000)} 秒后进行第 ${attempt}/${maxAttempts} 次尝试（保留下载缓存）...`)
+        logWriter.waitForRetry(nextAttempt, maxAttempts, delayMs)
+        logWriter.appendLine(`Steam 更新未完成或发生临时错误，${Math.round(delayMs / 1000)} 秒后进行第 ${nextAttempt}/${maxAttempts} 次尝试（保留下载缓存）...`)
         await updateGameInstanceRuntime(input.instanceId, {
-          lastCommand: `等待重试（${attempt}/${maxAttempts}）`, lastError: null, whereStatus: 'installing',
+          lastCommand: `等待重试（${nextAttempt}/${maxAttempts}）`, lastError: null, whereStatus: 'installing',
         })
+      },
+      onEarlyStop: ({ attempt, reason }) => {
+        const message = reason === 'offline'
+          ? '无法连接 Steam（客户端离线检查失败），已跳过剩余重试，请检查网络、DNS 或 SteamCMD 代理配置。'
+          : `连续 ${attempt} 次无法连接 Steam，已提前停止重试，请检查网络、DNS 或 SteamCMD 代理配置。`
+        logWriter.event(message, 'warning')
+        logWriter.appendLine(message)
       },
     })
   }
@@ -632,40 +637,45 @@ async function runInstallPipeline(
   }
 
   if (loginMode === 'account-fallback' && input.steamcmdCredentials) {
-    logWriter.appendLine('anonymous 失败，正在尝试账号登录重试...')
-    logWriter.event('匿名连接未完成，改用 Steam 账号重试。', 'warning')
-    const accountResult = await runAccountInstall()
-    if (accountResult?.cancelled || isInstallCancelled(input.instanceId)) {
-      await markInstallInterrupted(input.instanceId, logWriter)
+    if (anonymousResult.earlyStopReason) {
+      logWriter.appendLine('无法连接 Steam，已跳过 Steam 账号回退尝试。')
+    }
+    else {
+      logWriter.appendLine('anonymous 失败，正在尝试账号登录重试...')
+      logWriter.event('匿名连接未完成，改用 Steam 账号重试。', 'warning')
+      const accountResult = await runAccountInstall()
+      if (accountResult?.cancelled || isInstallCancelled(input.instanceId)) {
+        await markInstallInterrupted(input.instanceId, logWriter)
+        return
+      }
+      if (accountResult?.ok) {
+        await finalizeSuccessfulInstall(input, logWriter, 'account')
+        return
+      }
+      const anonymousDetail = formatSteamcmdAppUpdateFailureMessage({
+        appId: input.appId,
+        output: anonymousResult.output,
+        mode: 'anonymous',
+        hasAccountCredentials: true,
+      })
+      const accountDetail = formatSteamcmdAppUpdateFailureMessage({
+        appId: input.appId,
+        output: accountResult?.output ?? '',
+        mode: 'account',
+        hasAccountCredentials: true,
+      })
+      const combined = `安装失败。\n--- anonymous ---\n${anonymousDetail}\n--- account ---\n${accountDetail}`
+      logWriter.appendLine(combined)
+      await writeInstallLogMeta(input.instanceId, 'failed', null)
+      await updateGameInstanceRuntime(input.instanceId, {
+        status: 'error',
+        lastCommand: null,
+        lastError: displayInstallFailure(combined),
+        lastErrorPhase: 'install',
+        installPercent: null,
+      })
       return
     }
-    if (accountResult?.ok) {
-      await finalizeSuccessfulInstall(input, logWriter, 'account')
-      return
-    }
-    const anonymousDetail = formatSteamcmdAppUpdateFailureMessage({
-      appId: input.appId,
-      output: anonymousResult.output,
-      mode: 'anonymous',
-      hasAccountCredentials: true,
-    })
-    const accountDetail = formatSteamcmdAppUpdateFailureMessage({
-      appId: input.appId,
-      output: accountResult?.output ?? '',
-      mode: 'account',
-      hasAccountCredentials: true,
-    })
-    const combined = `安装失败。\n--- anonymous ---\n${anonymousDetail}\n--- account ---\n${accountDetail}`
-    logWriter.appendLine(combined)
-    await writeInstallLogMeta(input.instanceId, 'failed', null)
-    await updateGameInstanceRuntime(input.instanceId, {
-      status: 'error',
-      lastCommand: null,
-      lastError: displayInstallFailure(combined),
-      lastErrorPhase: 'install',
-      installPercent: null,
-    })
-    return
   }
 
   await logInstallResourcePhase(logWriter, input.instanceId, 'install_pipeline_failed')

@@ -1,6 +1,7 @@
-import { readBrandEnv } from '../../../../shared/brand-env'
+import fs from 'node:fs'
 import path from 'node:path'
 import type Docker from 'dockerode'
+import { readBrandEnv } from '../../../../shared/brand-env'
 
 export type SteamcmdInstallBindMode = 'direct' | 'instances-volume' | 'instances-bind'
 
@@ -36,9 +37,37 @@ export function isInstallPathUnderInstancesRoot(installPath: string, instancesRo
   return resolved === root || resolved.startsWith(`${root}${path.sep}`)
 }
 
-/** Windows 等宿主机路径必须直 bind；不得复用 panel 容器内的命名卷挂载 */
-export function shouldUseDirectHostBind(installPath: string, instancesRoot: string): boolean {
+export interface ContainerDetectionDeps {
+  existsSync?: (target: string) => boolean
+  readFileSync?: (target: string, encoding: BufferEncoding) => string
+}
+
+/** 检测 panel 当前是否运行在容器内（而非 Linux/Windows 宿主机直接运行） */
+export function isRunningInContainer(deps: ContainerDetectionDeps = {}): boolean {
+  const exists = deps.existsSync ?? fs.existsSync
+  const readFile = deps.readFileSync ?? fs.readFileSync
+  if (exists('/.dockerenv') || exists('/run/.containerenv')) {
+    return true
+  }
+  try {
+    const cgroup = readFile('/proc/1/cgroup', 'utf8')
+    return /(?:docker|containerd|kubepods|podman|lxc)/i.test(cgroup)
+  }
+  catch {
+    return false
+  }
+}
+
+/** 宿主机直接运行 panel（Windows 或 Linux dev:docker）及 instancesRoot 外部路径必须直 bind；容器内 panel 才需解析卷挂载 */
+export function shouldUseDirectHostBind(
+  installPath: string,
+  instancesRoot: string,
+  inContainer = isRunningInContainer(),
+): boolean {
   if (!isInstallPathUnderInstancesRoot(installPath, instancesRoot)) {
+    return true
+  }
+  if (!inContainer) {
     return true
   }
   if (isPosixAbsolutePath(installPath) && isPosixAbsolutePath(instancesRoot)) {
@@ -47,9 +76,14 @@ export function shouldUseDirectHostBind(installPath: string, instancesRoot: stri
   return true
 }
 
-/** panel 在容器内且 instances 为 POSIX 路径时，卷解析失败不得 fallback 到无效 direct bind */
-export function shouldRejectDirectBindFallback(installPath: string, instancesRoot: string): boolean {
-  return isPosixAbsolutePath(installPath)
+/** 仅当 panel 在容器内且 instances 为 POSIX 路径时，卷解析失败不得 fallback 到无效 direct bind */
+export function shouldRejectDirectBindFallback(
+  installPath: string,
+  instancesRoot: string,
+  inContainer = isRunningInContainer(),
+): boolean {
+  return inContainer
+    && isPosixAbsolutePath(installPath)
     && isPosixAbsolutePath(instancesRoot)
     && isInstallPathUnderInstancesRoot(installPath, instancesRoot)
 }
@@ -121,6 +155,10 @@ export function resolveHostInstanceDirFromMountSource(
   return path.join(mountSource, relativeInstanceDir)
 }
 
+export interface BindResolutionOptions {
+  inContainer?: boolean
+}
+
 /**
  * panel 在容器内通过 docker.sock 创建子容器时，不能把「仅存在于 panel 挂载命名空间」的路径
  * 当作 bind 源（Docker 会在宿主机自动 mkdir，得到空目录且 uid=0，导致 Missing file permissions）。
@@ -129,11 +167,13 @@ async function resolveInstancesRootBindPlan(
   docker: Docker,
   installPath: string,
   instancesRoot: string,
+  options: BindResolutionOptions = {},
 ): Promise<InstancesRootBindPlan> {
   const resolvedInstallPath = path.resolve(installPath)
   const normalizedRoot = normalizeDir(instancesRoot)
+  const inContainer = options.inContainer ?? isRunningInContainer()
 
-  if (shouldUseDirectHostBind(resolvedInstallPath, normalizedRoot)) {
+  if (shouldUseDirectHostBind(resolvedInstallPath, normalizedRoot, inContainer)) {
     return buildDirectBindPlan(resolvedInstallPath)
   }
 
@@ -146,7 +186,7 @@ async function resolveInstancesRootBindPlan(
     }
   }
 
-  if (shouldRejectDirectBindFallback(resolvedInstallPath, normalizedRoot)) {
+  if (shouldRejectDirectBindFallback(resolvedInstallPath, normalizedRoot, inContainer)) {
     return {
       hostBinds: [],
       containerPath: resolvedInstallPath,
@@ -166,11 +206,13 @@ export async function resolveSteamcmdInstallBind(
   docker: Docker,
   installPath: string,
   instancesRoot: string,
+  options: BindResolutionOptions = {},
 ): Promise<SteamcmdInstallBindPlan> {
   const resolvedInstallPath = path.resolve(installPath)
   const normalizedRoot = normalizeDir(instancesRoot)
+  const inContainer = options.inContainer ?? isRunningInContainer()
 
-  if (shouldUseDirectHostBind(resolvedInstallPath, normalizedRoot)) {
+  if (shouldUseDirectHostBind(resolvedInstallPath, normalizedRoot, inContainer)) {
     const direct = buildDirectBindPlan(resolvedInstallPath)
     const result: SteamcmdInstallBindPlan = {
       hostBinds: direct.hostBinds,
@@ -184,7 +226,7 @@ export async function resolveSteamcmdInstallBind(
   const relativeInstanceDir = resolveRelativeInstanceDir(resolvedInstallPath, normalizedRoot)
   const rootMount = await resolveInstancesRootMountBind(docker, normalizedRoot)
   if (!rootMount || !relativeInstanceDir) {
-    if (shouldRejectDirectBindFallback(resolvedInstallPath, normalizedRoot)) {
+    if (shouldRejectDirectBindFallback(resolvedInstallPath, normalizedRoot, inContainer)) {
       const result: SteamcmdInstallBindPlan = {
         hostBinds: [],
         containerInstallPath: STEAMCMD_CONTAINER_INSTALL_MOUNT,
@@ -236,8 +278,9 @@ export async function resolveInstanceContainerBind(
   docker: Docker,
   installPath: string,
   instancesRoot: string,
+  options: BindResolutionOptions = {},
 ): Promise<InstanceContainerBindPlan> {
-  const plan = await resolveInstancesRootBindPlan(docker, installPath, instancesRoot)
+  const plan = await resolveInstancesRootBindPlan(docker, installPath, instancesRoot, options)
   return {
     hostBinds: plan.hostBinds,
     containerGameRoot: plan.containerPath,

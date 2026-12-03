@@ -133,24 +133,24 @@ export async function buildInstallResourceSnapshot(
 export function formatResourceSnapshotLines(snapshot: ResourceSnapshot): string[] {
   const lines = [
     `[资源快照 ${snapshot.phase}] ${snapshot.timestamp}`,
-    `宿主机 MemAvailable: ${snapshot.panelMemAvailableMb ?? '?'} / ${snapshot.panelMemTotalMb ?? '?'} MiB，SwapFree: ${snapshot.panelSwapFreeMb ?? '?'} MiB`,
+    `[资源快照] 宿主机 MemAvailable: ${snapshot.panelMemAvailableMb ?? '?'} / ${snapshot.panelMemTotalMb ?? '?'} MiB，SwapFree: ${snapshot.panelSwapFreeMb ?? '?'} MiB`,
   ]
   if (snapshot.runtimeMode === 'docker') {
     lines.push(
-      `Docker 可见 MemTotal: ${snapshot.dockerMemTotalMb ?? '?'} MiB，运行中容器: ${snapshot.dockerContainersRunning ?? '?'}`,
-      `SteamCMD 子容器内存上限: ${snapshot.steamcmdMemoryLimit}，当前运行中 SteamCMD 任务: ${snapshot.steamcmdJobsRunning}`,
+      `[资源快照] Docker 可见 MemTotal: ${snapshot.dockerMemTotalMb ?? '?'} MiB，运行中容器: ${snapshot.dockerContainersRunning ?? '?'}`,
+      `[资源快照] SteamCMD 子容器内存上限: ${snapshot.steamcmdMemoryLimit}，当前运行中 SteamCMD 任务: ${snapshot.steamcmdJobsRunning}`,
     )
   }
   else {
-    lines.push('SteamCMD 直接运行在宿主机，由面板任务队列管理')
+    lines.push('[资源快照] SteamCMD 直接运行在宿主机，由面板任务队列管理')
   }
   for (const row of snapshot.containers) {
     lines.push(
-      `  - ${row.name}: ${row.memoryUsageMb ?? '?'} / ${row.memoryLimitMb ?? '?'} MiB`,
+      `[资源快照]   - ${row.name}: ${row.memoryUsageMb ?? '?'} / ${row.memoryLimitMb ?? '?'} MiB`,
     )
   }
   if (snapshot.extra && Object.keys(snapshot.extra).length > 0) {
-    lines.push(`  附加: ${JSON.stringify(snapshot.extra)}`)
+    lines.push(`[资源快照]   附加: ${JSON.stringify(snapshot.extra)}`)
   }
   return lines
 }

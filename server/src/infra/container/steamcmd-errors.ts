@@ -42,7 +42,15 @@ export const STEAMCMD_TIMEOUT_MARKER = 'GSH-STEAMCMD-TIMEOUT'
 export const STEAMCMD_OOM_MARKER = 'BSP-STEAMCMD-OOM'
 
 /** 保留可用于诊断的主错误，避免后续进度/卸载输出挤掉它。 */
-export const STEAMCMD_FAILURE_LINE = /error|failed|failure|missing|denied|timeout|timed?\s*out|invalid|no subscription|fatal|not enough disk|no space left|disk write|out of memory|BSP-STEAMCMD-OOM/i
+export const STEAMCMD_FAILURE_LINE = /\berror\b|\bfailed\b|\bfailure\b|\bmissing\b|\bdenied\b|\btimeout\b|\btimed[\s_-]+out\b|\binvalid\b|\bno subscription\b|\bfatal\b|not enough disk|no space left|disk write|out of memory|BSP-STEAMCMD-OOM/i
+
+/** SteamCMD 容器启动时的无害环境变量告警与命令行回显，含 failed/invalid 等字样但不代表安装异常。 */
+export const BENIGN_STEAMCMD_WARNING_LINE = /^(?:WARNING:\s*setlocale\(|"@\w+"\s*=)/i
+export const BENIGN_STEAMCMD_LOG_SNIPPET = /CCompatManager::UpdateInvalidPlatformTracking/i
+
+export function isBenignSteamcmdLogLine(line: string): boolean {
+  return BENIGN_STEAMCMD_WARNING_LINE.test(line) || BENIGN_STEAMCMD_LOG_SNIPPET.test(line)
+}
 
 export function findDeniedDepotManifests(output: string): Array<{ appId: string, depotId: string, manifestId: string, line: string }> {
   return output.split('\n').flatMap(line => {
@@ -84,13 +92,44 @@ export {
   resolveSteamcmdInstallRetryDelaysMs,
 } from '../../shared/config/steamcmd'
 
+export const STEAMCMD_OFFLINE_MAX_ATTEMPTS = 1
+export const STEAMCMD_CONNECTIVITY_MAX_ATTEMPTS = 2
+
+export type SteamcmdEarlyStopReason = 'offline' | 'connect_failed'
+
+export interface SteamcmdInstallRetryBudget {
+  retriable: boolean
+  maxAttempts: number
+  earlyStopReason?: SteamcmdEarlyStopReason
+}
+
+const STEAMCMD_CONNECT_FAILURE_PATTERN = /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|Could not connect|failed to connect|Unable to connect|Secure connection failed|confirm your network|network connection|HTTP (?:error[: ]*)?0\b/i
+
+function stripSteamcmdDiagnosticLines(output: string): string {
+  return sanitizeSteamcmdLogLine(output)
+    .split('\n')
+    .filter(line => !line.startsWith('[SteamCMD 诊断]'))
+    .join('\n')
+}
+
+function hasSteamcmdDownloadProgress(text: string): boolean {
+  if (/Update state \(0x[0-9a-f]+\)\s+(?:downloading|verifying|validating|staging|committing)\b/i.test(text)) {
+    return true
+  }
+  for (const match of text.matchAll(/\bprogress:\s*(\d+(?:\.\d+)?)/gi)) {
+    if (Number(match[1]) > 0) {
+      return true
+    }
+  }
+  return false
+}
+
 /**
  * 根据 SteamCMD 输出归类失败原因。
  * 明确的失败证据优先于应用状态；状态码本身不证明网络或本地文件损坏。
  */
 export function classifySteamcmdInstallFailure(output: string): SteamcmdInstallFailureKind {
-  const text = sanitizeSteamcmdLogLine(output).split('\n')
-    .filter(line => !line.startsWith('[SteamCMD 诊断]')).join('\n')
+  const text = stripSteamcmdDiagnosticLines(output)
   if (text.includes(STEAMCMD_OOM_MARKER)) {
     return 'oom'
   }
@@ -117,7 +156,7 @@ export function classifySteamcmdInstallFailure(output: string): SteamcmdInstallF
     || /ETIMEDOUT|ECONNREFUSED|ENOTFOUND|EAI_AGAIN/i.test(text)
     || /Could not connect|failed to connect|Unable to connect/i.test(text)
     || /(?:content server|CDN).*?(?:failed|unavailable|unreachable|timeout)|Secure connection failed/i.test(text)
-    || /HTTP (?:error[: ]*)?(?:429|5\d\d)\b/i.test(text)
+    || /HTTP (?:error[: ]*)?(?:0|429|5\d\d)\b/i.test(text)
   ) {
     return 'network'
   }
@@ -133,6 +172,42 @@ export function isRetriableSteamcmdInstallOutput(output: string): boolean {
   return kind === 'network' || kind === 'timeout' || kind === 'incomplete' || kind === 'manifest_denied'
 }
 
+/**
+ * 在不削弱下载期断点续传的前提下，对零进度的「连不上 Steam」错误收紧重试预算，
+ * 避免明显离线或代理不可达时反复等待 5~8 轮。
+ */
+export function resolveSteamcmdInstallRetryBudget(
+  output: string,
+  configuredMaxAttempts: number,
+): SteamcmdInstallRetryBudget {
+  const configured = Math.max(1, Math.floor(configuredMaxAttempts))
+  if (!isRetriableSteamcmdInstallOutput(output)) {
+    return { retriable: false, maxAttempts: 1 }
+  }
+
+  const text = stripSteamcmdDiagnosticLines(output)
+  const kind = classifySteamcmdInstallFailure(output)
+  if (kind === 'network' && !hasSteamcmdDownloadProgress(text)) {
+    if (/needs to be online/i.test(text)) {
+      return {
+        retriable: false,
+        maxAttempts: Math.min(configured, STEAMCMD_OFFLINE_MAX_ATTEMPTS),
+        earlyStopReason: 'offline',
+      }
+    }
+    if (STEAMCMD_CONNECT_FAILURE_PATTERN.test(text)) {
+      const maxAttempts = Math.min(configured, STEAMCMD_CONNECTIVITY_MAX_ATTEMPTS)
+      return {
+        retriable: maxAttempts > 1,
+        maxAttempts,
+        earlyStopReason: 'connect_failed',
+      }
+    }
+  }
+
+  return { retriable: true, maxAttempts: configured }
+}
+
 function extractSteamcmdFailureSnippet(output: string): string {
   const sanitized = sanitizeSteamcmdLogLine(output) || output.trim()
   if (!sanitized) {
@@ -144,7 +219,9 @@ function extractSteamcmdFailureSnippet(output: string): string {
   const fatal = [...lines].reverse().find(line => /(?:^|\s)(?:ERROR!|Fatal Error:)/i.test(line) && !line.startsWith('[SteamCMD 诊断]'))
   if (fatal) return fatal
   const errorLine = [...lines].reverse().find(line =>
-    STEAMCMD_FAILURE_LINE.test(line) && !line.startsWith('[SteamCMD 诊断]'),
+    STEAMCMD_FAILURE_LINE.test(line)
+    && !line.startsWith('[SteamCMD 诊断]')
+    && !isBenignSteamcmdLogLine(line),
   )
   if (errorLine) {
     return errorLine
@@ -170,10 +247,16 @@ export function formatSteamcmdAppUpdateFailureMessage(input: {
   }
 
   if (kind === 'disk' || kind === 'oom' || kind === 'incomplete') {
+    const hasCmOrAppInfoTimeout = kind === 'incomplete'
+      && /Missing configuration/i.test(output)
+      && /\[SteamCMD 诊断\]/.test(output)
+      && /(?:connection_log\.txt|appinfo_log\.txt|WebSocket|PingWebSocketCM|RequestAppInfo|No connection|Failed to get app info|timed?\s*out|failed to connect)/i.test(output)
     const detail = {
       disk: '磁盘空间不足或写入失败。请检查实例目录和容器存储所在磁盘。',
       oom: 'Docker 确认容器被 OOM 终止。请检查内存上限及宿主机内存。',
-      incomplete: '更新未完成，具体原因尚未确定。已保留下载缓存，请查看本次 content_log.txt 和 stderr.txt 诊断后重试。',
+      incomplete: hasCmOrAppInfoTimeout
+        ? '更新未完成（Steam CM 控制面连接或应用元数据拉取超时，已保留下载缓存；HTTP 代理不覆盖 Steam CM 长连接，请检查跨境链路或稍后重试）。'
+        : '更新未完成，具体原因尚未确定。已保留下载缓存，请查看本次 content_log.txt 和 stderr.txt 诊断后重试。',
     }[kind]
     return `SteamCMD 安装 ${input.appId} 失败：${detail}SteamCMD 输出：${failureSnippet}`
   }
@@ -221,7 +304,7 @@ export function formatSteamcmdAppUpdateFailureMessage(input: {
   if (kind === 'network') {
     return [
       `SteamCMD 安装 ${input.appId} 失败（网络或 Steam 服务不稳定）。`,
-      '请检查 Steam 内容服务器连接、DNS 和 Docker 出网；必要时配置 BSP_STEAMCMD_HTTPS_PROXY（游戏 CDN 是否走代理需实际验证）；',
+      '请检查 Steam 内容服务器连接、DNS 和 Docker 出网；必要时配置 BSP_STEAMCMD_HTTPS_PROXY（覆盖自更新、目录 API 与 HTTPS 游戏/Mod CDN；Steam CM 控制面长连接直连出网）；',
       '等待数分钟后点击「更新服务端」重试；在系统设置查看 SteamCMD 诊断；避免 dev:compose 与 dev:server 同时运行。',
       `SteamCMD 输出：${failureSnippet}`,
     ].join('')

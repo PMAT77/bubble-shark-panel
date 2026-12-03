@@ -57,6 +57,8 @@ it('streams only allowed Docker files, bounds their tails, and tolerates missing
   assert.doesNotMatch(lines.join('\n'), /DO NOT READ|current 0\n/)
   assert.match(lines.join('\n'), /current 99/)
   assert.equal(lines.filter(line => line.startsWith('current ')).length, 80)
+  assert.match(lines.join('\n'), /connection_log\.txt/)
+  assert.match(lines.join('\n'), /appinfo_log\.txt/)
   assert.match(lines.join('\n'), /stderr.txt 未采集/)
 })
 

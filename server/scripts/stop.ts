@@ -51,7 +51,12 @@ function getPort(): number {
   return 8888
 }
 
-function getPidsByPort(port: number): number[] {
+function filterSelfPids(pids: number[]): number[] {
+  const excluded = new Set([process.pid, process.ppid])
+  return [...new Set(pids)].filter(pid => Number.isInteger(pid) && pid > 0 && !excluded.has(pid))
+}
+
+function getWindowsPidsByPort(port: number): number[] {
   const output = execSync(`netstat -ano | findstr :${port}`, {
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -70,31 +75,137 @@ function getPidsByPort(port: number): number[] {
     })
     .filter((pid): pid is number => pid !== undefined)
 
-  return [...new Set(pids)]
+  return filterSelfPids(pids)
 }
 
-function getWatchPids(): number[] {
+function parseLinuxSsPids(output: string): number[] {
+  const pids: number[] = []
+  for (const match of output.matchAll(/pid=(\d+)/g)) {
+    const pid = Number.parseInt(match[1] ?? '', 10)
+    if (Number.isInteger(pid)) {
+      pids.push(pid)
+    }
+  }
+  return filterSelfPids(pids)
+}
+
+function getLinuxPidsByPort(port: number): number[] {
+  try {
+    const ssOutput = execSync(`ss -tlnp sport = :${port}`, {
+      encoding: 'utf8',
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    const ssPids = parseLinuxSsPids(ssOutput)
+    if (ssPids.length > 0) {
+      return ssPids
+    }
+  }
+  catch {
+    // 回退 lsof
+  }
+
+  try {
+    const lsofOutput = execSync(`lsof -tiTCP:${port} -sTCP:LISTEN`, {
+      encoding: 'utf8',
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    const lsofPids = lsofOutput
+      .split('\n')
+      .map(line => Number.parseInt(line.trim(), 10))
+      .filter(pid => Number.isInteger(pid))
+    return filterSelfPids(lsofPids)
+  }
+  catch {
+    return []
+  }
+}
+
+function getPidsByPort(port: number): number[] {
+  return process.platform === 'win32'
+    ? getWindowsPidsByPort(port)
+    : getLinuxPidsByPort(port)
+}
+
+function getWindowsWatchPids(): number[] {
   const output = execSync('Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like \'*./server/src/main.ts*\' } | Select-Object -ExpandProperty ProcessId', {
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe'],
     shell: 'powershell.exe',
   })
-  return output
-    .split('\n')
-    .map(item => item.trim())
-    .filter(Boolean)
-    .map(item => Number.parseInt(item, 10))
-    .filter(pid => Number.isInteger(pid))
+  return filterSelfPids(
+    output
+      .split('\n')
+      .map(item => item.trim())
+      .filter(Boolean)
+      .map(item => Number.parseInt(item, 10)),
+  )
 }
 
-function stopByPid(pid: number, reason: string) {
+function parseLinuxPsWatchPids(output: string): number[] {
+  const pids: number[] = []
+  for (const rawLine of output.split('\n')) {
+    const line = rawLine.trim()
+    if (!line) {
+      continue
+    }
+    const match = /^(\d+)\s+(.+)$/.exec(line)
+    if (!match) {
+      continue
+    }
+    const pid = Number.parseInt(match[1] ?? '', 10)
+    const args = match[2] ?? ''
+    if (args.includes('server/src/main.ts') && !args.includes('server/scripts/stop.ts')) {
+      pids.push(pid)
+    }
+  }
+  return filterSelfPids(pids)
+}
+
+function getLinuxWatchPids(): number[] {
+  const output = execSync('ps -eo pid=,args=', {
+    encoding: 'utf8',
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+  return parseLinuxPsWatchPids(output)
+}
+
+function getWatchPids(): number[] {
+  return process.platform === 'win32'
+    ? getWindowsWatchPids()
+    : getLinuxWatchPids()
+}
+
+function stopWindowsByPid(pid: number, reason: string) {
   execSync(`taskkill /PID ${pid} /T /F`, {
     stdio: 'pipe',
   })
   console.log(`[server:stop] stopped pid=${pid} (${reason})`)
 }
 
+function stopLinuxByPid(pid: number, reason: string) {
+  try {
+    process.kill(pid, 'SIGTERM')
+    console.log(`[server:stop] stopped pid=${pid} (${reason})`)
+  }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
+      console.log(`[server:stop] pid=${pid} already exited`)
+      return
+    }
+    throw error
+  }
+}
+
+function stopByPid(pid: number, reason: string) {
+  if (process.platform === 'win32') {
+    stopWindowsByPid(pid, reason)
+    return
+  }
+  stopLinuxByPid(pid, reason)
+}
+
 function main() {
+  const hasExplicitPort = Boolean(parsePort(getArgValue('port')))
   const port = getPort()
   let listeningPids: number[] = []
   let watchPids: number[] = []
@@ -106,11 +217,13 @@ function main() {
     listeningPids = []
   }
 
-  try {
-    watchPids = getWatchPids()
-  }
-  catch {
-    watchPids = []
+  if (!hasExplicitPort) {
+    try {
+      watchPids = getWatchPids()
+    }
+    catch {
+      watchPids = []
+    }
   }
 
   const targetPids = [...new Set([...listeningPids, ...watchPids])]

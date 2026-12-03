@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { instanceInstallProgressSchema, type InstanceInstallProgress } from '../../../../shared/contracts/instance'
-import { STEAMCMD_FAILURE_LINE } from '../../infra/container/steamcmd-errors'
+import { isBenignSteamcmdLogLine, STEAMCMD_FAILURE_LINE } from '../../infra/container/steamcmd-errors'
 import { formatInstallLogContent, INSTALL_PHASE_LABELS, normalizeInstallLogLine, parseInstallLogPhase, parseSteamcmdProgressPercent, summarizeInstallFailure } from './log-format'
 import { OverallInstallProgress, type InstallWork } from './overall-progress'
 
@@ -113,11 +113,24 @@ export class InstanceInstallLogWriter {
     for (const part of text.split('\n')) {
       const code = parseInstallLogPhase(part)
       if (code) {
+        if (code === 'prepare' && this.progress.phaseCode !== 'prepare') {
+          continue
+        }
         this.setPhase(code)
-        const percent = parseSteamcmdProgressPercent(part)
-        if (percent !== null) this.progress.percent = percent
+        const isTransientSubstate = /Update state \(0x[0-9a-f]+\)\s+(reconfiguring|preallocating)\b/i.exec(part)
+        if (isTransientSubstate) {
+          this.event(
+            isTransientSubstate[1].toLowerCase() === 'reconfiguring'
+              ? '正在获取游戏配置与文件清单…'
+              : '正在预分配磁盘空间…',
+          )
+        }
+        else {
+          const percent = parseSteamcmdProgressPercent(part)
+          if (percent !== null) this.progress.percent = percent
+        }
       }
-      else if (!/^\[(?:SteamCMD 诊断|资源快照)/.test(part) && STEAMCMD_FAILURE_LINE.test(part)) {
+      else if (!/^\[(?:SteamCMD 诊断|资源快照)/.test(part) && !isBenignSteamcmdLogLine(part) && STEAMCMD_FAILURE_LINE.test(part)) {
         this.event('SteamCMD 返回异常，正在处理；可展开原始日志查看详情。', 'warning')
       }
     }

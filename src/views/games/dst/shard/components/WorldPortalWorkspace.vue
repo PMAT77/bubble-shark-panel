@@ -33,6 +33,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   refresh: [clearPending?: boolean]
   observed: [list: WorldPortalList]
+  modeChange: [mode: 'maps' | 'topo']
 }>()
 
 const { auth: hasPermission } = useAppAuth()
@@ -40,6 +41,7 @@ const appAccountStore = useAppAccountStore()
 const message = useMessage()
 
 const mode = ref<'maps' | 'topo'>('maps')
+watch(mode, value => emit('modeChange', value), { immediate: true })
 const saving = ref(false)
 const pairError = ref('')
 const unpairError = ref('')
@@ -642,9 +644,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="space-y-3">
+  <div :class="mode === 'maps' ? 'flex flex-col gap-3 lg:min-h-0 lg:flex-1' : 'space-y-3'">
     <!-- 顶部路线总览卡片 -->
-    <NCard size="small">
+    <NCard size="small" class="shrink-0">
       <div class="space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap items-center gap-2">
@@ -697,7 +699,7 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- 已配对双向路线胶囊 -->
-        <div v-else-if="view.routes.length" class="flex flex-wrap gap-2" aria-label="已设定的入口路线">
+        <div v-else-if="view.routes.length" class="flex max-h-24 flex-wrap gap-2 overflow-y-auto pr-1" aria-label="已设定的入口路线">
           <div
             v-for="route in view.routes"
             :key="route.value"
@@ -740,7 +742,7 @@ onBeforeUnmount(() => {
     </NCard>
 
     <!-- 配对暂存与确认操作条（写入权限可见） -->
-    <NCard v-if="canWrite && view.worlds.length" size="small">
+    <NCard v-if="canWrite && view.worlds.length" size="small" class="shrink-0">
       <div class="space-y-2.5">
         <div class="flex flex-wrap items-center justify-between gap-3 text-xs">
           <div class="flex flex-wrap items-center gap-2">
@@ -805,7 +807,7 @@ onBeforeUnmount(() => {
     <NEmpty v-if="!reading && !view.worlds.length" size="small" description="暂无入口数据" class="py-12" />
 
     <!-- 模式 1：双地图并排点选配对 -->
-    <div v-else-if="mode === 'maps'" class="grid grid-cols-1 gap-3 lg:grid-cols-2">
+    <div v-else-if="mode === 'maps'" class="grid grid-cols-1 gap-3 lg:min-h-0 lg:flex-1 lg:grid-cols-2 lg:auto-rows-fr">
       <NCard
         v-for="panel in ([
           { side: 'left' as const, label: '出发世界', worldId: leftWorldId, world: leftWorld, accent: 'bg-primary' },
@@ -813,10 +815,12 @@ onBeforeUnmount(() => {
         ])"
         :key="panel.side"
         size="small"
+        class="flex flex-col"
+        content-class="flex min-h-0 flex-1 flex-col"
       >
-        <div class="space-y-2.5">
+        <div class="flex min-h-0 flex-1 flex-col gap-2.5">
           <!-- 世界选择器 + 入口快捷编号芯片 -->
-          <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex shrink-0 flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2">
               <span class="size-2 shrink-0 rounded-full" :class="panel.accent" />
               <NSelect
@@ -850,7 +854,7 @@ onBeforeUnmount(() => {
           <InteractiveWorldMap
             v-if="canViewMap && worldMaps[panel.worldId]?.imagePath && worldMaps[panel.worldId]?.width && worldMaps[panel.worldId]?.height"
             mode="pair-pick"
-            height-class="h-[430px]"
+            height-class="h-[min(56vh,460px)] min-h-[360px] lg:h-auto lg:min-h-[420px] lg:flex-1"
             :image-url="mapUrlFor(panel.worldId)"
             :map-width="worldMaps[panel.worldId]!.width!"
             :map-height="worldMaps[panel.worldId]!.height!"
@@ -866,7 +870,7 @@ onBeforeUnmount(() => {
           />
 
           <!-- 无地图或地图生成中：清爽的入口卡片列表 + 一键生成地图引导 -->
-          <div v-else class="flex min-h-[260px] flex-col justify-between gap-3 rounded-lg border border-dashed border-border bg-muted/15 p-3">
+          <div v-else class="flex min-h-[260px] flex-1 flex-col justify-between gap-3 rounded-lg border border-dashed border-border bg-muted/15 p-3 lg:min-h-[420px]">
             <div v-if="panel.world?.entries.length" class="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <button
                 v-for="entry in panel.world.entries"

@@ -67,7 +67,7 @@ function portalTagType(tone: string | undefined): 'success' | 'warning' | 'defau
 </script>
 
 <template>
-  <aside class="flex h-[min(68vh,620px)] min-h-[420px] flex-col overflow-hidden rounded-lg border border-border bg-card text-xs">
+  <aside class="flex flex-col overflow-hidden rounded-lg border border-border bg-card text-xs">
     <NTabs v-model:value="activeTab" type="line" size="small" justify-content="space-evenly" class="map-sidebar-tabs shrink-0 px-2">
       <NTabPane name="landmarks" :tab="`地标 (${groups.landmarks.length})`" />
       <NTabPane name="portals" :tab="`入口 (${portalLandmarks.length})`" />

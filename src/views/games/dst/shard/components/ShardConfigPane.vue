@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { FormInst, FormRules } from 'naive-ui'
 import type { CavesWorldgenPreset, ShardId } from '@/api/modules/shard'
+import { computed } from 'vue'
 import { keyboardTabProps } from '@/utils/keyboardTab'
 import { NButton, NForm, NTabPane, NTabs } from 'naive-ui'
 import ShardMapPanel from './ShardMapPanel.vue'
@@ -62,6 +63,7 @@ const emit = defineEmits<{
 }>()
 
 const formRef = ref<FormInst | null>(null)
+const isMapSubTab = computed(() => props.subTab === 'map')
 
 function validate() {
   return formRef.value?.validate()
@@ -80,6 +82,7 @@ defineExpose({
     :label-placement="props.labelPlacement"
     :label-width="props.labelWidth"
     :disabled="props.configReadOnly"
+    :class="isMapSubTab ? 'xl:flex xl:min-h-0 xl:flex-1 xl:flex-col' : ''"
   >
     <NTabs
       :value="props.subTab"
@@ -87,7 +90,7 @@ defineExpose({
       :placement="props.isNarrowViewport ? 'top' : 'left'"
       size="small"
       display-directive="show"
-      class="world-settings-tabs mt-2"
+      :class="['world-settings-tabs mt-2', isMapSubTab ? 'xl:min-h-0 xl:flex-1' : '']"
       @update:value="emit('update:subTab', $event as ShardSubTab)"
     >
       <NTabPane :tab-props="keyboardTabProps(props.subTab === 'rules')" name="rules" tab="世界规则">
@@ -125,7 +128,7 @@ defineExpose({
         />
       </NTabPane>
 
-      <NTabPane v-if="props.showMapTab" :tab-props="keyboardTabProps(props.subTab === 'map')" name="map" tab="地形图">
+      <NTabPane v-if="props.showMapTab" :tab-props="keyboardTabProps(props.subTab === 'map')" name="map" tab="地形图" :class="isMapSubTab ? 'xl:flex xl:min-h-0 xl:flex-1 xl:flex-col' : ''">
         <ShardMapPanel
           v-if="props.instanceId"
           :instance-id="props.instanceId"

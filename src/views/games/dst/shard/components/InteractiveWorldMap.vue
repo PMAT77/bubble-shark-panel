@@ -41,7 +41,7 @@ const props = withDefaults(defineProps<{
   highlightedPortalId: null,
   hasDenseLandmarks: false,
   denseVisible: false,
-  heightClass: 'h-[min(68vh,620px)] min-h-[420px]',
+  heightClass: 'h-[min(60vh,520px)] min-h-[360px]',
 })
 
 const emit = defineEmits<{
@@ -841,5 +841,12 @@ defineExpose({
 .wormhole-arc {
   stroke-dasharray: 8 6;
   animation: dashFlow 1.2s linear infinite;
+}
+
+.interactive-world-map:fullscreen {
+  height: 100% !important;
+  min-height: 100% !important;
+  border: 0;
+  border-radius: 0;
 }
 </style>

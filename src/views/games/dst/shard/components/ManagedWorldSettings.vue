@@ -33,6 +33,7 @@ const emit = defineEmits<{
   dirtyWorldsChange: [worldIds: string[]]
   'update:selectedWorldId': [worldId: string]
   openPortals: [payload: { worldId?: string, portalId?: string }]
+  tabChange: [tab: string]
 }>()
 const { auth: hasPermission } = useAppAuth()
 const router = useRouter()
@@ -53,6 +54,9 @@ watch(selected, (next) => {
   }
 })
 const tab = ref('rules')
+watch(tab, value => emit('tabChange', value), { immediate: true })
+const isMapTab = computed(() => tab.value === 'map')
+const showActionBar = computed(() => props.active && !['map', 'mods'].includes(tab.value) && hasPermission('world:write'))
 const busy = ref(false)
 const readingSeeds = ref(new Set<string>())
 const reading = computed(() => readingSeeds.value.has(selected.value))
@@ -216,27 +220,27 @@ onActivated(refreshSelectedSeed)
 </script>
 
 <template>
-  <div class="space-y-4 pb-20">
-    <div v-if="!hideWorldSelector" class="flex flex-wrap items-center gap-3">
+  <div :class="[isMapTab ? 'flex flex-col gap-4 xl:min-h-0 xl:flex-1' : 'space-y-4', showActionBar ? 'pb-20' : '']">
+    <div v-if="!hideWorldSelector" class="flex shrink-0 flex-wrap items-center gap-3">
       <label for="managed-world" class="text-sm">世界</label>
       <NSelect v-model:value="selected" :input-props="{ id: 'managed-world', 'aria-label': '世界' }" :options="options" class="w-72 max-w-full" />
       <NTag v-if="world" size="small" :bordered="false">{{ world.role === 'master' ? '主世界' : '从世界' }} · {{ world.kind === 'surface' ? '地上' : '洞穴' }}</NTag>
       <span v-if="currentState" class="text-sm">{{ currentState }}</span>
     </div>
-    <div v-else-if="world" class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+    <div v-else-if="world" class="flex shrink-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
       <span class="font-medium text-foreground">{{ worldNameLabel(world) }}</span>
       <NTag size="tiny" :bordered="false">{{ world.role === 'master' ? '主世界' : '从世界' }} · {{ world.kind === 'surface' ? '地上' : '洞穴' }}</NTag>
       <span v-if="currentState">{{ currentState }}</span>
     </div>
     <template v-if="world && draft">
-      <NAlert v-if="world.configurationIssues.length && !configurationIssueDismissed" type="warning" :bordered="false" closable @close="dismissConfigurationIssue">
+      <NAlert v-if="world.configurationIssues.length && !configurationIssueDismissed" type="warning" :bordered="false" class="shrink-0" closable @close="dismissConfigurationIssue">
         <p>此世界包含面板暂不支持安全编辑的配置，已设为只读；原配置文件保持不变。</p>
         <ul class="mt-2 list-disc space-y-1 pl-5">
           <li v-for="issue in world.configurationIssues" :key="`${issue.file}:${issue.key ?? ''}:${issue.reason}`">{{ configIssueLabel(issue) }}</li>
         </ul>
       </NAlert>
-      <NAlert v-else-if="!world.configured || !draft.preset" type="warning" :bordered="false">该世界配置缺失或预设无法识别，请先核对文件。</NAlert>
-      <NTabs v-model:value="tab" type="line" :placement="isNarrowViewport ? 'top' : 'left'" size="small" class="world-settings-tabs mt-2">
+      <NAlert v-else-if="!world.configured || !draft.preset" type="warning" :bordered="false" class="shrink-0">该世界配置缺失或预设无法识别，请先核对文件。</NAlert>
+      <NTabs v-model:value="tab" type="line" :placement="isNarrowViewport ? 'top' : 'left'" size="small" :class="['world-settings-tabs mt-2', isMapTab ? 'xl:min-h-0 xl:flex-1' : '']">
         <NTabPane :tab-props="keyboardTabProps(tab === 'rules')" name="rules" tab="世界规则">
           <ShardWorldRulesSection v-model="draft.rules" :shard="kindFor(world)" :disabled="!canWrite || busy" />
         </NTabPane>
@@ -257,7 +261,7 @@ onActivated(refreshSelectedSeed)
             <NFormItem label="Steam 主端口"><NInputNumber v-model:value="draft.steamMasterPort" :min="1" :max="65535" :disabled="!portsEditable || busy" /></NFormItem>
           </div>
         </NTabPane>
-        <NTabPane :tab-props="keyboardTabProps(tab === 'map')" name="map" tab="地形图">
+        <NTabPane :tab-props="keyboardTabProps(tab === 'map')" name="map" tab="地形图" :class="isMapTab ? 'xl:flex xl:min-h-0 xl:flex-1 xl:flex-col' : ''">
           <ShardMapPanel
             :key="world.id"
             :instance-id="data.instanceId"
@@ -271,7 +275,7 @@ onActivated(refreshSelectedSeed)
         </NTabPane>
         <NTabPane :tab-props="keyboardTabProps(tab === 'mods')" name="mods" tab="Mod"><ShardModsSection :instance-id="data.instanceId" /></NTabPane>
       </NTabs>
-      <ConfigActionBar v-if="active && !['map', 'mods'].includes(tab) && hasPermission('world:write')" :dirty="canWrite && configDirty(world.id)" :reset-dirty="dirty(world.id)" :busy="busy" :saving="busy"
+      <ConfigActionBar v-if="showActionBar" :dirty="canWrite && configDirty(world.id)" :reset-dirty="dirty(world.id)" :busy="busy" :saving="busy"
         :status-text="dirty(world.id) ? '有未保存的修改' : '已保存'" :restart-disabled="!canWrite"
         :show-restart="hasPermission('instance:lifecycle')" :restart-needed="data.instanceStatus === 'running'"
         @save="save()" @save-and-restart="saveAndRestart" @reset="drafts[world.id] = clone(saved[world.id]!)" />

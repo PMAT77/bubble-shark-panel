@@ -274,14 +274,14 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="mt-2 space-y-3">
+  <div class="flex min-h-0 flex-1 flex-col gap-3 pt-2">
     <NEmpty
       v-if="!canViewMap"
       size="small"
       description="当前账号没有「查看地形图」权限，地形图不可用"
     />
     <template v-else>
-      <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex shrink-0 flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-2">
           <NButton
             v-if="hasPermission('world.map:generate')"
@@ -313,23 +313,24 @@ onBeforeUnmount(() => {
         </NButton>
       </div>
 
-      <NAlert v-if="isLegacyMap" type="info" :bordered="false">
+      <NAlert v-if="isLegacyMap" type="info" :bordered="false" class="shrink-0">
         当前为旧版静态地图缓存；重新生成即可启用原版手绘质感底图、DST 图标筛选与虫洞/入口交互。
       </NAlert>
 
-      <NAlert v-else-if="isOrientationLegacyMap" type="info" :bordered="false">
+      <NAlert v-else-if="isOrientationLegacyMap" type="info" :bordered="false" class="shrink-0">
         当前为旧版缓存底图，重新生成可校准左右方向并补充喷气地板等新地块配色。
       </NAlert>
 
-      <NAlert v-if="state?.message" :type="state.status === 'failed' ? 'error' : 'info'" :bordered="false">
+      <NAlert v-if="state?.message" :type="state.status === 'failed' ? 'error' : 'info'" :bordered="false" class="shrink-0">
         {{ state.message }}
       </NAlert>
 
-      <NSpin :show="loading">
-        <div v-if="hasImage && state?.width && state?.height" class="flex flex-col gap-3 xl:flex-row xl:items-stretch">
-          <div class="min-w-0 flex-1">
+      <NSpin :show="loading" class="flex min-h-0 flex-1 flex-col" content-class="flex min-h-0 flex-1 flex-col">
+        <div v-if="hasImage && state?.width && state?.height" class="flex flex-col gap-3 xl:min-h-0 xl:flex-1 xl:flex-row xl:items-stretch">
+          <div class="flex min-w-0 flex-1 flex-col">
             <InteractiveWorldMap
               ref="mapCanvasRef"
+              height-class="h-[min(60vh,520px)] min-h-[360px] xl:h-auto xl:min-h-[420px] xl:flex-1"
               :image-url="imageUrl"
               :map-width="state.width"
               :map-height="state.height"
@@ -348,21 +349,22 @@ onBeforeUnmount(() => {
             />
           </div>
 
-          <ShardMapLegend
-            v-if="sidebarOpen"
-            :entries="legendEntries"
-            :landmarks="enrichedLandmarks"
-            :visible-keys="visibleKeys"
-            :legacy-mode="isLegacyMap"
-            :can-open-portals="canOpenPortals"
-            :world-name="shardLabel"
-            class="w-full xl:w-72 xl:shrink-0"
-            @toggle-key="toggleKey"
-            @apply-preset="applyPreset"
-            @hover-portal="highlightedPortalId = $event"
-            @focus-portal="focusPortal"
-            @open-portals="emit('open-portals', { worldId: worldId ?? shard, portalId: $event })"
-          />
+          <div v-if="sidebarOpen" class="w-full xl:relative xl:w-72 xl:shrink-0">
+            <ShardMapLegend
+              :entries="legendEntries"
+              :landmarks="enrichedLandmarks"
+              :visible-keys="visibleKeys"
+              :legacy-mode="isLegacyMap"
+              :can-open-portals="canOpenPortals"
+              :world-name="shardLabel"
+              class="h-[min(52vh,440px)] min-h-[320px] xl:absolute xl:inset-0 xl:h-auto xl:min-h-0"
+              @toggle-key="toggleKey"
+              @apply-preset="applyPreset"
+              @hover-portal="highlightedPortalId = $event"
+              @focus-portal="focusPortal"
+              @open-portals="emit('open-portals', { worldId: worldId ?? shard, portalId: $event })"
+            />
+          </div>
         </div>
 
         <NEmpty

@@ -184,4 +184,21 @@ describe('InteractiveWorldMap', () => {
     expect(pins).toHaveLength(1)
     expect(pins[0]!.text()).toContain('#1 ↔ 地上2 #1')
   })
+
+  it('支持透传自定义 heightClass 控制画布高度', () => {
+    const wrapper = mount(InteractiveWorldMap, {
+      props: {
+        imageUrl: '',
+        mapWidth: 400,
+        mapHeight: 400,
+        landmarks: [],
+        heightClass: 'h-[min(60vh,520px)] xl:flex-1 xl:min-h-[420px]',
+      },
+      global: { stubs: { FaIcon: true } },
+    })
+
+    const stage = wrapper.find('.interactive-world-map')
+    expect(stage.classes()).toContain('xl:flex-1')
+    expect(stage.classes()).toContain('xl:min-h-[420px]')
+  })
 })

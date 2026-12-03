@@ -89,6 +89,8 @@ const managedDirty = ref(false)
 const managedDirtyWorlds = ref<Set<string>>(new Set())
 const selectedManagedWorldId = ref('')
 const managedViewMode = ref<'world' | 'portals'>('world')
+const managedActiveTab = ref('rules')
+const portalWorkspaceMode = ref<'maps' | 'topo'>('maps')
 const portalList = ref<WorldPortalList | null>(null)
 const portalsReading = ref(false)
 const portalsError = ref('')
@@ -178,6 +180,21 @@ const currentConfigDirty = computed(() => shardDirty(currentShardId.value, true)
 const showSaveBar = computed(() => mainTab.value !== 'mods'
   && (mainTab.value !== 'caves' || (clusterShardEnabled.value && cavesSubTab.value !== 'map'))
   && (mainTab.value !== 'surface' || surfaceSubTab.value !== 'map'))
+
+const isPortalMapsFillActive = computed(() =>
+  Boolean(managedConfig.value && registryView.value && managedViewMode.value === 'portals' && portalWorkspaceMode.value === 'maps'),
+)
+
+const isSingleMapFillActive = computed(() => {
+  if (managedConfig.value && registryView.value) {
+    return managedViewMode.value === 'world' && managedActiveTab.value === 'map'
+  }
+  if (!managedConfig.value && shardList.value) {
+    return (mainTab.value === 'surface' && surfaceSubTab.value === 'map')
+      || (mainTab.value === 'caves' && clusterShardEnabled.value && cavesSubTab.value === 'map')
+  }
+  return false
+})
 
 const {
   readingShards,
@@ -552,6 +569,8 @@ watch(instanceId, (id) => {
     managedDirtyWorlds.value = new Set()
     selectedManagedWorldId.value = ''
     managedViewMode.value = 'world'
+    managedActiveTab.value = 'rules'
+    portalWorkspaceMode.value = 'maps'
     portalList.value = null
     portalsError.value = ''
     portalFocus.value = null
@@ -576,7 +595,15 @@ onActivated(() => {
 </script>
 
 <template>
-  <FaPageMain class="dst-world-settings">
+  <FaPageMain
+    :class="[
+      'dst-world-settings',
+      {
+        'dst-world-settings--portal-fill': isPortalMapsFillActive,
+        'dst-world-settings--map-fill': isSingleMapFillActive,
+      },
+    ]"
+  >
     <template #title>
       <div class="flex flex-wrap items-center justify-between gap-4">
         <h1 class="text-lg font-semibold">
@@ -592,6 +619,7 @@ onActivated(() => {
     <WorldStripHeader
       v-if="registryView && (registryView.source === 'manifest' || shardList)"
       :key="`management-${instanceId}`"
+      class="shrink-0"
       :registry="registryView"
       :status="(managedConfig ?? shardList)?.instanceStatus"
       :dirty="formDirty"
@@ -605,7 +633,7 @@ onActivated(() => {
 
     <template v-if="managedConfig && registryView">
       <!-- 多世界清单模式：平级主视角切换（单世界配置与地图 / 多世界入口配对） -->
-      <div class="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
+      <div class="mb-4 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
         <div class="inline-flex items-center gap-1 rounded-lg border border-border bg-card p-1">
           <NButton
             size="small"
@@ -646,7 +674,7 @@ onActivated(() => {
       </div>
 
       <!-- 用 v-show 保留逐世界草稿与地图视口状态 -->
-      <div v-show="managedViewMode === 'world'">
+      <div v-show="managedViewMode === 'world'" :class="isSingleMapFillActive ? 'xl:flex xl:min-h-0 xl:flex-1 xl:flex-col' : ''">
         <ManagedWorldSettings
           :key="instanceId"
           v-model:selected-world-id="selectedManagedWorldId"
@@ -657,6 +685,7 @@ onActivated(() => {
           @dirty-change="managedDirty = $event"
           @dirty-worlds-change="managedDirtyWorlds = new Set($event)"
           @open-portals="openPortalWorkspace"
+          @tab-change="managedActiveTab = $event"
         />
       </div>
 
@@ -670,6 +699,7 @@ onActivated(() => {
         :initial-focus="portalFocus"
         @refresh="refreshPortals()"
         @observed="portalList = $event"
+        @mode-change="portalWorkspaceMode = $event"
       />
     </template>
     <NSpin v-else-if="loading && !shardList" size="large" class="block mx-auto my-8" />
@@ -689,15 +719,15 @@ onActivated(() => {
         </template>
       </NEmpty>
 
-      <div v-else class="space-y-4">
-        <NAlert v-if="configAlerts.warnings.length" type="warning" title="需要处理" class="mb-2">
+      <div v-else :class="isSingleMapFillActive ? 'flex flex-col gap-4 xl:min-h-0 xl:flex-1' : 'space-y-4'">
+        <NAlert v-if="configAlerts.warnings.length" type="warning" title="需要处理" class="mb-2 shrink-0">
           <ul class="list-disc pl-4 space-y-1">
             <li v-for="(w, i) in configAlerts.warnings" :key="`w-${i}`">
               {{ w }}
             </li>
           </ul>
         </NAlert>
-        <div class="flex flex-wrap items-center gap-3 text-sm">
+        <div class="flex shrink-0 flex-wrap items-center gap-3 text-sm">
           <NTag :type="shardList.clusterShardEnabled ? 'info' : 'default'" size="small" :bordered="false">
             {{ shardList.clusterShardEnabled ? '洞穴已开启' : '洞穴未开启' }}
           </NTag>
@@ -708,7 +738,14 @@ onActivated(() => {
           </NButton>
         </div>
 
-        <NTabs v-model:value="mainTab" type="card" animated>
+        <NTabs
+          v-model:value="mainTab"
+          type="card"
+          animated
+          :class="isSingleMapFillActive ? 'xl:flex xl:min-h-0 xl:flex-1 xl:flex-col' : ''"
+          :pane-wrapper-class="isSingleMapFillActive ? 'xl:flex xl:min-h-0 xl:flex-1 xl:flex-col' : undefined"
+          :pane-class="isSingleMapFillActive ? 'xl:flex xl:min-h-0 xl:flex-1 xl:flex-col' : undefined"
+        >
           <NTabPane :tab-props="keyboardTabProps(mainTab === 'surface')" name="surface">
             <template #tab>
               <span class="inline-flex items-center gap-2">
@@ -868,5 +905,45 @@ onActivated(() => {
 <style scoped>
 .dst-world-settings :deep(.world-settings-tabs.n-tabs--left > .n-tab-pane) {
   padding-inline-start: 1rem;
+}
+
+@media (min-width: 1024px) {
+  .dst-world-settings--portal-fill {
+    min-height: calc(
+      var(--g-main-content-height)
+      - var(--g-main-container-padding-top, 0px)
+      - var(--g-main-container-padding-bottom, 0px)
+      - var(--g-slots-layout-bottom-height, 0px)
+      - 2rem
+    );
+  }
+
+  .dst-world-settings--portal-fill > :deep(.group\/pagemain) {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    height: auto;
+    min-height: 0;
+  }
+}
+
+@media (min-width: 1280px) {
+  .dst-world-settings--map-fill {
+    min-height: calc(
+      var(--g-main-content-height)
+      - var(--g-main-container-padding-top, 0px)
+      - var(--g-main-container-padding-bottom, 0px)
+      - var(--g-slots-layout-bottom-height, 0px)
+      - 2rem
+    );
+  }
+
+  .dst-world-settings--map-fill > :deep(.group\/pagemain) {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    height: auto;
+    min-height: 0;
+  }
 }
 </style>

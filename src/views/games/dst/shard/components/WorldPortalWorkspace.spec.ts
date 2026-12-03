@@ -285,4 +285,62 @@ describe('WorldPortalWorkspace', () => {
     expect(topoRegion.findAll('svg g path[stroke-linecap="round"]')).toHaveLength(1)
     expect(topoRegion.findAll('path[marker-end="url(#topo-oneway-arrow)"]')).toHaveLength(1)
   })
+
+  it('双地图模式使用自适应弹性高度与限高路线区，并同步派发 modeChange', async () => {
+    const account = useAppAccountStore()
+    account.permissions = ['world:read', 'world:write', 'world.map:read']
+    account.token = 'tok'
+
+    vi.spyOn(apiMap, 'getWorldMap').mockImplementation(async (_instId, worldId) => ({
+      data: {
+        instanceId: 'inst-1',
+        shard: null,
+        worldId,
+        status: 'ready',
+        exportedAt: '2026-12-02T00:00:00Z',
+        imagePath: `/maps/${worldId}.png`,
+        width: 425,
+        height: 425,
+        renderScale: 2,
+        seed: '12345',
+        landmarkCount: 10,
+        legend: [],
+        filledRatio: 1,
+        ageSeconds: 10,
+        message: null,
+        renderVersion: 3,
+      },
+    }))
+
+    const wrapper = mount(WorldPortalWorkspace, {
+      props: {
+        instanceId: 'inst-1',
+        registry,
+        portalList,
+        reading: false,
+        error: '',
+      },
+      global: { stubs: { FaIcon: true } },
+    })
+    await flushPromises()
+
+    expect(wrapper.emitted('modeChange')).toEqual([['maps']])
+
+    const routesBox = wrapper.find('[aria-label="已设定的入口路线"]')
+    expect(routesBox.exists()).toBe(true)
+    expect(routesBox.classes()).toContain('max-h-24')
+    expect(routesBox.classes()).toContain('overflow-y-auto')
+
+    const maps = wrapper.findAll('.interactive-world-map')
+    expect(maps).toHaveLength(2)
+    for (const mapEl of maps) {
+      expect(mapEl.classes()).toContain('lg:flex-1')
+      expect(mapEl.classes()).toContain('lg:min-h-[420px]')
+      expect(mapEl.classes()).not.toContain('h-[430px]')
+    }
+
+    const topoBtn = wrapper.findAll('button').find(btn => btn.text().includes('分列连线拓扑'))!
+    await topoBtn.trigger('click')
+    expect(wrapper.emitted('modeChange')).toEqual([['maps'], ['topo']])
+  })
 })

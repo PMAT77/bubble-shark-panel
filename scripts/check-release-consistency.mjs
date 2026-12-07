@@ -14,6 +14,7 @@ const requiredReferences = new Map([
   ['package.json', [`"version": "${version}"`]],
   ['scripts/install.linux.sh', [`PANEL_IMAGE_TAG:-${tag}`]],
   ['docker-compose.yml', [unifiedImage]],
+  ['docker-compose.nas.yml', [unifiedImage]],
   ['docker-compose.dev.yml', [unifiedImage]],
   ['panel.env.example', [unifiedImage]],
   ['server/src/shared/config/index.ts', [unifiedImage]],
@@ -22,6 +23,7 @@ const requiredReferences = new Map([
   ['server/scripts/ensure-steamcmd-image.ts', [unifiedImage]],
   ['README.md', [tag]],
   ['docs/install-docker.md', [tag]],
+  ['docs/install-nas.md', [tag]],
   ['docs/reference.md', [unifiedImage]],
   // SECURITY.md 的「验证发布包」一节给出的是 releases/download/<tag>/install-<tag>.sh：
   // 不在清单里时它会静默停在旧版本，用户照着下载到的是上一个 Release
@@ -53,6 +55,7 @@ const imageTagScanTargets = [
     'scripts/install-linux-smoke.sh',
     'README.md',
     'docs/install-docker.md',
+    'docs/install-nas.md',
     'docs/reference.md',
   ]),
 ]

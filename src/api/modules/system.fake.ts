@@ -10,7 +10,7 @@ let panelSettings = {
 }
 
 const panelUpdateStatus = {
-  runtimeMode: 'docker' as const,
+  runtimeMode: 'docker' as 'docker' | 'native' | 'embedded',
   image: {
     image: 'ghcr.io/pmat77/bubblesharkpanel:v0.2.0',
     tag: 'latest',
@@ -227,5 +227,20 @@ export default defineFakeRoute([
         },
       }
     },
+  },
+  {
+    url: '/fake/api/meta/runtime',
+    method: 'get',
+    response: () => ({
+      error: '',
+      status: 1,
+      data: {
+        runtimeMode: 'docker',
+        runtimeStatus: 'running',
+        dockerStatus: 'running',
+        steamcmdReady: true,
+        steamcmdImageReady: true,
+      },
+    }),
   },
 ])

@@ -1,13 +1,13 @@
 import { readBrandEnv } from '../../../../shared/brand-env'
 import type { HostMemoryPressureData } from '../../../../shared/contracts/host-memory-pressure'
 import type { SwapAdvice } from '../../../../shared/contracts/instance-resources'
+import { loadServerConfig, type RuntimeMode } from '../../shared/config'
+import { readEffectiveMemoryReading } from '../../shared/container-memory'
 import {
-  kbToMb,
   parseMeminfoValueKb,
   readHostMemoryAvailableMb,
   readHostMemoryTotalMb,
   readHostSwapFreeMb,
-  readProcMeminfoKb,
 } from '../../shared/proc-meminfo'
 import { resolveDstContainerResourceLimits } from './dst-container-resources'
 import { resolveSteamcmdContainerMemoryCapMb } from './steamcmd-container-resources'
@@ -53,13 +53,14 @@ export interface HostMemoryReading {
   poolAvailableMb?: number | null
 }
 
-/** 读取真实 /proc/meminfo；无 /proc 的环境（Windows 原生）返回 null 字段 */
+/** 读取真实 /proc/meminfo 并结合容器 cgroup 限额；无 /proc 的环境返回 null 字段 */
 export function readHostMemoryReading(): HostMemoryReading {
+  const effective = readEffectiveMemoryReading()
   return {
-    availableMb: kbToMb(readProcMeminfoKb('MemAvailable')),
-    totalMb: kbToMb(readProcMeminfoKb('MemTotal')),
-    swapFreeMb: kbToMb(readProcMeminfoKb('SwapFree')),
-    swapTotalMb: kbToMb(readProcMeminfoKb('SwapTotal')),
+    availableMb: effective.availableMb,
+    totalMb: effective.totalMb,
+    swapFreeMb: effective.swapFreeMb,
+    swapTotalMb: effective.swapTotalMb,
   }
 }
 
@@ -216,8 +217,25 @@ export type HostMemoryPressureFailure = {
 }
 
 export type HostMemoryPressureResult =
-  | { ok: true, availableMb: number | null, requiredMb: number }
+  | { ok: true, availableMb: number | null, requiredMb: number, warning?: HostMemoryPressureFailure }
   | HostMemoryPressureFailure
+
+function resolveRuntimeModeSafe(): RuntimeMode {
+  try {
+    return loadServerConfig().runtimeMode
+  }
+  catch {
+    return 'docker'
+  }
+}
+
+/** embedded 模式下默认软化内存守卫为仅告警；用户显式设正整数 BSP_HOST_MIN_AVAILABLE_MB 时恢复硬拦截。 */
+export function isSoftMemoryGuardMode(runtimeMode: RuntimeMode = resolveRuntimeModeSafe()): boolean {
+  if (runtimeMode !== 'embedded') {
+    return false
+  }
+  return parsePositiveMbEnv('BSP_HOST_MIN_AVAILABLE_MB') === undefined
+}
 
 function buildHostMemoryPressureFailure(
   availableMb: number,
@@ -227,8 +245,10 @@ function buildHostMemoryPressureFailure(
   swapFreeMb: number | null,
   swapTotalMb: number | null,
   context: DstStartMemoryContext,
+  runtimeMode: RuntimeMode = resolveRuntimeModeSafe(),
 ): HostMemoryPressureFailure {
   const totalHint = totalMb ? `（总内存约 ${totalMb} MiB）` : ''
+  const isEmbedded = runtimeMode === 'embedded'
   const advice = buildHostSwapAdvice({ availableMb, totalMb, swapFreeMb, swapTotalMb }, requiredMb)
   const swapState = advice.state
   const swapHint = swapState === 'unknown'
@@ -239,26 +259,34 @@ function buildHostMemoryPressureFailure(
         ? `，缓存区已用满（共 ${swapTotalMb} MiB）`
         : `，可用缓存区约 ${swapFreeMb} MiB`
   const explanationLines = [
-    '说明：安装/启动按典型峰值估算，并非按容器上限占满内存。',
+    '说明：安装/启动按典型峰值估算，并非按上限占满内存。',
     ...(capMb ? [`当前启动分片的内存硬上限为 ${capMb} MiB（非预留占用）。`] : []),
     ...(context.modCount !== undefined
       ? [`本次启动按 ${context.shardCount ?? 1} 个分片、${context.modCount} 个启用中的 Mod 估算单分片峰值。`]
       : []),
   ]
+  const step1 = isEmbedded
+    ? '1. 在 NAS Docker 管理界面检查容器内存上限并适当调高，或为 NAS 主机补充交换空间'
+    : `1. ${advice.message}${advice.command ? `\n   ${advice.command}` : ''}`
+  const tailHint = isEmbedded
+    ? '如需开启硬拦截可在容器环境变量设置 BSP_HOST_MIN_AVAILABLE_MB（当前单容器模式默认仅告警不拦截）。'
+    : '若确需强制执行：在 panel.env 设置 BSP_HOST_MIN_AVAILABLE_MB=0 可关闭内存守卫（小内存机慎用，可能触发 OOM）。'
   const detail = [
     `当前可用约 ${availableMb} MiB${swapHint}，本操作建议至少 ${requiredMb} MiB${totalHint}。`,
     '',
     ...explanationLines,
     '',
     '建议：',
-    `1. ${advice.message}${advice.command ? `\n   ${advice.command}` : ''}`,
+    step1,
     '2. 关闭洞穴分片，减少同机运行的游戏进程与总占用',
     '3. 在「世界设置 → 模组」减少订阅的 Mod，优先检查大型 Mod 的实际占用',
     '4. 停止其他正在运行的实例，释放内存',
     '',
-    '若确需强制执行：在 panel.env 设置 BSP_HOST_MIN_AVAILABLE_MB=0 可关闭内存守卫（小内存机慎用，可能触发 OOM）。',
+    tailHint,
   ].join('\n')
-  const summary = `宿主机可用内存不足（当前约 ${availableMb} MiB${swapHint}，建议至少 ${requiredMb} MiB${totalHint}）`
+  const summary = isEmbedded
+    ? `容器可用内存偏低（当前约 ${availableMb} MiB${swapHint}，建议至少 ${requiredMb} MiB${totalHint}）`
+    : `宿主机可用内存不足（当前约 ${availableMb} MiB${swapHint}，建议至少 ${requiredMb} MiB${totalHint}）`
   const data: HostMemoryPressureData = {
     availableMb,
     requiredMb,
@@ -275,11 +303,13 @@ function buildHostMemoryPressureFailure(
  * 在面板容器内读取 MemAvailable，避免 SteamCMD 与 DST 同时压垮小内存宿主机。
  * 判据用 MemAvailable + SwapFree：DST 加载尖峰是短时的，swap 能实打实地吸收它；
  * 只看物理内存会把「有 swap 就能跑」的机器误判成跑不动。Windows 原生进程模式无 /proc 时跳过检查。
+ * embedded 单容器模式下默认仅告警不硬拦截（避免误判 NAS 页缓存 / ZFS ARC）。
  */
 export function assessHostMemoryForHeavyOperation(
   operation: HeavyHostOperation,
   context: DstStartMemoryContext = {},
   reading: HostMemoryReading = readHostMemoryReading(),
+  runtimeMode: RuntimeMode = resolveRuntimeModeSafe(),
 ): HostMemoryPressureResult {
   const { availableMb, totalMb, swapFreeMb, swapTotalMb } = reading
   const requiredMb = resolveMinHostAvailableMbForOperation(operation, context)
@@ -303,11 +333,15 @@ export function assessHostMemoryForHeavyOperation(
     swapFreeMb,
     swapTotalMb ?? null,
     context,
+    runtimeMode,
   )
   if (usableMb >= requiredMb) {
     failure.summary = '游戏共享内存池与 swap 余量不足'
     failure.detail = `游戏共享池可用约 ${Math.round(reading.poolAvailableMb ?? 0)} MiB，本次新增分片需求约 ${Math.round(poolRequiredMb)} MiB；请停止其他实例或手动追加 swap。\n${failure.detail}`
     failure.data.detail = failure.detail
+  }
+  if (isSoftMemoryGuardMode(runtimeMode)) {
+    return { ok: true, availableMb, requiredMb, warning: failure }
   }
   return failure
 }

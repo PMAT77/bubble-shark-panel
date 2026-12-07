@@ -9,6 +9,7 @@ interface FakeInstanceItem {
   name: string
   gameCode: string
   status: InstanceStatus
+  autoStart: boolean
   containerId: string | null
   installPath: string | null
   configPath: string | null
@@ -317,6 +318,7 @@ export default defineFakeRoute([
         name: body.name,
         gameCode: body.gameCode,
         status: 'stopped',
+        autoStart: Boolean(body.autoStart),
         containerId: null,
         installPath: body.installPath ?? null,
         configPath: body.configPath ?? null,
@@ -607,6 +609,23 @@ export default defineFakeRoute([
           isSuccess: pushLog.status === 'success',
           pushLog,
           ...(pushLog.errorMessage ? { errorMessage: pushLog.errorMessage } : {}),
+        },
+      }
+    },
+  },
+  {
+    url: '/fake/app/instance/auto-start',
+    method: 'post',
+    response: ({ body }) => {
+      const id = typeof body.id === 'string' ? body.id : ''
+      const autoStart = Boolean(body.autoStart)
+      instanceList = instanceList.map(item => item.id === id ? { ...item, autoStart, updatedAt: nowIso() } : item)
+      return {
+        error: '',
+        status: 1,
+        data: {
+          isSuccess: instanceList.some(item => item.id === id),
+          autoStart,
         },
       }
     },

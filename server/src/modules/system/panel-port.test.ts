@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { resolveActualPanelPort, resolvePanelPortBootstrapSync } from './panel-port'
+import { buildPanelPortManualCommand } from './panel-port-deploy'
 
 describe('resolveActualPanelPort', () => {
   it('prefers published port env over server port', () => {
@@ -63,5 +64,17 @@ describe('resolvePanelPortBootstrapSync', () => {
   it('never overrides an explicit user setting', () => {
     assert.equal(resolvePanelPortBootstrapSync({ ...base, publishedPortEnv: '8080', existingPanelPort: 3000 }), null)
     assert.equal(resolvePanelPortBootstrapSync({ ...base, publishedPortEnv: '9527', existingPanelPort: 8080 }), null)
+  })
+})
+
+describe('buildPanelPortManualCommand', () => {
+  it('returns compose guidance for embedded mode', () => {
+    const cmd = buildPanelPortManualCommand({
+      runtimeMode: 'embedded',
+      envKey: 'SERVER_PORT',
+      port: 9528,
+    })
+    assert.match(cmd, /SERVER_PORT=9528/)
+    assert.match(cmd, /docker-compose\.nas\.yml/)
   })
 })

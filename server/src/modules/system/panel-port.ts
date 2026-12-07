@@ -226,7 +226,16 @@ export async function applyPanelPortToDeployment(input: {
     }
   }
 
-  const envKey: PanelPortEnvKey = config.runtimeMode === 'native' ? 'SERVER_PORT' : 'PANEL_PORT'
+  const envKey: PanelPortEnvKey = config.runtimeMode === 'docker' ? 'PANEL_PORT' : 'SERVER_PORT'
+
+  if (config.runtimeMode === 'embedded') {
+    return buildManualResult(
+      config,
+      envKey,
+      input.port,
+      '单容器（NAS）模式下端口由 Compose / 容器环境变量控制。',
+    )
+  }
 
   if (config.runtimeMode === 'native') {
     const envFile = resolvePanelEnvFileWithKey(buildPanelEnvCandidates(config.stackDir), envKey)

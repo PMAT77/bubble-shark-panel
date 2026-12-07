@@ -19,7 +19,7 @@ const steamcmdInstalling = shallowRef(false)
 const gameDstPulling = shallowRef(false)
 const steamcmdInstalled = shallowRef(false)
 const gameDstInstalled = shallowRef(false)
-const runtimeMode = shallowRef<'docker' | 'native'>('docker')
+const runtimeMode = shallowRef<'docker' | 'native' | 'embedded'>('docker')
 const runtimeStatus = shallowRef<'running' | 'stopped'>('stopped')
 const steamcmdImage = shallowRef('')
 const gameDstImage = shallowRef('')
@@ -35,6 +35,7 @@ const runtimeAvailable = computed(() => runtimeStatus.value === 'running')
  */
 const environmentView = computed(() => resolveRuntimeEnvironmentView({
   isNativeMode: isNativeMode.value,
+  runtimeMode: runtimeMode.value,
   runtimeAvailable: runtimeAvailable.value,
   steamcmdInstalled: steamcmdInstalled.value,
   gameDstInstalled: gameDstInstalled.value,

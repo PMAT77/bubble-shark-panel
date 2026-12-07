@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { loadServerConfig } from '../../shared/config'
 import { extractArchive } from './archive'
 import { DEFAULT_ZIP_EXTRACT_LIMITS, extractZipArchive } from './zip-extract'
 import type { ZipExtractLimits } from './zip-extract'
@@ -16,10 +17,17 @@ const UPLOAD_STALE_MS = 24 * 60 * 60 * 1000
 /** uploadId 为服务端 randomUUID，固定格式防路径穿越 */
 const UPLOAD_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-/** 上传存档包临时根目录：默认系统临时目录，测试与特殊部署可用 env 覆盖 */
+/** 上传存档包临时根目录：有 BSP_DATA_ROOT 时落在同挂载点 tmp 目录防 EXDEV，否则回落系统临时目录 */
 export function resolveSaveImportUploadRoot(): string {
   const base = readBrandEnv('BSP_SAVE_IMPORT_ROOT')?.trim()
-  return path.resolve(base || path.join(os.tmpdir(), 'bsp-save-import'))
+  if (base) {
+    return path.resolve(base)
+  }
+  const { dataRoot } = loadServerConfig()
+  if (dataRoot) {
+    return path.join(dataRoot, 'panel', 'tmp', 'save-import')
+  }
+  return path.resolve(path.join(os.tmpdir(), 'bsp-save-import'))
 }
 
 /** 上传大小上限（env 可覆盖，便于测试与小内存部署收紧） */

@@ -332,4 +332,21 @@ describe('DST 启动守卫按分片数与 Mod 数估算', () => {
       }
     })
   })
+
+  it('embedded 模式下默认仅告警不硬拦截，显式配置正数阈值才拦截', () => {
+    withCleanEnv(() => {
+      const soft = assessHostMemoryForHeavyOperation('dst-container-start', { shardCount: 1, modCount: 10 }, { availableMb: 128, swapFreeMb: 0 }, 'embedded')
+      assert.equal(soft.ok, true)
+      if (soft.ok) {
+        assert.ok(soft.warning)
+        assert.match(soft.warning.summary, /容器可用内存偏低/)
+        assert.doesNotMatch(soft.warning.detail, /bsp setup-swap/)
+        assert.match(soft.warning.detail, /NAS Docker/)
+      }
+
+      process.env.BSP_HOST_MIN_AVAILABLE_MB = '1024'
+      const hard = assessHostMemoryForHeavyOperation('dst-container-start', { shardCount: 1, modCount: 10 }, { availableMb: 128, swapFreeMb: 0 }, 'embedded')
+      assert.equal(hard.ok, false)
+    })
+  })
 })

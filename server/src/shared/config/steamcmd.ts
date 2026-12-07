@@ -12,14 +12,25 @@ export interface SteamcmdRuntimeConfig {
 }
 
 const DEFAULT_INSTALL_MAX_ATTEMPTS = 5
+const DEFAULT_CN_INSTALL_MAX_ATTEMPTS = 8
 const DEFAULT_INSTALL_RETRY_DELAYS_MS = [4000, 8000, 8000, 8000]
 /** app_update 单次运行上限：30 分钟对 4 GiB+ 游戏在慢速 CDN 下不够（下载被腰斩后同样报 exit 137） */
 const DEFAULT_APP_UPDATE_TIMEOUT_MS = 60 * 60 * 1000
 
+export function resolveNetworkProfileEnv(): 'auto' | 'cn' | 'global' {
+  const raw = readBrandEnv('BSP_NETWORK_PROFILE')?.trim().toLowerCase()
+  if (raw === 'cn' || raw === 'global') {
+    return raw
+  }
+  return 'auto'
+}
+
 function parseInstallMaxAttempts(): number {
   const raw = readBrandEnv('BSP_STEAMCMD_INSTALL_MAX_ATTEMPTS')?.trim()
   if (!raw) {
-    return DEFAULT_INSTALL_MAX_ATTEMPTS
+    return resolveNetworkProfileEnv() === 'cn'
+      ? DEFAULT_CN_INSTALL_MAX_ATTEMPTS
+      : DEFAULT_INSTALL_MAX_ATTEMPTS
   }
   const parsed = Number(raw)
   if (!Number.isFinite(parsed) || parsed < 1) {

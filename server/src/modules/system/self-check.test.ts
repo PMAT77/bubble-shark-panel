@@ -177,4 +177,21 @@ describe('buildSelfCheckReport', () => {
     assert.equal(report.summary.fail, 1)
     assert.equal(report.summary.skipped, 2)
   })
+
+  it('supports embedded runtime mode and warns when SQLite is on a network filesystem', () => {
+    const local = buildSelfCheckReport(baseInput({
+      runtimeMode: 'embedded',
+      storageFs: { fsType: 'btrfs', mountPoint: '/data', isNetworkFs: false },
+    }))
+    assert.equal(local.items.find(i => i.id === 'runtime')?.status, 'ok')
+    assert.match(local.items.find(i => i.id === 'runtime')?.detail ?? '', /单容器直管模式/)
+    assert.equal(local.items.find(i => i.id === 'storage')?.status, 'ok')
+
+    const nfs = buildSelfCheckReport(baseInput({
+      runtimeMode: 'embedded',
+      storageFs: { fsType: 'nfs4', mountPoint: '/data', isNetworkFs: true },
+    }))
+    assert.equal(nfs.items.find(i => i.id === 'storage')?.status, 'warn')
+    assert.match(nfs.items.find(i => i.id === 'storage')?.detail ?? '', /SQLite WAL/)
+  })
 })

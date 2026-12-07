@@ -45,6 +45,7 @@ function buildInstance(installPath: string | null, id = 'test-instance'): DbGame
     localBuildId: null,
     remoteBuildId: null,
     updateCheckedAt: null,
+    autoStart: false,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   }

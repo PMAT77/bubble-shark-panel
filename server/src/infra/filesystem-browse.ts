@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 import type { DirectoryItem } from '../../../shared/contracts/system'
+import { loadServerConfig } from '../shared/config'
 
 const LINUX_ALLOWED_BROWSE_ROOTS = ['/opt', '/srv', '/var/lib']
 const FILESYSTEM_SEARCH_MAX_RESULTS = 120
@@ -54,9 +55,21 @@ export function getAllowedBrowseRoots(): string[] {
   if (process.platform === 'win32') {
     return getWindowsDriveRoots()
   }
-  return LINUX_ALLOWED_BROWSE_ROOTS
-    .map(root => normalizeDirectoryPath(root))
-    .filter(root => isReadableDirectory(root))
+  const dynamicRoots: string[] = []
+  try {
+    const config = loadServerConfig()
+    if (config.dataRoot) {
+      dynamicRoots.push(config.dataRoot)
+    }
+    if (config.instancesRoot) {
+      dynamicRoots.push(config.instancesRoot)
+    }
+  }
+  catch {
+    // 配置未就绪时回落静态根列表
+  }
+  const candidates = [...new Set([...LINUX_ALLOWED_BROWSE_ROOTS, ...dynamicRoots].map(root => normalizeDirectoryPath(root)))]
+  return candidates.filter(root => isReadableDirectory(root))
 }
 
 /**

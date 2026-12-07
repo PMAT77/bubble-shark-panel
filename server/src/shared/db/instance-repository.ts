@@ -96,6 +96,7 @@ function mapDbGameInstance(row: {
   localBuildId: string | null
   remoteBuildId: string | null
   updateCheckedAt: string | null
+  autoStart: number | null
   createdAt: string
   updatedAt: string
 }): DbGameInstance {
@@ -124,6 +125,7 @@ function mapDbGameInstance(row: {
     remoteBuildId: row.remoteBuildId ?? null,
     updateCheckedAt: row.updateCheckedAt ?? null,
     updateCheckError: row.updateCheckError ?? null,
+    autoStart: Number(row.autoStart ?? 0) === 1,
     updateState: resolveInstanceUpdateState({ ...row, updateAvailable: Number(row.updateAvailable ?? 0) === 1 }),
   }
 }
@@ -162,6 +164,7 @@ function gameInstanceSelectFields() {
     localBuildId: gameInstances.localBuildId,
     remoteBuildId: gameInstances.remoteBuildId,
     updateCheckedAt: gameInstances.updateCheckedAt,
+    autoStart: gameInstances.autoStart,
     createdAt: gameInstances.createdAt,
     updatedAt: gameInstances.updatedAt,
   }
@@ -191,6 +194,7 @@ export async function createGameInstance(input: CreateGameInstanceInput): Promis
       lastError: input.lastError ?? null,
       lastErrorPhase: normalizeInstanceErrorPhase(input.lastErrorPhase),
       runtimeWarning: input.runtimeWarning ?? null,
+      autoStart: input.autoStart ? 1 : 0,
       createdAt: now,
       updatedAt: now,
     })
@@ -600,6 +604,19 @@ export async function updateGameInstanceStatus(id: string, status: DbGameInstanc
     .update(gameInstances)
     .set({
       status,
+      updatedAt: nowIso(),
+    })
+    .where(eq(gameInstances.id, id))
+  runtimeRevision++
+  return getGameInstanceById(id)
+}
+
+export async function updateGameInstanceAutoStart(id: string, autoStart: boolean): Promise<DbGameInstance | undefined> {
+  const { drizzleDb } = ensureDb()
+  await drizzleDb
+    .update(gameInstances)
+    .set({
+      autoStart: autoStart ? 1 : 0,
       updatedAt: nowIso(),
     })
     .where(eq(gameInstances.id, id))

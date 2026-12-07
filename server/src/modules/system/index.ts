@@ -22,11 +22,8 @@ import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
 import { buildHostMemoryGuidance } from '../../../../shared/host-memory-guidance.ts'
-import {
-  readHostMemoryAvailableMb,
-  readHostMemoryTotalMb,
-  readProcMeminfoKb,
-} from '../../shared/proc-meminfo'
+import { readEffectiveMemoryReading } from '../../shared/container-memory'
+import { readProcMeminfoKb } from '../../shared/proc-meminfo'
 import {
   isAllowedBrowsePath,
   isReadableDirectoryPath,
@@ -47,7 +44,7 @@ import {
 } from '../../infra/runtime'
 import { buildSteamcmdImageReadyMessage } from '../../infra/steamcmd'
 import { runSteamcmdDiagnostics } from '../../infra/container/steamcmd-diagnostics'
-import { loadServerConfig } from '../../shared/config'
+import { isDirectProcessRuntimeMode, loadServerConfig, type RuntimeMode } from '../../shared/config'
 import { loadSteamcmdRuntimeConfig } from '../../shared/config/steamcmd'
 import { getServerContainerConfig } from '../../shared/config/container'
 import {
@@ -309,7 +306,7 @@ export function registerSystemModule(app: FastifyInstance) {
   })
 
   app.get('/app/system/steamcmd/config', async (request): Promise<ApiSuccessResponse<DbSystemSteamcmdConfig & {
-    runtimeMode: 'docker' | 'native'
+    runtimeMode: RuntimeMode
     runtimeStatus: 'running' | 'stopped'
     steamcmdImage: string
     gameDstImage: string
@@ -342,15 +339,16 @@ export function registerSystemModule(app: FastifyInstance) {
       : 'stopped'
     const isDockerAvailable = dockerStatus === 'running'
     const isSteamcmdInstalled = runtimeStatus === 'running' && await isSteamcmdRuntimeReady()
-    const isGameDstImageInstalled = containerConfig.runtimeMode === 'native'
+    const isGameDstImageInstalled = isDirectProcessRuntimeMode(containerConfig.runtimeMode)
       ? runtimeStatus === 'running'
       : isDockerAvailable && await isGameDstImagePresent()
     const steamcmdImage = containerConfig.steamcmdImage
     const gameDstImage = containerConfig.gameDstImage
     const steamcmdRuntime = loadSteamcmdRuntimeConfig()
+    const directMode = isDirectProcessRuntimeMode(containerConfig.runtimeMode)
     return success({
       ...config,
-      steamcmdPath: containerConfig.runtimeMode === 'native'
+      steamcmdPath: directMode
         ? containerConfig.nativeSteamcmdPath
         : steamcmdImage,
       installRoot,
@@ -362,7 +360,7 @@ export function registerSystemModule(app: FastifyInstance) {
       isSteamcmdInstalled,
       isGameDstImageInstalled,
       detectedSteamcmdPath: isSteamcmdInstalled
-        ? (containerConfig.runtimeMode === 'native' ? containerConfig.nativeSteamcmdPath : steamcmdImage)
+        ? (directMode ? containerConfig.nativeSteamcmdPath : steamcmdImage)
         : '',
       downloadRegion: steamcmdRuntime.downloadRegion,
       networkMode: steamcmdRuntime.networkMode,
@@ -396,7 +394,7 @@ export function registerSystemModule(app: FastifyInstance) {
     const containerConfig = getServerContainerConfig()
     const config = {
       ...normalizeSteamcmdConfigBody(body),
-      steamcmdPath: containerConfig.runtimeMode === 'native'
+      steamcmdPath: isDirectProcessRuntimeMode(containerConfig.runtimeMode)
         ? containerConfig.nativeSteamcmdPath
         : containerConfig.steamcmdImage,
       installRoot: containerConfig.instancesRoot,
@@ -433,21 +431,25 @@ export function registerSystemModule(app: FastifyInstance) {
     const runtimeMode = getServerContainerConfig().runtimeMode
     if ((await resolveRuntimeStatus(true)) !== 'running') {
       return businessError(
-        runtimeMode === 'native'
-          ? '无法连接 systemd 用户服务管理器，请检查 bsp 用户 linger 和 user bus'
-          : '无法连接 Docker，请确认面板已挂载 docker.sock（或 Windows 下 Docker Desktop 已启动）',
+        runtimeMode === 'embedded'
+          ? '单容器直管运行环境不可用，请检查 /data 写权限'
+          : runtimeMode === 'native'
+            ? '无法连接 systemd 用户服务管理器，请检查 bsp 用户 linger 和 user bus'
+            : '无法连接 Docker，请确认面板已挂载 docker.sock（或 Windows 下 Docker Desktop 已启动）',
         request,
       )
     }
     const pullResult = await ensureSteamcmdImage()
     if (!pullResult.ok) {
-      app.log.error({ error: pullResult.error }, 'SteamCMD 镜像拉取失败')
+      app.log.error({ error: pullResult.error }, 'SteamCMD 运行时准备失败')
       return businessError(pullResult.error, request)
     }
     const runtimeConfig = getServerContainerConfig()
-    const message = runtimeConfig.runtimeMode === 'native'
-      ? `Native SteamCMD 已就绪：${runtimeConfig.nativeSteamcmdPath}`
-      : buildSteamcmdImageReadyMessage(runtimeConfig.steamcmdImage)
+    const message = runtimeConfig.runtimeMode === 'embedded'
+      ? `内置 SteamCMD 已就绪：${runtimeConfig.nativeSteamcmdPath}`
+      : runtimeConfig.runtimeMode === 'native'
+        ? `Native SteamCMD 已就绪：${runtimeConfig.nativeSteamcmdPath}`
+        : buildSteamcmdImageReadyMessage(runtimeConfig.steamcmdImage)
     app.log.info({ runtimeMode, steamcmdPath: runtimeConfig.nativeSteamcmdPath, steamcmdImage: runtimeConfig.steamcmdImage }, 'SteamCMD 运行时已就绪')
     return success({
       isSuccess: true,
@@ -466,16 +468,20 @@ export function registerSystemModule(app: FastifyInstance) {
     const runtimeConfig = getServerContainerConfig()
     if ((await resolveRuntimeStatus(true)) !== 'running') {
       return businessError(
-        runtimeConfig.runtimeMode === 'native'
-          ? '无法连接 systemd 用户服务管理器'
-          : '无法连接 Docker，请确认面板已挂载 docker.sock（或 Windows 下 Docker Desktop 已启动）',
+        runtimeConfig.runtimeMode === 'embedded'
+          ? '单容器直管运行环境不可用'
+          : runtimeConfig.runtimeMode === 'native'
+            ? '无法连接 systemd 用户服务管理器'
+            : '无法连接 Docker，请确认面板已挂载 docker.sock（或 Windows 下 Docker Desktop 已启动）',
         request,
       )
     }
-    if (runtimeConfig.runtimeMode === 'native') {
+    if (isDirectProcessRuntimeMode(runtimeConfig.runtimeMode)) {
       return success({
         isSuccess: true,
-        message: 'Native 模式直接运行实例目录中的 DST 服务端，不需要运行镜像。',
+        message: runtimeConfig.runtimeMode === 'embedded'
+          ? '单容器（NAS）模式直接运行容器内 DST 服务端，不需要额外拉取运行镜像。'
+          : 'Native 模式直接运行实例目录中的 DST 服务端，不需要运行镜像。',
       }, request)
     }
     const pullResult = await pullGameDstImage()
@@ -521,6 +527,12 @@ export function registerSystemModule(app: FastifyInstance) {
       return authError
     }
     const runtimeConfig = loadServerConfig()
+    if (runtimeConfig.runtimeMode === 'embedded') {
+      return businessError(
+        resolveApplySupport(runtimeConfig).hint ?? '单容器（NAS）模式不支持面板内自更新，请在 NAS Docker 管理界面拉取新镜像并重建容器。',
+        request,
+      )
+    }
     if (runtimeConfig.runtimeMode === 'native') {
       // Native 不用容器镜像：只有安装器布置过特权更新组件时才能在面板内更新。
       // 老安装（未重跑过安装脚本）退回「去服务器执行命令」，而不是假装按钮能用。
@@ -592,7 +604,7 @@ export function registerSystemModule(app: FastifyInstance) {
       hostname: string
     }
     panelVersion: string
-    runtimeMode: 'docker' | 'native'
+    runtimeMode: RuntimeMode
     runtimeStatus: 'running' | 'stopped'
     dockerStatus: 'running' | 'stopped'
   }> | ApiErrorResponse> => {
@@ -618,13 +630,19 @@ export function registerSystemModule(app: FastifyInstance) {
     const cpuCores = Math.max(1, cpuInfo.length)
     const cpuUsageRate = getCpuUsageRate()
     const loadAvg = os.loadavg()
-    const totalMem = os.totalmem()
-    // 与节点卡片、通知阈值、启动守卫同口径：已用 = 总量 − MemAvailable
-    const memory = resolveMemoryUsage(totalMem, readProcMeminfoKb('MemAvailable'))
+    const effective = readEffectiveMemoryReading()
+    const totalMem = effective.cgroupLimited && effective.totalMb !== null
+      ? effective.totalMb * 1024 * 1024
+      : os.totalmem()
+    const availableKb = effective.cgroupLimited && effective.availableMb !== null
+      ? effective.availableMb * 1024
+      : readProcMeminfoKb('MemAvailable')
+    // 与节点卡片、通知阈值、启动守卫同口径：已用 = 总量 − 可用内存
+    const memory = resolveMemoryUsage(totalMem, availableKb)
     const memoryUsageRate = memory.usageRate
     const swap = resolveSwapUsage(readProcMeminfoKb('SwapTotal'), readProcMeminfoKb('SwapFree'))
-    const hostTotalMb = readHostMemoryTotalMb()
-    const hostAvailableMb = readHostMemoryAvailableMb()
+    const hostTotalMb = effective.totalMb
+    const hostAvailableMb = effective.availableMb
     const memoryGuidance = buildHostMemoryGuidance({
       totalMb: hostTotalMb ?? Math.round(totalMem / 1024 / 1024),
       availableMb: hostAvailableMb,

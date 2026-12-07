@@ -4,8 +4,10 @@ import { resolveDockerStatus } from '../docker'
 import { resolveRuntimeStatus } from '../runtime'
 import { steamHttpRequest, type SteamProxyConfig } from '../game-adapter/dst/steam-http'
 import { isRunningInContainer } from './steamcmd-install-bind'
+import { isDirectProcessRuntimeMode, type RuntimeMode } from '../../shared/config'
 import { formatSteamcmdDownloadRegionForLog, loadSteamcmdRuntimeConfig, resolveContainerProxyUrl } from '../../shared/config/steamcmd'
 import { getServerContainerConfig } from '../../shared/config/container'
+import { ensureEmbeddedSteamcmdReady } from './embedded-steamcmd-sync'
 
 const STEAMCMD_BOOTSTRAP_PROBE_URL = 'https://client-update.steamstatic.com/steam_cmd_steamrt64'
 const STEAM_DIRECTORY_PROBE_URL = 'https://api.steampowered.com/ISteamDirectory/GetCMListForConnect/v1/?cellid=0'
@@ -27,14 +29,14 @@ export interface SteamcmdDiagnosticsResult {
     installRetryDelaysMs: number[]
     steamcmdImage: string
     steamcmdPath: string
-    runtimeMode: 'docker' | 'native'
+    runtimeMode: RuntimeMode
   }
   suggestions: string[]
 }
 
 function buildDiagnosticProxyConfig(
   config: ReturnType<typeof loadSteamcmdRuntimeConfig>,
-  runtimeMode: 'docker' | 'native',
+  runtimeMode: RuntimeMode,
 ): { proxy: SteamProxyConfig | null, rewrittenLoopback: boolean } {
   const raw = config.httpsProxy || config.httpProxy
   const containerProxy = resolveContainerProxyUrl(raw, runtimeMode === 'docker' ? config.networkMode : 'host')
@@ -95,7 +97,7 @@ function buildSuggestions(input: {
   cdnOk: boolean
   directoryOk: boolean
   runtimeOk: boolean
-  runtimeMode: 'docker' | 'native'
+  runtimeMode: RuntimeMode
   rewrittenLoopback: boolean
   config: ReturnType<typeof loadSteamcmdRuntimeConfig>
 }): string[] {
@@ -103,7 +105,9 @@ function buildSuggestions(input: {
   if (!input.runtimeOk) {
     suggestions.push(input.runtimeMode === 'native'
       ? 'systemd 用户服务管理器不可用：请确认 bsp 用户已启用 linger 且 user bus 正常。'
-      : 'Docker 不可用：请确认 docker.sock 已挂载且 Docker 服务已启动。')
+      : input.runtimeMode === 'embedded'
+        ? '单容器直管运行环境不可用：请检查 /data 写权限。'
+        : 'Docker 不可用：请确认 docker.sock 已挂载且 Docker 服务已启动。')
   }
   if (input.rewrittenLoopback) {
     suggestions.push('检测到 bridge 模式下代理地址使用了本地回环（127.0.0.1/localhost），容器内已自动改写为 host.docker.internal；建议在配置中直接写 http://host.docker.internal:端口。')
@@ -137,8 +141,9 @@ export async function runSteamcmdDiagnostics(): Promise<SteamcmdDiagnosticsResul
     : 'stopped'
   const dockerOk = dockerStatus === 'running'
   const runtimeStatus = await resolveRuntimeStatus(true)
-  const nativeSteamcmdOk = containerConfig.runtimeMode === 'native'
-    && fs.existsSync(containerConfig.nativeSteamcmdPath)
+  const directSteamcmdOk = containerConfig.runtimeMode === 'embedded'
+    ? (await ensureEmbeddedSteamcmdReady()).ok
+    : containerConfig.runtimeMode === 'native' && fs.existsSync(containerConfig.nativeSteamcmdPath)
   const runtimeOk = runtimeStatus === 'running'
   const { proxy, rewrittenLoopback } = buildDiagnosticProxyConfig(steamcmdConfig, containerConfig.runtimeMode)
 
@@ -163,18 +168,24 @@ export async function runSteamcmdDiagnostics(): Promise<SteamcmdDiagnosticsResul
     {
       id: 'runtime',
       ok: runtimeOk,
-      message: containerConfig.runtimeMode === 'native'
-        ? (runtimeOk ? 'systemd 用户服务管理器可用' : `systemd 用户服务管理器不可用（${runtimeStatus}）`)
-        : (dockerOk ? 'Docker 引擎可用' : `Docker 不可用（${dockerStatus}）`),
+      message: containerConfig.runtimeMode === 'embedded'
+        ? '单容器直管运行时可用'
+        : containerConfig.runtimeMode === 'native'
+          ? (runtimeOk ? 'systemd 用户服务管理器可用' : `systemd 用户服务管理器不可用（${runtimeStatus}）`)
+          : (dockerOk ? 'Docker 引擎可用' : `Docker 不可用（${dockerStatus}）`),
     },
     {
       id: 'steamcmd_runtime',
-      ok: containerConfig.runtimeMode === 'docker' ? dockerOk : nativeSteamcmdOk,
-      message: containerConfig.runtimeMode === 'native'
-        ? (nativeSteamcmdOk
-            ? `Native SteamCMD 已安装：${containerConfig.nativeSteamcmdPath}`
-            : `Native SteamCMD 不存在：${containerConfig.nativeSteamcmdPath}`)
-        : `SteamCMD 容器镜像：${containerConfig.steamcmdImage}`,
+      ok: containerConfig.runtimeMode === 'docker' ? dockerOk : directSteamcmdOk,
+      message: containerConfig.runtimeMode === 'embedded'
+        ? (directSteamcmdOk
+            ? `内置 SteamCMD 已就绪：${containerConfig.nativeSteamcmdPath}`
+            : `内置 SteamCMD 未就绪：${containerConfig.nativeSteamcmdPath}`)
+        : containerConfig.runtimeMode === 'native'
+          ? (directSteamcmdOk
+              ? `Native SteamCMD 已安装：${containerConfig.nativeSteamcmdPath}`
+              : `Native SteamCMD 不存在：${containerConfig.nativeSteamcmdPath}`)
+          : `SteamCMD 容器镜像：${containerConfig.steamcmdImage}`,
     },
     {
       id: 'steamcdn',
@@ -199,8 +210,8 @@ export async function runSteamcmdDiagnostics(): Promise<SteamcmdDiagnosticsResul
     {
       id: 'network_mode',
       ok: true,
-      message: containerConfig.runtimeMode === 'native'
-        ? 'Native SteamCMD 直接使用宿主机网络'
+      message: isDirectProcessRuntimeMode(containerConfig.runtimeMode)
+        ? (containerConfig.runtimeMode === 'embedded' ? '嵌入式 SteamCMD 共用容器网络' : 'Native SteamCMD 直接使用宿主机网络')
         : `SteamCMD 容器网络模式：${steamcmdConfig.networkMode}`,
     },
   ]

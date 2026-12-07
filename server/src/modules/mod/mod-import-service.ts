@@ -20,6 +20,7 @@ import { getGameInstanceById, listInstanceMods, replaceInstanceModRecords } from
 import type { DbInstanceMod } from '../../shared/db/types'
 import { withInstanceContentOperation, markContentRecoveryFailed } from '../../shared/instance-content/operation'
 import { beginContentTransaction, makeModRecord, protectModConfiguration, rollbackContentSnapshot } from '../../shared/instance-content/state'
+import { loadServerConfig } from '../../shared/config'
 
 const TTL = 60 * 60 * 1000
 interface ImportRecordItem { itemId: string, sha256: string, modDirectory: string, installedWorkshopId?: string }
@@ -28,7 +29,17 @@ interface ImportRecord {
   archiveSha256?: string, items: ImportRecordItem[], state?: 'preview' | 'committing' | 'consumed'
 }
 const consuming = new Set<string>()
-export function resolveModImportRoot(): string { return path.resolve(readBrandEnv('BSP_MOD_IMPORT_ROOT') || path.join(os.tmpdir(), 'bsp-mod-import')) }
+export function resolveModImportRoot(): string {
+  const configured = readBrandEnv('BSP_MOD_IMPORT_ROOT')?.trim()
+  if (configured) {
+    return path.resolve(configured)
+  }
+  const { dataRoot } = loadServerConfig()
+  if (dataRoot) {
+    return path.join(dataRoot, 'panel', 'tmp', 'mod-import')
+  }
+  return path.resolve(path.join(os.tmpdir(), 'bsp-mod-import'))
+}
 function positive(name: string, fallback: number): number {
   const value = Number(readBrandEnv(name))
   return Number.isSafeInteger(value) && value > 0 ? value : fallback

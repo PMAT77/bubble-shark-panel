@@ -76,8 +76,11 @@ export type SteamcmdConfigPayload = z.infer<typeof steamcmdConfigPayloadSchema>
 export const steamcmdConfigRequestSchema = steamcmdConfigPayloadSchema.partial()
 export type SteamcmdConfigRequest = z.infer<typeof steamcmdConfigRequestSchema>
 
+export const runtimeModeSchema = z.enum(['docker', 'native', 'embedded'])
+export type RuntimeModeDto = z.infer<typeof runtimeModeSchema>
+
 export const steamcmdConfigResponseSchema = steamcmdConfigPayloadSchema.extend({
-  runtimeMode: z.enum(['docker', 'native']),
+  runtimeMode: runtimeModeSchema,
   runtimeStatus: z.enum(['running', 'stopped']),
   steamcmdImage: z.string(),
   gameDstImage: z.string(),
@@ -155,7 +158,7 @@ const gitHubReleaseSummarySchema = z.object({
 export type GitHubReleaseSummary = z.infer<typeof gitHubReleaseSummarySchema>
 
 export const panelUpdateStatusSchema = z.object({
-  runtimeMode: z.enum(['docker', 'native']),
+  runtimeMode: runtimeModeSchema,
   /** v0.2.0 起统一镜像：面板/DST/SteamCMD 共用同一镜像，单一更新目标 */
   image: hubImageUpdateInfoSchema,
   release: gitHubReleaseSummarySchema.nullable(),

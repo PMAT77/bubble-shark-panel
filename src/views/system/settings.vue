@@ -10,7 +10,7 @@ import SelfCheckCard from './SelfCheckCard.vue'
 import SystemSettingsTabs from './SystemSettingsTabs.vue'
 import apiSystem from '@/api/modules/system'
 import { copyTextToClipboard } from '@/utils/copyToClipboard'
-import { buildPanelUpdatePresentation, MANUAL_UPDATE_NOTE } from './panelUpdatePresentation'
+import { buildPanelUpdatePresentation } from './panelUpdatePresentation'
 
 defineOptions({
   name: 'SystemSettings',
@@ -537,6 +537,7 @@ onMounted(async () => {
               <div class="space-y-2 pt-1">
                 <div v-if="hasPermission('settings:write')" class="flex flex-wrap gap-2">
                   <NButton
+                    v-if="updateView.inPanelUpdateSupported"
                     type="primary"
                     :loading="updateButtonLoading"
                     :disabled="updateButtonDisabled"
@@ -549,7 +550,7 @@ onMounted(async () => {
                   </NButton>
                 </div>
                 <div v-if="needsManualUpdate" class="space-y-2 text-xs">
-                  <p class="text-amber-600 dark:text-amber-400">{{ MANUAL_UPDATE_NOTE }}</p>
+                  <p class="text-amber-600 dark:text-amber-400">{{ updateView.manualUpdateNote }}</p>
                   <div v-if="manualUpdateCommand" class="flex flex-wrap gap-2 items-start">
                     <pre class="text-xs bg-muted overflow-x-auto p-3 rounded-md">{{ manualUpdateCommand }}</pre>
                     <NButton
@@ -562,7 +563,7 @@ onMounted(async () => {
                 </div>
               </div>
 
-              <div v-if="updateStatus?.runtimeMode !== 'native'" class="space-y-2 max-w-80 pt-1">
+              <div v-if="updateStatus?.runtimeMode === 'docker'" class="space-y-2 max-w-80 pt-1">
                 <label class="text-sm text-muted-foreground">更新下载源</label>
                 <NSelect v-model:value="form.updateSource" aria-label="更新下载源" :disabled="!hasPermission('settings:write') || saveLoading" :options="updateSourceOptions" />
                 <p class="text-xs text-muted-foreground">
@@ -570,7 +571,7 @@ onMounted(async () => {
                 </p>
               </div>
 
-              <NCollapse v-if="offlineUpdateCommand" class="pt-1">
+              <NCollapse v-if="offlineUpdateCommand && updateStatus?.runtimeMode !== 'embedded'" class="pt-1">
                 <NCollapseItem title="面板下载失败？手动导入更新包" name="offline-update">
                   <div class="space-y-2 text-sm">
                     <p class="text-xs text-muted-foreground">

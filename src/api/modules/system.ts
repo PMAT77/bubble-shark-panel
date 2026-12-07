@@ -104,4 +104,10 @@ export default {
   applyPanelUpdate: (data?: PanelUpdateApplyRequest) => api.post('app/system/panel-update/apply', data ?? {}) as Promise<{
     data: PanelUpdateApplyResponse
   }>,
+  getRuntimeMeta: () => api.get('api/meta/runtime') as Promise<{
+    data: {
+      runtimeMode: 'docker' | 'native' | 'embedded'
+      runtimeStatus: 'running' | 'stopped'
+    }
+  }>,
 }

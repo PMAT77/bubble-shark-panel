@@ -2,6 +2,8 @@ import { recoverInstanceContentOperations } from './shared/instance-content/stat
 import type { FastifyInstance } from 'fastify'
 import process from 'node:process'
 import { createServerApp } from './app'
+import { shutdownEmbeddedRuntime } from './infra/container'
+import { cancelEmbeddedAutoStart, reconcileEmbeddedInstancesOnBoot, scheduleEmbeddedAutoStart } from './modules/instance/embedded-boot'
 import { startScheduleScheduler } from './modules/schedule/scheduler'
 import { finalizePendingDatabaseRestore, resolveMigrationsFolder } from './modules/system/db-restore-service'
 import { syncPanelPortSettingIfStale } from './modules/system/panel-port'
@@ -53,6 +55,15 @@ export async function bootstrap() {
     }
     isClosing = true
     app.log.info(`收到退出信号，准备关闭服务（${reason}）`)
+    cancelEmbeddedAutoStart()
+    if (config.runtimeMode === 'embedded') {
+      try {
+        await shutdownEmbeddedRuntime(25_000)
+      }
+      catch (error) {
+        app.log.error(error, '关闭嵌入式游戏进程异常')
+      }
+    }
     try {
       if (isListening) {
         await app.close()
@@ -130,6 +141,9 @@ export async function bootstrap() {
     },
   })
   await recoverInstanceContentOperations(app)
+  if (config.runtimeMode === 'embedded') {
+    await reconcileEmbeddedInstancesOnBoot(app)
+  }
   if (config.adminPasswordGenerated) {
     if (shouldWriteAdminCredentialsFile(adminCredentialOutcome)) {
       // 初始密码只落 0600 凭据文件，绝不写入日志（journald/日志采集管道不可信）。
@@ -169,13 +183,30 @@ export async function bootstrap() {
   // 放在 createServerApp（模块注册）里启动会因为 SQLite 尚未就绪而必然失败。
   await startScheduleScheduler(app)
 
+  let listenedHost = config.host
   try {
-    await app.listen({ port: config.port, host: config.host })
+    try {
+      await app.listen({ port: config.port, host: config.host })
+    }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (config.host === '::' && (code === 'EADDRNOTAVAIL' || code === 'EAFNOSUPPORT' || code === 'EINVAL')) {
+        app.log.warn({ code, port: config.port }, '宿主机不支持 IPv6 双栈监听 (::)，自动回退监听 0.0.0.0')
+        listenedHost = '0.0.0.0'
+        await app.listen({ port: config.port, host: '0.0.0.0' })
+      }
+      else {
+        throw error
+      }
+    }
     isListening = true
     app.log.info(`后端配置文件: ${config.envFile}`)
     app.log.info(`SQLite 数据库已就绪: ${dbFilePath}`)
     app.log.info(`日志目录: ${config.logDir}`)
-    app.log.info(`后端服务已启动: http://${config.host}:${config.port}`)
+    app.log.info(`后端服务已启动: http://${listenedHost}:${config.port}`)
+    if (config.runtimeMode === 'embedded') {
+      void scheduleEmbeddedAutoStart(app)
+    }
   }
   catch (error) {
     app.log.error(error, '后端服务启动失败')

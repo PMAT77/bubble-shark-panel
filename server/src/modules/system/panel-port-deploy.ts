@@ -84,13 +84,21 @@ export function buildPanelPortWriteScript(envKey: PanelPortEnvKey, port: number)
 }
 
 /** 无法自动写入时给用户的手动命令；Docker 与 Native 的重启方式不同 */
+import type { RuntimeMode } from '../../shared/config'
+
 export function buildPanelPortManualCommand(input: {
-  runtimeMode: 'docker' | 'native'
+  runtimeMode: RuntimeMode
   stackDir?: string
   composeFiles?: string[]
   envKey: PanelPortEnvKey
   port: number
 }): string {
+  if (input.runtimeMode === 'embedded') {
+    return [
+      `# 请在 NAS Compose 或容器环境变量中修改 ${input.envKey}=${input.port}（若为 bridge 模式请同步调整端口映射），然后重建容器：`,
+      'docker compose -f docker-compose.nas.yml up -d',
+    ].join('\n')
+  }
   const stackDir = input.stackDir?.trim() || DEFAULT_STACK_DIR
   const envFile = `${stackDir}/${PANEL_ENV_FILENAME}`
   const replacePort = `sudo sed -i 's|^${input.envKey}=.*|${input.envKey}=${input.port}|' ${envFile}`

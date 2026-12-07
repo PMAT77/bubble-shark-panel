@@ -1,0 +1,1 @@
+ALTER TABLE `game_instances` ADD `auto_start` integer DEFAULT 0 NOT NULL;

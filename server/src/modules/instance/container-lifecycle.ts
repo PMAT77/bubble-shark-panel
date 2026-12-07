@@ -43,6 +43,7 @@ import {
 } from '../../infra/game-adapter/dst/shard-service'
 import { assertLegacyWorldLayout, hasInstanceWorldManifest } from '../../infra/game-adapter/dst/world-registry'
 import { isSteamcmdRuntimeReady, resolveRuntimeStatus } from '../../infra/runtime'
+import type { RuntimeMode } from '../../shared/config'
 import { getServerContainerConfig } from '../../shared/config/container'
 import type { DbGameInstance } from '../../shared/db'
 import { getGameInstanceById, listInstanceMods, updateGameInstanceRuntime } from '../../shared/db/index'
@@ -142,6 +143,12 @@ export {
 
 export async function ensureContainerRuntimeReady(options: import('../../infra/container/image-candidates').ImagePreparationOptions = {}): Promise<{ ok: boolean, message?: string }> {
   const { runtimeMode } = getServerContainerConfig()
+  if (runtimeMode === 'embedded') {
+    if (!(await isSteamcmdRuntimeReady())) {
+      return { ok: false, message: '内置 SteamCMD 未就绪，请检查 /data/steamcmd 目录写权限后重试' }
+    }
+    return { ok: true }
+  }
   if (runtimeMode === 'native') {
     if ((await resolveRuntimeStatus()) !== 'running') {
       return { ok: false, message: '无法连接 systemd 用户服务管理器，请确认 bsp 用户已启用 linger 且 user bus 正常' }
@@ -173,7 +180,7 @@ export function resolveDefaultInstanceInstallPath(instanceId: string): string {
  * 镜像类错误只在 Docker 模式翻译：Native 模式没有镜像，它的报错原文里带着
  * unit 诊断（systemd 的原始抱怨、unit 文件内容），必须原样透出，不能被镜像文案顶掉。
  */
-function formatShardStartError(raw: string, gameDstImage: string, runtimeMode: 'docker' | 'native'): string {
+function formatShardStartError(raw: string, gameDstImage: string, runtimeMode: RuntimeMode): string {
   return runtimeMode === 'docker' ? formatGameDstImageError(raw, gameDstImage) : raw
 }
 
@@ -181,7 +188,7 @@ export async function startSingleShardContainer(
   runtime: ContainerRuntime,
   spec: ShardContainerSpec,
   gameDstImage: string,
-  runtimeMode: 'docker' | 'native',
+  runtimeMode: RuntimeMode,
 ): Promise<{ ok: true, ref: ContainerRef, inspect: ContainerInspect } | { ok: false, message: string, ref?: ContainerRef }> {
   let ref: ContainerRef
   try {
@@ -313,6 +320,9 @@ async function startInstanceContainerUnlocked(
   if (!memoryPressure.ok) {
     return { ok: false, message: memoryPressure.detail, hostMemoryPressure: memoryPressure }
   }
+  if (memoryPressure.warning) {
+    instanceConsoleLogStore.appendSystem(input.instanceId, `内存提示：${memoryPressure.warning.summary}`)
+  }
   if (shardEnabled && !cavesConfigured) {
     return { ok: false, message: '已开启洞穴分片但无法准备洞穴配置，请检查安装目录权限后重试' }
   }
@@ -354,7 +364,10 @@ async function startInstanceContainerUnlocked(
     }
   }
   else {
-    app.log.info({ runtimeMode, installPath: input.installPath, shardEnabled }, '使用 Native systemd 运行 DST')
+    app.log.info(
+      { runtimeMode, installPath: input.installPath, shardEnabled },
+      runtimeMode === 'embedded' ? '使用单容器嵌入式子进程运行 DST' : '使用 Native systemd 运行 DST',
+    )
   }
   const runtime = getContainerRuntime()
   let shardNetworkName: string | undefined
@@ -381,7 +394,9 @@ async function startInstanceContainerUnlocked(
     masterSpec.memoryParent = DST_MEMORY_SLICE
     if (cavesSpec) cavesSpec.memoryParent = DST_MEMORY_SLICE
   }
-  else instanceConsoleLogStore.appendSystem(input.instanceId, host?.budget.message ?? '共享内存保护无法核验，按现有配置启动')
+  else if (runtimeMode !== 'embedded') {
+    instanceConsoleLogStore.appendSystem(input.instanceId, host?.budget.message ?? '共享内存保护无法核验，按现有配置启动')
+  }
   masterSpec.resourceLimits = resolveDstContainerResourceLimits({ memory: (settings.masterMemoryMb ?? 0) * 1024 * 1024 }) ?? { memory: 0 }
   if (cavesSpec) cavesSpec.resourceLimits = resolveDstContainerResourceLimits({ memory: (settings.cavesMemoryMb ?? 0) * 1024 * 1024 }) ?? { memory: 0 }
   const startedAt = reuseMaster ? task.snapshot.master.startedAt ?? previous?.runtimeStartedAt ?? task.snapshot.startedAt : new Date().toISOString()

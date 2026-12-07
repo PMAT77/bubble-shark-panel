@@ -48,13 +48,16 @@ function buildConfig(partial: Partial<ServerConfig>): ServerConfig {
     adminPassword: 'admin',
     adminPasswordGenerated: false,
     dockerHost: 'unix:///var/run/docker.sock',
+    dataRoot: '',
     instancesRoot: '/tmp/instances',
     backupsRoot: '/tmp/backups',
+    steamcmdRoot: '',
     gameDstImage: 'ghcr.io/pmat77/bubblesharkpanel:latest',
     steamcmdImage: 'ghcr.io/pmat77/bubblesharkpanel:latest',
     imageMirrors: [],
     edition: 'community',
     runtimeMode: 'docker',
+    networkProfile: 'auto',
     nativeRuntimeDir: '/tmp/runtime',
     nativeSteamcmdPath: '/opt/bubblesharkpanel/runtime/steamcmd/steamcmd.sh',
     nativeSystemdUnitDir: '/tmp/systemd',
@@ -523,6 +526,20 @@ describe('updater 容器镜像选择', () => {
     assert.match(message, /up -d/)
     assert.match(message, /network unreachable/)
     assert.match(message, /ghcr\.io\/pmat77\/bubblesharkpanel:v0\.3\.10/)
+  })
+
+  it('disables in-panel apply and provides NAS upgrade guidance for embedded mode', () => {
+    const support = resolveApplySupport(buildConfig({ runtimeMode: 'embedded' }))
+    assert.equal(support.supported, false)
+    assert.equal(support.imageSupported, false)
+    assert.equal(support.nativeSupported, false)
+    assert.match(support.hint ?? '', /单容器（NAS）模式不支持面板内自更新/)
+    assert.equal(resolveUpdateKind({
+      runtimeMode: 'embedded',
+      updateAvailable: true,
+      currentVersion: 'v0.24.4',
+      latestVersion: 'v0.24.5',
+    }), 'newer')
   })
 })
 

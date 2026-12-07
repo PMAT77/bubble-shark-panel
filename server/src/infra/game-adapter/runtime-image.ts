@@ -1,4 +1,5 @@
 import { pullGameDstImage } from '../container/game-dst-image'
+import { isDirectProcessRuntimeMode } from '../../shared/config'
 import { DST_APP_ID } from './dst/constants'
 import { getRuntimeMode } from '../runtime'
 import type { ImagePreparationOptions } from '../container/image-candidates'
@@ -9,7 +10,7 @@ export type GameRuntimeImageResult = { ok: true } | { ok: false, error: string }
 export async function ensureGameRuntimeImageReady(gameCode: string, options: ImagePreparationOptions = {}): Promise<GameRuntimeImageResult> {
   const normalized = gameCode.trim()
   if (normalized === DST_APP_ID) {
-    if (getRuntimeMode() === 'native') {
+    if (isDirectProcessRuntimeMode(getRuntimeMode())) {
       return { ok: true }
     }
     return pullGameDstImage(options)

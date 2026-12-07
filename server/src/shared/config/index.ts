@@ -11,24 +11,35 @@ import { resolveRepoRoot } from '../repo-root'
 /** v0.2.0 起面板/DST/SteamCMD 共用的统一镜像引用（tag 随版本发布推进）。 */
 export const UNIFIED_IMAGE_REF = 'ghcr.io/pmat77/bubblesharkpanel:v1.0.0'
 
+export type RuntimeMode = 'docker' | 'native' | 'embedded'
+export type NetworkProfile = 'auto' | 'cn' | 'global'
+
+/** 是否为面板直接托管子进程（SteamCMD / DST）的运行时模式。 */
+export function isDirectProcessRuntimeMode(mode: RuntimeMode): boolean {
+  return mode === 'native' || mode === 'embedded'
+}
+
 const envSchema = z.object({
-  SERVER_HOST: z.string().trim().min(1).default('0.0.0.0'),
+  SERVER_HOST: z.string().trim().min(1).optional(),
   SERVER_PORT: z.coerce.number().int().min(1).max(65535).default(8888),
-  DB_PATH: z.string().trim().min(1).default('./data/bubblesharkpanel.sqlite'),
-  SERVER_LOG_DIR: z.string().trim().min(1).default('./logs'),
+  DB_PATH: z.string().trim().min(1).optional(),
+  SERVER_LOG_DIR: z.string().trim().min(1).optional(),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   FORCE_PASSWORD_CHANGE: z.string().trim().optional(),
   ADMIN_USERNAME: z.string().trim().optional(),
   ADMIN_PASSWORD: z.string().optional(),
   DOCKER_HOST: z.string().trim().optional(),
+  BSP_DATA_ROOT: z.string().trim().optional(),
   BSP_INSTANCES_ROOT: z.string().trim().optional(),
   BSP_BACKUPS_ROOT: z.string().trim().optional(),
+  BSP_STEAMCMD_ROOT: z.string().trim().optional(),
   BSP_GAME_DST_IMAGE: z.string().trim().optional(),
   BSP_STEAMCMD_IMAGE: z.string().trim().optional(),
   /** 备选镜像 registry 候选（逗号分隔）；v0.2.0 起泛化自 BSP_STEAMCMD_IMAGE_MIRRORS */
   BSP_IMAGE_MIRRORS: z.string().trim().optional(),
   BSP_EDITION: z.string().trim().optional(),
-  BSP_RUNTIME_MODE: z.enum(['docker', 'native']).default('docker'),
+  BSP_RUNTIME_MODE: z.enum(['docker', 'native', 'embedded']).default('docker'),
+  BSP_NETWORK_PROFILE: z.enum(['auto', 'cn', 'global']).default('auto'),
   BSP_NATIVE_RUNTIME_DIR: z.string().trim().optional(),
   BSP_NATIVE_STEAMCMD_PATH: z.string().trim().optional(),
   BSP_NATIVE_SYSTEMD_UNIT_DIR: z.string().trim().optional(),
@@ -56,7 +67,7 @@ const envSchema = z.object({
   BSP_TRUST_PROXY: z.string().trim().optional(),
   /** 实例安装路径策略：instances-root=必须位于 BSP_INSTANCES_ROOT 之下；any=允许任意绝对路径（自担风险） */
   BSP_INSTALL_PATH_POLICY: z.enum(['instances-root', 'any']).default('instances-root'),
-  /** 游客（只读预览）免密登录开关；1 才启用，且只在 Native + production 下真正生效 */
+  /** 游客（只读预览）免密登录开关；1 才启用，且只在 Native/Embedded + production 下真正生效 */
   BSP_GUEST_LOGIN_ENABLED: z.string().trim().optional(),
   /** 游客账号名；面板启动时会按此名预置一个只读账号 */
   BSP_GUEST_LOGIN_ACCOUNT: z.string().trim().optional(),
@@ -89,14 +100,17 @@ export interface ServerConfig {
   /** 生产环境未配置 ADMIN_PASSWORD 时自动生成 */
   adminPasswordGenerated: boolean
   dockerHost: string
+  dataRoot: string
   instancesRoot: string
   backupsRoot: string
+  steamcmdRoot: string
   gameDstImage: string
   steamcmdImage: string
   /** 备选镜像 registry 候选（逗号分隔） */
   imageMirrors: string[]
   edition: string
-  runtimeMode: 'docker' | 'native'
+  runtimeMode: RuntimeMode
+  networkProfile: NetworkProfile
   nativeRuntimeDir: string
   nativeSteamcmdPath: string
   nativeSystemdUnitDir: string
@@ -156,8 +170,10 @@ export function loadServerConfig(): ServerConfig {
     ADMIN_USERNAME: process.env.ADMIN_USERNAME ?? env.ADMIN_USERNAME,
     ADMIN_PASSWORD: process.env.ADMIN_PASSWORD ?? env.ADMIN_PASSWORD,
     DOCKER_HOST: process.env.DOCKER_HOST ?? env.DOCKER_HOST,
+    BSP_DATA_ROOT: readBrandEnv('BSP_DATA_ROOT') ?? env.BSP_DATA_ROOT,
     BSP_INSTANCES_ROOT: readBrandEnv('BSP_INSTANCES_ROOT') ?? env.BSP_INSTANCES_ROOT,
     BSP_BACKUPS_ROOT: readBrandEnv('BSP_BACKUPS_ROOT') ?? env.BSP_BACKUPS_ROOT,
+    BSP_STEAMCMD_ROOT: readBrandEnv('BSP_STEAMCMD_ROOT') ?? env.BSP_STEAMCMD_ROOT,
     BSP_GAME_DST_IMAGE: readBrandEnv('BSP_GAME_DST_IMAGE') ?? env.BSP_GAME_DST_IMAGE,
     BSP_STEAMCMD_IMAGE: readBrandEnv('BSP_STEAMCMD_IMAGE') ?? env.BSP_STEAMCMD_IMAGE,
     // 备选镜像 registry 候选；旧变量 BSP_STEAMCMD_IMAGE_MIRRORS 保留兼容回退
@@ -165,6 +181,7 @@ export function loadServerConfig(): ServerConfig {
       ?? readBrandEnv('BSP_STEAMCMD_IMAGE_MIRRORS') ?? env.BSP_STEAMCMD_IMAGE_MIRRORS,
     BSP_EDITION: readBrandEnv('BSP_EDITION') ?? env.BSP_EDITION,
     BSP_RUNTIME_MODE: readBrandEnv('BSP_RUNTIME_MODE') ?? env.BSP_RUNTIME_MODE,
+    BSP_NETWORK_PROFILE: readBrandEnv('BSP_NETWORK_PROFILE') ?? env.BSP_NETWORK_PROFILE,
     BSP_NATIVE_RUNTIME_DIR: readBrandEnv('BSP_NATIVE_RUNTIME_DIR') ?? env.BSP_NATIVE_RUNTIME_DIR,
     BSP_NATIVE_STEAMCMD_PATH: readBrandEnv('BSP_NATIVE_STEAMCMD_PATH') ?? env.BSP_NATIVE_STEAMCMD_PATH,
     BSP_NATIVE_SYSTEMD_UNIT_DIR: readBrandEnv('BSP_NATIVE_SYSTEMD_UNIT_DIR') ?? env.BSP_NATIVE_SYSTEMD_UNIT_DIR,
@@ -189,6 +206,9 @@ export function loadServerConfig(): ServerConfig {
     BSP_GUEST_LOGIN_ACCOUNT: readBrandEnv('BSP_GUEST_LOGIN_ACCOUNT') ?? env.BSP_GUEST_LOGIN_ACCOUNT,
   }
   const parsed = envSchema.parse(merged)
+  const runtimeMode = parsed.BSP_RUNTIME_MODE
+  const dataRootRaw = parsed.BSP_DATA_ROOT?.trim() || (runtimeMode === 'embedded' ? '/data' : '')
+  const dataRoot = dataRootRaw ? path.resolve(dataRootRaw) : ''
   const adminCredentials = resolveAdminCredentials(mode, parsed.ADMIN_USERNAME, parsed.ADMIN_PASSWORD)
   const defaultInstancesRoot = process.platform === 'win32'
     ? path.resolve(serverRootDir, 'data', 'instances')
@@ -196,12 +216,43 @@ export function loadServerConfig(): ServerConfig {
   const defaultBackupsRoot = process.platform === 'win32'
     ? path.resolve(serverRootDir, 'data', 'backups')
     : '/var/lib/bubblesharkpanel/backups'
+  const dbPath = parsed.DB_PATH
+    ? path.resolve(serverRootDir, parsed.DB_PATH)
+    : dataRoot
+      ? path.join(dataRoot, 'panel', 'bubblesharkpanel.sqlite')
+      : path.resolve(serverRootDir, './data/bubblesharkpanel.sqlite')
+  const logDir = parsed.SERVER_LOG_DIR
+    ? path.resolve(serverRootDir, parsed.SERVER_LOG_DIR)
+    : dataRoot
+      ? path.join(dataRoot, 'logs')
+      : path.resolve(serverRootDir, './logs')
+  const instancesRoot = path.resolve(
+    parsed.BSP_INSTANCES_ROOT || (dataRoot ? path.join(dataRoot, 'instances') : defaultInstancesRoot),
+  )
+  const backupsRoot = path.resolve(
+    parsed.BSP_BACKUPS_ROOT || (dataRoot ? path.join(dataRoot, 'backups') : defaultBackupsRoot),
+  )
+  const steamcmdRoot = parsed.BSP_STEAMCMD_ROOT?.trim()
+    ? path.resolve(parsed.BSP_STEAMCMD_ROOT.trim())
+    : dataRoot
+      ? path.join(dataRoot, 'steamcmd')
+      : ''
+  const nativeRuntimeDir = path.resolve(
+    parsed.BSP_NATIVE_RUNTIME_DIR
+    || (dataRoot ? path.join(dataRoot, 'panel', 'runtime') : path.join(defaultInstancesRoot, '..', 'runtime')),
+  )
+  const nativeSteamcmdPath = path.resolve(
+    parsed.BSP_NATIVE_STEAMCMD_PATH
+    || (runtimeMode === 'embedded' && steamcmdRoot
+      ? path.join(steamcmdRoot, 'runtime', 'steamcmd.sh')
+      : '/opt/bubblesharkpanel/runtime/steamcmd/steamcmd.sh'),
+  )
   return {
     mode,
-    host: parsed.SERVER_HOST,
+    host: parsed.SERVER_HOST || (runtimeMode === 'embedded' ? '::' : '0.0.0.0'),
     port: parsed.SERVER_PORT,
-    dbPath: path.resolve(serverRootDir, parsed.DB_PATH),
-    logDir: path.resolve(serverRootDir, parsed.SERVER_LOG_DIR),
+    dbPath,
+    logDir,
     logLevel: parsed.LOG_LEVEL,
     envFile: path.resolve(serverRootDir, `.env.${mode}`),
     forcePasswordChange: isTruthyEnv(parsed.FORCE_PASSWORD_CHANGE),
@@ -211,8 +262,10 @@ export function loadServerConfig(): ServerConfig {
     dockerHost: parsed.DOCKER_HOST || (process.platform === 'win32'
       ? 'npipe:////./pipe/docker_engine'
       : 'unix:///var/run/docker.sock'),
-    instancesRoot: path.resolve(parsed.BSP_INSTANCES_ROOT || defaultInstancesRoot),
-    backupsRoot: path.resolve(parsed.BSP_BACKUPS_ROOT || defaultBackupsRoot),
+    dataRoot,
+    instancesRoot,
+    backupsRoot,
+    steamcmdRoot,
     // v0.2.0 起面板/DST/SteamCMD 合并为同一统一镜像；三个引用默认一致，旧 env 显式设置时仍优先采用
     gameDstImage: parsed.BSP_GAME_DST_IMAGE || UNIFIED_IMAGE_REF,
     steamcmdImage: parsed.BSP_STEAMCMD_IMAGE || UNIFIED_IMAGE_REF,
@@ -221,9 +274,10 @@ export function loadServerConfig(): ServerConfig {
       .map(item => item.trim().replace(/^https?:\/\//, '').replace(/\/+$/, ''))
       .filter(Boolean),
     edition: parsed.BSP_EDITION || 'community',
-    runtimeMode: parsed.BSP_RUNTIME_MODE,
-    nativeRuntimeDir: path.resolve(parsed.BSP_NATIVE_RUNTIME_DIR || path.join(defaultInstancesRoot, '..', 'runtime')),
-    nativeSteamcmdPath: path.resolve(parsed.BSP_NATIVE_STEAMCMD_PATH || '/opt/bubblesharkpanel/runtime/steamcmd/steamcmd.sh'),
+    runtimeMode,
+    networkProfile: parsed.BSP_NETWORK_PROFILE,
+    nativeRuntimeDir,
+    nativeSteamcmdPath,
     nativeSystemdUnitDir: path.resolve(parsed.BSP_NATIVE_SYSTEMD_UNIT_DIR || path.join(os.homedir(), '.config/systemd/user')),
     nativeUpdateDir: path.resolve(parsed.BSP_NATIVE_UPDATE_DIR || path.join(defaultInstancesRoot, '..', 'panel-update')),
     panelImage: parsed.PANEL_IMAGE || UNIFIED_IMAGE_REF,
@@ -285,7 +339,7 @@ export const DEFAULT_GUEST_LOGIN_ACCOUNT = 'guest'
  */
 export function resolveGuestLoginEnabled(input: {
   requested: boolean
-  runtimeMode: 'docker' | 'native'
+  runtimeMode: RuntimeMode
   mode: ServerConfig['mode']
   account: string | undefined
   adminUsername: string
@@ -293,7 +347,7 @@ export function resolveGuestLoginEnabled(input: {
   if (!input.requested) {
     return false
   }
-  if (input.runtimeMode !== 'native' || input.mode !== 'production') {
+  if (input.runtimeMode === 'docker' || input.mode !== 'production') {
     return false
   }
   const account = input.account?.trim() || DEFAULT_GUEST_LOGIN_ACCOUNT
@@ -311,7 +365,7 @@ export function resolveGuestLoginEnabled(input: {
  */
 export function describeGuestLoginRejection(input: {
   requested: boolean
-  runtimeMode: 'docker' | 'native'
+  runtimeMode: RuntimeMode
   mode: ServerConfig['mode']
   account: string | undefined
   adminUsername: string
@@ -319,8 +373,8 @@ export function describeGuestLoginRejection(input: {
   if (!input.requested) {
     return ''
   }
-  if (input.runtimeMode !== 'native') {
-    return 'BSP_GUEST_LOGIN_ENABLED 已开启，但当前是 Docker 运行时：一次有效登录等价于宿主机 root，游客预览会把它交给任何匿名访客，因此拒绝开放（改用 Native 模式部署，并在反向代理层再加一层访问控制）'
+  if (input.runtimeMode === 'docker') {
+    return 'BSP_GUEST_LOGIN_ENABLED 已开启，但当前是 Docker 运行时：一次有效登录等价于宿主机 root，游客预览会把它交给任何匿名访客，因此拒绝开放（改用 Native 或 Embedded 模式部署，并在反向代理层再加一层访问控制）'
   }
   if (input.mode !== 'production') {
     return `BSP_GUEST_LOGIN_ENABLED 已开启，但当前是 ${input.mode} 环境：游客登录只在 production 下开放`
@@ -390,11 +444,15 @@ export function resolveInstallLogsDir(dbPath: string) {
   return path.join(path.dirname(dbPath), 'install-logs')
 }
 
-export function ensureServerRuntimeDirs(config: Pick<ServerConfig, 'dbPath' | 'logDir' | 'instancesRoot' | 'backupsRoot' | 'nativeRuntimeDir'>) {
+export function ensureServerRuntimeDirs(config: Pick<ServerConfig, 'dbPath' | 'logDir' | 'instancesRoot' | 'backupsRoot' | 'nativeRuntimeDir' | 'steamcmdRoot'>) {
   fs.mkdirSync(path.dirname(config.dbPath), { recursive: true })
   fs.mkdirSync(config.logDir, { recursive: true })
   fs.mkdirSync(config.instancesRoot, { recursive: true })
   fs.mkdirSync(config.backupsRoot, { recursive: true })
   fs.mkdirSync(config.nativeRuntimeDir, { recursive: true })
   fs.mkdirSync(resolveInstallLogsDir(config.dbPath), { recursive: true })
+  if (config.steamcmdRoot) {
+    fs.mkdirSync(path.join(config.steamcmdRoot, 'home'), { recursive: true })
+    fs.mkdirSync(path.join(config.steamcmdRoot, 'runtime'), { recursive: true })
+  }
 }

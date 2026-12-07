@@ -3,7 +3,7 @@ import path from 'node:path'
 import { releaseBrandName } from '../../../../shared/release-brand'
 import { buildImageRef, formatPullError } from '../../infra/container/image-candidates'
 import { parseImageRef } from '../../infra/container/image-ref'
-import type { ServerConfig } from '../../shared/config'
+import type { RuntimeMode, ServerConfig } from '../../shared/config'
 import { loadServerConfig } from '../../shared/config'
 import { NATIVE_UPDATE_INSTALLER_HINT, resolveNativeUpdateSupport } from './panel-update-native'
 import { GITHUB_PROXY_SITES } from './panel-update-offline'
@@ -50,7 +50,7 @@ export interface GitHubReleaseSummary {
 }
 
 export interface PanelUpdateStatus {
-  runtimeMode: 'docker' | 'native'
+  runtimeMode: RuntimeMode
   image: HubImageUpdateInfo
   release: GitHubReleaseSummary | null
   lastCheckedAt: string | null
@@ -202,7 +202,7 @@ function parseVersionTriple(value: string | null | undefined): string | null {
 }
 
 export function resolveUpdateKind(input: {
-  runtimeMode: 'docker' | 'native'
+  runtimeMode: RuntimeMode
   updateAvailable: boolean
   currentVersion: string | null
   latestVersion: string | null
@@ -210,7 +210,7 @@ export function resolveUpdateKind(input: {
   if (!input.updateAvailable) {
     return 'none'
   }
-  if (input.runtimeMode === 'native') {
+  if (input.runtimeMode === 'native' || input.runtimeMode === 'embedded') {
     return 'newer'
   }
   if (!input.latestVersion) {
@@ -229,6 +229,12 @@ export function resolveUpdateKind(input: {
 
 export function buildManualUpdateCommand(stackPaths: StackPaths | null, releaseTag?: string | null): string {
   const config = loadServerConfig()
+  if (config.runtimeMode === 'embedded') {
+    return [
+      '# 在 NAS Compose 项目目录执行，或在 NAS Docker 管理界面拉取新镜像后重建容器：',
+      'docker compose -f docker-compose.nas.yml pull && docker compose -f docker-compose.nas.yml up -d',
+    ].join('\n')
+  }
   if (config.runtimeMode === 'native') {
     const currentTag = normalizeReleaseTag(config.releaseVersion, 'v0.3.10')
     const targetTag = normalizeReleaseTag(releaseTag, currentTag)
@@ -252,6 +258,15 @@ export function resolveApplySupport(
   config = loadServerConfig(),
   options: { nativePathUnitFile?: string, nativeHelperFile?: string } = {},
 ): ApplySupport {
+  if (config.runtimeMode === 'embedded') {
+    return {
+      imageSupported: false,
+      nativeSupported: false,
+      supported: false,
+      hint: '单容器（NAS）模式不支持面板内自更新，请在 NAS Docker 管理界面拉取新镜像并重建容器（/data 数据与缓存自动保留）。',
+      stackPaths: null,
+    }
+  }
   if (config.runtimeMode === 'native') {
     const nativeSupport = resolveNativeUpdateSupport(config, {
       pathUnitFile: options.nativePathUnitFile,

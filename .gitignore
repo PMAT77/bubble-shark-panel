@@ -24,6 +24,7 @@ docs_local/
 docs/*
 !docs/install-docker.md
 !docs/install-native.md
+!docs/install-nas.md
 !docs/reference.md
 !docs/MEMORY.md
 !docs/GLOSSARY.md

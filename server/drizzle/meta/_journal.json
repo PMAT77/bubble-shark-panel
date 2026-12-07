@@ -232,6 +232,13 @@
       "when": 1793003561726,
       "tag": "0032_scheduled_update",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "6",
+      "when": 1796616405094,
+      "tag": "0033_spicy_synch",
+      "breakpoints": true
     }
   ]
 }

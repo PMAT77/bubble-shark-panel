@@ -12,6 +12,10 @@ export interface PanelUpdatePresentation {
   versionLine: string
   /** 有更新但当前部署方式不能在面板内更新时为 true */
   needsManualCommand: boolean
+  /** 手动更新引导文案 */
+  manualUpdateNote: string
+  /** 当前运行模式是否支持在面板内触发下载/安装更新 */
+  inPanelUpdateSupported: boolean
   /** 更新进行中或失败时的过程说明；没有进行中的更新且没有失败时为 null */
   phaseLine: string | null
   /** 上一次更新失败，需用户处理后重试 */
@@ -26,6 +30,7 @@ export interface PanelUpdatePresentation {
 
 /** 四种环境原因的解决办法完全一样，对用户只说一句 */
 export const MANUAL_UPDATE_NOTE = '这种安装方式无法在面板里更新，请在服务器上执行'
+export const EMBEDDED_MANUAL_UPDATE_NOTE = '单容器（NAS）模式不支持面板内自更新，请在 NAS Docker 管理界面拉取新镜像并重建容器（/data 数据与缓存自动保留）'
 
 const PHASE_LINES: Record<UpdatePhase, string> = {
   idle: '',
@@ -173,6 +178,8 @@ export function buildPanelUpdatePresentation(status: PanelUpdateStatus | null): 
     return {
       versionLine: '',
       needsManualCommand: false,
+      manualUpdateNote: MANUAL_UPDATE_NOTE,
+      inPanelUpdateSupported: true,
       phaseLine: null,
       updateFailed: false,
       progressText: null,
@@ -180,6 +187,9 @@ export function buildPanelUpdatePresentation(status: PanelUpdateStatus | null): 
       actionLabel: '下载更新',
     }
   }
+
+  const inPanelUpdateSupported = status.runtimeMode !== 'embedded'
+  const manualUpdateNote = status.runtimeMode === 'embedded' ? EMBEDDED_MANUAL_UPDATE_NOTE : MANUAL_UPDATE_NOTE
 
   const image = status.image
   const version = resolveLocalVersion(image)
@@ -193,6 +203,8 @@ export function buildPanelUpdatePresentation(status: PanelUpdateStatus | null): 
     return {
       versionLine: buildVersionLine(version, RUNNING_SUFFIX[status.updatePhase] ?? '更新进行中'),
       needsManualCommand: false,
+      manualUpdateNote,
+      inPanelUpdateSupported,
       phaseLine,
       updateFailed,
       progressText,
@@ -227,6 +239,8 @@ export function buildPanelUpdatePresentation(status: PanelUpdateStatus | null): 
     needsManualCommand: !checkFailed && image.updateAvailable
       && !status.imageApplySupported
       && status.nativeUpdateSupported !== true,
+    manualUpdateNote,
+    inPanelUpdateSupported,
     phaseLine,
     updateFailed,
     progressText,

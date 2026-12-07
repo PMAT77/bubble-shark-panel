@@ -3,13 +3,15 @@ import { abortable } from '../../shared/abort'
 import path from 'node:path'
 import type Docker from 'dockerode'
 import { ensureInstallLogsDir } from '../../shared/instance-install/log-store'
+import type { RuntimeMode } from '../../shared/config'
+import { getServerContainerConfig } from '../../shared/config/container'
 import {
   formatSteamcmdMemoryLimitForLog,
   resolveSteamcmdContainerMemoryLimits,
 } from './steamcmd-container-resources'
 
 export interface ResourceSnapshot {
-  runtimeMode: 'docker' | 'native'
+  runtimeMode: RuntimeMode
   timestamp: string
   phase: string
   instanceId: string
@@ -113,8 +115,9 @@ export async function buildInstallResourceSnapshot(
   const containers = docker ? await collectManagedSteamcmdStats(docker) : []
   const limits = docker ? resolveSteamcmdContainerMemoryLimits('app-update') : undefined
 
+  const runtimeMode = docker ? 'docker' : getServerContainerConfig().runtimeMode === 'embedded' ? 'embedded' : 'native'
   return {
-    runtimeMode: docker ? 'docker' : 'native',
+    runtimeMode,
     timestamp: new Date().toISOString(),
     phase: input.phase,
     instanceId: input.instanceId,

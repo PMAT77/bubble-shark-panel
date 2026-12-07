@@ -217,6 +217,7 @@ export async function startPanelComposeUpdater(input: {
   const container = await docker.createContainer({
     name: UPDATER_CONTAINER_NAME,
     Image: input.updaterImage,
+    Entrypoint: [],
     Cmd: ['sh', '-c', buildUpdaterShellCommand(input.targetImage, input.releaseTag)],
     HostConfig: {
       AutoRemove: false,
@@ -270,6 +271,7 @@ export async function writePanelPortViaStackContainer(input: {
     const container = await docker.createContainer({
       name: PORT_SYNC_CONTAINER_NAME,
       Image: resolution.image,
+      Entrypoint: [],
       Cmd: ['sh', '-c', buildPanelPortWriteScript(input.envKey, input.port)],
       HostConfig: {
         Binds: [`${input.stackPaths.hostDir}:/stack`],

@@ -8,7 +8,7 @@
 
 | 参数 | 取值 | 用途 |
 | --- | --- | --- |
-| `--mode` | `auto` / `docker` / `native` | 部署模式；管道安装时 `auto` 默认 Docker，建议显式指定 |
+| `--mode` | `auto` / `docker` / `native` | 部署模式；管道安装时 `auto` 默认 Docker，建议显式指定；NAS 单容器镜像部署请设环境变量 `BSP_RUNTIME_MODE=embedded` |
 | `--network` | `auto` / `cn` / `global` | 网络档位；`cn` 临时切国内 apt 源、提高 SteamCMD 重试次数并在 Docker 模式优先走离线镜像包 |
 | `--no-swap` | — | 关闭首装自动创建 Swap 文件（等同 `BSP_SWAP_ON_INSTALL=0`） |
 | `--open-panel-port` | — | 在本机防火墙放行面板端口（默认 `9527/tcp`） |
@@ -64,10 +64,10 @@
 | `FORCE_PASSWORD_CHANGE` | `1` | 首次登录强制修改密码 |
 | `BSP_PASSWORD_RECOVERY_TOKEN` | 空 | 设为至少 16 位随机串后，登录页「忘记密码」可在线重置密码 |
 | `BSP_SYNC_ADMIN_PASSWORD_FROM_ENV` | `0` | 设 `1` 启动时将 `ADMIN_PASSWORD` 写回数据库，用完改回 `0` |
-| `BSP_GUEST_LOGIN_ENABLED` | `0` | 开启只读游客免密预览入口（仅 Native + `production` 模式生效） |
+| `BSP_GUEST_LOGIN_ENABLED` | `0` | 开启只读游客免密预览入口（仅 Native 或 `embedded` + `production` 模式生效） |
 | `BSP_GUEST_LOGIN_ACCOUNT` | `guest` | 游客账号名，不可与 `ADMIN_USERNAME` 相同 |
 
-> 开启游客预览须满足三条前提：仅 Native 模式生效、在反向代理层额外加访问控制、切勿在含敏感数据的生产面板开放（游客可读配置、玩家名单、备份列表与控制台日志）。详见 [SECURITY.md](../SECURITY.md)。
+> 开启游客预览须满足三条前提：仅 Native 或 `embedded`（不挂载 Docker Socket）模式生效、在反向代理层额外加访问控制、切勿在含敏感数据的生产面板开放（游客可读配置、玩家名单、备份列表与控制台日志）。详见 [SECURITY.md](../SECURITY.md)。
 
 ## 镜像与更新
 
@@ -97,7 +97,7 @@
 | `BSP_HOST_STEAMCMD_PLANNING_MB` | `1280` | 安装前内存守卫预留值（MiB） |
 | `BSP_HOST_DST_PLANNING_MB` | `512` | 启动守卫的单分片规划下界（MiB） |
 | `BSP_HOST_MEMORY_HEADROOM_MB` | `512` | 启动与安装守卫额外预留余量（MiB） |
-| `BSP_HOST_MIN_AVAILABLE_MB` | 不设置 | 设 `0` 关闭启动前内存守卫（小内存机慎用） |
+| `BSP_HOST_MIN_AVAILABLE_MB` | 不设置 | 设 `0` 关闭启动前内存守卫；`embedded` 模式下默认仅告警不拦截，设为正整数则恢复硬拦截 |
 | `BSP_SWAP_ON_INSTALL` | `1` | 首装小内存机自动建 Swap，设 `0` 关闭 |
 | `BSP_SWAP_SIZE` | 手动 `2G` / 首装按档位 | 显式 Swap 大小；首装默认按总内存分 `4G` / `3G` / `2G` |
 | `BSP_SWAP_FILE` | `/swapfile-bsp` | `bsp setup-swap` 创建的 Swap 文件路径（禁止覆盖未启用文件） |
@@ -118,6 +118,19 @@
 | `BSP_MOD_IMPORT_MAX_FILES` | `50000` | Mod ZIP 最大条目数 |
 | `BSP_MOD_IMPORT_MAX_DEPTH` | `32` | Mod ZIP 最大目录层数 |
 | `BSP_INSTALL_SEED_ENABLED` | `1` | 同机新实例从已停止实例复制游戏本体文件，减少重复下载 |
+
+## NAS 单容器环境变量（`embedded` 模式）
+
+使用统一镜像运行单容器模式时在 Compose 环境变量中配置（详见 [`docker-compose.nas.yml`](../docker-compose.nas.yml) 与 [NAS 单容器安装](install-nas.md)）：
+
+| 变量 | 默认 | 用途 |
+| --- | --- | --- |
+| `BSP_RUNTIME_MODE` | `docker` | 设为 `embedded` 启用单容器直管进程模式（无需 `docker.sock`） |
+| `BSP_DATA_ROOT` | `/data`（`embedded`） | 统一持久化根目录，派生 `panel/`、`instances/`、`backups/`、`logs/` 与 `steamcmd/` |
+| `BSP_STEAMCMD_ROOT` | `<BSP_DATA_ROOT>/steamcmd` | SteamCMD 登录缓存、配置与运行态持久化目录 |
+| `BSP_NETWORK_PROFILE` | `auto` | 设为 `cn` 时 SteamCMD 默认最大安装重试次数自动提高至 `8` |
+| `SERVER_HOST` | `::`（`embedded`） | `embedded` 模式下默认开启双栈监听，宿主不支持 IPv6 时自动回退 `0.0.0.0` |
+| `PUID` / `PGID` | 留空（`root`） | 容器启动入口按此 UID/GID 对齐 `/data/panel`、`/data/logs`、`steamcmd` 权限并 `setpriv` 降权 |
 
 ## 网络与下载
 

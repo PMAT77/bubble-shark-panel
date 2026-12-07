@@ -1,3 +1,4 @@
+import type { RuntimeMode } from '../config'
 import type { InstanceInstallProgress } from '../../../../shared/contracts/instance'
 
 type Phase = InstanceInstallProgress['phaseCode']
@@ -20,7 +21,7 @@ export class OverallInstallProgress {
   private highest = 1
   private readonly now: () => number
 
-  constructor(mode: 'docker' | 'native', backup: boolean, now = Date.now) {
+  constructor(mode: RuntimeMode, backup: boolean, now = Date.now) {
     this.now = now
     this.started = now()
     this.weights = mode === 'docker'

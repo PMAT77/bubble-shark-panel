@@ -55,6 +55,7 @@ async function ensureSteamcmdCacheVolumeOwnership(
     const initContainer = await abortable(docker.createContainer({
       Image: image,
       User: '0:0',
+      Entrypoint: [],
       Cmd: [
         '/bin/sh',
         '-ec',
@@ -459,6 +460,7 @@ export async function runSteamcmdJob(spec: SteamcmdJobSpec): Promise<SteamcmdJob
   container = await docker.createContainer({
     name: containerName,
     Image: spec.image,
+    Entrypoint: [],
     Cmd: containerCmd,
     User: spec.user,
     // v0.2.0 统一镜像 WORKDIR=/app；显式固定 steamcmd 工作目录以兼容 uid 1000 写入需求（与旧 steamcmd-base 镜像一致）。

@@ -132,6 +132,7 @@ export interface DbGameInstance {
   localBuildId: string | null
   remoteBuildId: string | null
   updateCheckedAt: string | null
+  autoStart: boolean
   createdAt: string
   updatedAt: string
 }
@@ -154,6 +155,7 @@ export interface CreateGameInstanceInput {
   lastError?: string | null
   lastErrorPhase?: DbInstanceErrorPhase | null
   runtimeWarning?: string | null
+  autoStart?: boolean
 }
 
 export interface UpdateGameInstanceRuntimeInput {

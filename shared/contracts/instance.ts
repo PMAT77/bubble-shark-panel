@@ -55,8 +55,15 @@ export const createInstanceBodySchema = z.object({
   queryPort: portSchema.optional(),
   gamePort: portSchema.optional(),
   rconPort: portSchema.optional(),
+  autoStart: z.boolean().optional(),
 })
 export type CreateInstancePayload = z.infer<typeof createInstanceBodySchema>
+
+export const instanceAutoStartBodySchema = z.object({
+  id: instanceIdSchema,
+  autoStart: z.boolean(),
+})
+export type InstanceAutoStartBody = z.infer<typeof instanceAutoStartBodySchema>
 
 export const instanceActionBodySchema = z.object({
   id: instanceIdSchema,
@@ -130,7 +137,7 @@ export const instanceInstallProgressSchema = z.object({
   phaseCode: z.enum(['prepare', 'steamcmd_image', 'source', 'backup', 'queue', 'connect', 'download', 'verify', 'stage', 'commit', 'finalize', 'runtime', 'copy', 'retry', 'cancelling', 'complete']),
   taskId: z.string().optional(),
   kind: z.enum(['install', 'update']).optional(),
-  runtimeMode: z.enum(['docker', 'native']).optional(),
+  runtimeMode: z.enum(['docker', 'native', 'embedded']).optional(),
   startedAt: z.string().optional(),
   phaseStartedAt: z.string().optional(),
   overallPercent: z.number().int().min(0).max(100).nullable().optional(),
@@ -231,6 +238,7 @@ export const instanceItemSchema = z.object({
   updateState: z.enum(['unchecked', 'current', 'available', 'unknown']).optional(),
   updateCheckError: z.string().nullable().optional(),
   runtimeStartedAt: z.string().nullable(),
+  autoStart: z.boolean().default(false),
   createdAt: z.string(),
   updatedAt: z.string(),
 })

@@ -5,6 +5,7 @@ import type { ContainerRef } from '../../infra/container/types'
 import type { WorldDefinition } from '../../../../shared/contracts/world'
 import { worldDefinitionSchema } from '../../../../shared/contracts/world'
 import { getContainerRuntime, pullGameDstImage } from '../../infra/container'
+import { isDirectProcessRuntimeMode } from '../../shared/config'
 import { getServerContainerConfig } from '../../shared/config/container'
 import { createDockerClient } from '../../infra/docker-connect'
 import { resolveInstanceContainerBind } from '../../infra/container/steamcmd-install-bind'
@@ -87,7 +88,7 @@ export async function runPreparedWorldStart(app: FastifyInstance, instance: DbGa
         return (spec.ports ?? []).map(port => port.hostPort)
       })
       const { runtimeMode } = getServerContainerConfig()
-      if (runtimeMode === 'native' && cluster.shardEnabled) ports.push(cluster.masterPort)
+      if (isDirectProcessRuntimeMode(runtimeMode) && cluster.shardEnabled) ports.push(cluster.masterPort)
       const reserved = await collectReservedDstPortsOnNode(instance.nodeId, instance.id, { onlyRunning: true })
       const overlap = ports.filter(port => reserved.has(port))
       if (overlap.length) throw new Error(formatCrossInstancePortConflictMessage(overlap))

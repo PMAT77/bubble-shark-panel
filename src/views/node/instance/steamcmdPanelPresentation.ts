@@ -13,7 +13,8 @@
 export type RuntimeEnvironmentTagType = 'success' | 'error' | 'warning' | 'default' | 'info'
 
 export interface RuntimeEnvironmentInput {
-  isNativeMode: boolean
+  isNativeMode?: boolean
+  runtimeMode?: 'docker' | 'native' | 'embedded'
   runtimeAvailable: boolean
   steamcmdInstalled: boolean
   gameDstInstalled: boolean
@@ -56,6 +57,7 @@ export interface RuntimeEnvironmentView {
 
 const DOCKER_UNAVAILABLE_HINT = '面板未连上 Docker，请确认 Docker 已启动。'
 const NATIVE_UNAVAILABLE_HINT = '运行环境不可用，请确认系统服务已启动。'
+const EMBEDDED_UNAVAILABLE_HINT = '单容器运行环境异常，请确认容器目录权限与 /data 挂载正常。'
 const IMAGE_MISSING_HINT = '提前准备可缩短创建实例的等待。'
 
 /**
@@ -69,11 +71,13 @@ function isUnifiedImageRef(steamcmdImage: string, gameDstImage: string): boolean
 }
 
 export function resolveRuntimeEnvironmentView(input: RuntimeEnvironmentInput): RuntimeEnvironmentView {
-  const { isNativeMode, runtimeAvailable } = input
+  const mode = input.runtimeMode ?? (input.isNativeMode ? 'native' : 'docker')
+  const isDirectMode = mode === 'native' || mode === 'embedded'
+  const { runtimeAvailable } = input
   const imageReady = input.steamcmdInstalled && input.gameDstInstalled
-  const imageUnified = !isNativeMode && isUnifiedImageRef(input.steamcmdImage, input.gameDstImage)
+  const imageUnified = !isDirectMode && isUnifiedImageRef(input.steamcmdImage, input.gameDstImage)
 
-  const imageRows: RuntimeEnvironmentImageView[] = isNativeMode
+  const imageRows: RuntimeEnvironmentImageView[] = isDirectMode
     ? [{ label: 'SteamCMD 路径', value: input.steamcmdImage }]
     : imageUnified
       ? [{ label: '游戏镜像', value: input.steamcmdImage }]
@@ -82,11 +86,12 @@ export function resolveRuntimeEnvironmentView(input: RuntimeEnvironmentInput): R
           { label: '运行镜像', value: input.gameDstImage },
         ]
 
-  const tags: RuntimeEnvironmentTagView[] = [isNativeMode
-    ? { text: runtimeAvailable ? '运行环境正常' : '运行环境异常', type: runtimeAvailable ? 'success' : 'error' }
+  const directRunningLabel = mode === 'embedded' ? '单容器运行中' : '运行环境正常'
+  const tags: RuntimeEnvironmentTagView[] = [isDirectMode
+    ? { text: runtimeAvailable ? directRunningLabel : '运行环境异常', type: runtimeAvailable ? 'success' : 'error' }
     : { text: runtimeAvailable ? 'Docker 可用' : 'Docker 不可用', type: runtimeAvailable ? 'success' : 'error' }]
 
-  if (isNativeMode) {
+  if (isDirectMode) {
     tags.push({
       text: input.steamcmdInstalled ? 'SteamCMD 已就绪' : 'SteamCMD 未就绪',
       type: input.steamcmdInstalled ? 'success' : 'default',
@@ -112,9 +117,14 @@ export function resolveRuntimeEnvironmentView(input: RuntimeEnvironmentInput): R
 
   let hint: RuntimeEnvironmentHint | null = null
   if (!runtimeAvailable) {
-    hint = { tone: 'error', text: isNativeMode ? NATIVE_UNAVAILABLE_HINT : DOCKER_UNAVAILABLE_HINT }
+    const unavailableText = mode === 'embedded'
+      ? EMBEDDED_UNAVAILABLE_HINT
+      : isDirectMode
+        ? NATIVE_UNAVAILABLE_HINT
+        : DOCKER_UNAVAILABLE_HINT
+    hint = { tone: 'error', text: unavailableText }
   }
-  else if (!isNativeMode && !imageReady) {
+  else if (!isDirectMode && !imageReady) {
     hint = { tone: 'warning', text: IMAGE_MISSING_HINT }
   }
 
@@ -122,10 +132,10 @@ export function resolveRuntimeEnvironmentView(input: RuntimeEnvironmentInput): R
     imageUnified,
     imageRows,
     tags,
-    primaryActionLabel: isNativeMode ? '检查 SteamCMD' : '准备游戏镜像',
-    // imageUnified 已蕴含 !isNativeMode，但仍显式写出：Native 下运行环境不可用会让
+    primaryActionLabel: isDirectMode ? '检查 SteamCMD' : '准备游戏镜像',
+    // imageUnified 已蕴含 !isDirectMode，但仍显式写出：直接进程模式下运行环境不可用会让
     // gameDstInstalled 为 false，只靠 !imageUnified 会把「手动拉取运行镜像」漏出来。
-    secondaryPullVisible: !isNativeMode && !imageUnified && !input.gameDstInstalled,
+    secondaryPullVisible: !isDirectMode && !imageUnified && !input.gameDstInstalled,
     hint,
   }
 }

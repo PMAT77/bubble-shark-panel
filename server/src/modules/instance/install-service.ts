@@ -16,7 +16,7 @@ import {
   getGameInstanceById,
   updateGameInstanceRuntime as persistGameInstanceRuntime,
 } from '../../shared/db/index'
-import { loadServerConfig, resolveInstallLogsDir } from '../../shared/config'
+import { isDirectProcessRuntimeMode, loadServerConfig, resolveInstallLogsDir } from '../../shared/config'
 import { abortable } from '../../shared/abort'
 import { ensureContainerRuntimeReady } from './container-lifecycle'
 import { createInstanceBackup, createInstanceBackupUnlocked } from '../backup/backup-service'
@@ -361,12 +361,15 @@ async function finalizeSuccessfulInstall(
   if (!startScriptResult.ok) throw new Error('准备启动文件失败：' + startScriptResult.message)
   logWriter.completeWork('layout')
   assertNotCancelled(input.instanceId)
-  logWriter.appendLine('正在准备游戏运行环境镜像（首次可能需数分钟）…')
-  const runtimeImageResult = await ensureGameRuntimeImageReady(input.appId, { signal: installSignal(input.instanceId), onProgress: imageProgress(logWriter), timeoutMs: resolveSteamcmdAppUpdateTimeoutMs() })
-  if (!runtimeImageResult.ok) throw new Error('游戏运行环境镜像准备失败：' + runtimeImageResult.error)
-  if (getServerContainerConfig().runtimeMode === 'native') {
+  if (isDirectProcessRuntimeMode(getServerContainerConfig().runtimeMode)) {
+    logWriter.appendLine('正在检查单容器/本地运行环境…')
     const ready = await abortable(ensureContainerRuntimeReady(), installSignal(input.instanceId))
     if (!ready.ok) throw new Error(ready.message)
+  }
+  else {
+    logWriter.appendLine('正在准备游戏运行环境镜像（首次可能需数分钟）…')
+    const runtimeImageResult = await ensureGameRuntimeImageReady(input.appId, { signal: installSignal(input.instanceId), onProgress: imageProgress(logWriter), timeoutMs: resolveSteamcmdAppUpdateTimeoutMs() })
+    if (!runtimeImageResult.ok) throw new Error('游戏运行环境镜像准备失败：' + runtimeImageResult.error)
   }
   assertNotCancelled(input.instanceId)
   logWriter.completeWork('runtime')
@@ -415,9 +418,12 @@ async function runInstallPipeline(
     return
   }
 
-  const memoryError = assertHostMemoryForInstall()
-  if (memoryError) {
-    throw new Error(memoryError)
+  const pressure = assessHostMemoryForHeavyOperation('steamcmd-install')
+  if (!pressure.ok) {
+    throw new Error(`${pressure.summary}\n\n${pressure.detail}`)
+  }
+  if (pressure.warning) {
+    logWriter.appendLine(`[内存提示] ${pressure.warning.summary}`)
   }
 
   const pathError = await prepareInstallPathForSteamcmdAsync(input.installPath, installSignal(input.instanceId))
@@ -432,9 +438,11 @@ async function runInstallPipeline(
   logWriter.completeWork(runtimeMode === 'docker' ? 'steamcmd_image' : 'prepare')
 
   logWriter.appendLine(
-    getServerContainerConfig().runtimeMode === 'native'
-      ? '安装任务启动（SteamCMD 将以 bsp 用户直接运行）'
-      : '安装任务启动（已调整安装目录为 SteamCMD 容器用户可写）',
+    runtimeMode === 'embedded'
+      ? '安装任务启动（SteamCMD 将在单容器内直接运行）'
+      : runtimeMode === 'native'
+        ? '安装任务启动（SteamCMD 将以 bsp 用户直接运行）'
+        : '安装任务启动（已调整安装目录为 SteamCMD 容器用户可写）',
   )
   await logInstallResourcePhase(logWriter, input.instanceId, 'install_pipeline_start')
   await writeInstallLogMeta(input.instanceId, 'running', null)
@@ -903,7 +911,7 @@ export async function reconcileStaleInstallingInstances(app: FastifyInstance): P
     const cluster = path.join(installPath, DST_STORAGE_DIR, DST_CONF_DIR, DST_CLUSTER_NAME)
     const filesComplete = installPath && validateSteamcmdAppUpdateResult({ ok: true, output: '' }, installPath, instance.gameCode).ok
       && ['cluster.ini', 'Master/server.ini', 'Master/worldgenoverride.lua'].every(file => fs.existsSync(path.join(cluster, file)))
-    const runtimeReady = getServerContainerConfig().runtimeMode === 'native'
+    const runtimeReady = isDirectProcessRuntimeMode(getServerContainerConfig().runtimeMode)
       ? (await ensureContainerRuntimeReady()).ok : await isGameDstImagePresent()
     const checkpoint = getInstanceInstallProgress(instance)
     const installCompletedOnDisk = Boolean(filesComplete && runtimeReady && (!instance.installTaskId || checkpoint?.readyToCommit))

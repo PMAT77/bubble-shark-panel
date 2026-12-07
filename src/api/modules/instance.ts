@@ -110,6 +110,7 @@ export default {
     ...(options?.autoAllocatePorts ? { autoAllocatePorts: true } : {}),
   }) as Promise<{ data: { taskId?: string } }>,
   deleteInstance: (id: string, options?: { suppressErrorToast?: boolean }) => api.post('app/instance/delete', { id }, options),
+  setInstanceAutoStart: (data: { id: string, autoStart: boolean }) => api.post('app/instance/auto-start', data) as Promise<{ data: { isSuccess: boolean, autoStart: boolean } }>,
   getInstanceConnectInfo: (instanceId: string) => api.get('app/instance/connect-info', {
     params: { instanceId },
   }) as Promise<{ data: InstanceConnectInfo }>,

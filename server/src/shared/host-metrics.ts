@@ -2,6 +2,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
+import { loadServerConfig } from './config'
+import { readEffectiveMemoryReading } from './container-memory'
 import { kbToGb, readProcMeminfoKb } from './proc-meminfo'
 
 export interface HostResourceSnapshot {
@@ -119,9 +121,27 @@ export function getCpuUsageRate() {
   return sampleCpuUsageRate(false) ?? 0
 }
 
-export function getDiskUsage() {
-  const rootPath = path.parse(process.cwd()).root || process.cwd()
-  const stats = fs.statfsSync(rootPath)
+function resolveExistingStatfsTarget(preferredPath?: string): string {
+  const candidates = [preferredPath, loadServerConfig().instancesRoot, process.cwd()].filter((v): v is string => Boolean(v?.trim()))
+  for (const candidate of candidates) {
+    let current = path.resolve(candidate)
+    while (true) {
+      if (fs.existsSync(current)) {
+        return current
+      }
+      const parent = path.dirname(current)
+      if (parent === current) {
+        break
+      }
+      current = parent
+    }
+  }
+  return path.parse(process.cwd()).root || process.cwd()
+}
+
+export function getDiskUsage(preferredPath?: string) {
+  const statTarget = resolveExistingStatfsTarget(preferredPath)
+  const stats = fs.statfsSync(statTarget)
   const total = stats.blocks * stats.bsize
   const available = stats.bavail * stats.bsize
   const used = total - available
@@ -196,7 +216,14 @@ export function resolveSwapUsage(totalKb: number | null, freeKb: number | null):
 /** 采集当前宿主机 CPU / 内存 / 磁盘快照（node 与 system 模块共用） */
 export function collectHostResourceSnapshot(): HostResourceSnapshot {
   const cpuUsageRate = getCpuUsageRate()
-  const memory = resolveMemoryUsage(os.totalmem(), readProcMeminfoKb('MemAvailable'))
+  const effective = readEffectiveMemoryReading()
+  const totalBytes = effective.cgroupLimited && effective.totalMb !== null
+    ? effective.totalMb * 1024 * 1024
+    : os.totalmem()
+  const availableKb = effective.cgroupLimited && effective.availableMb !== null
+    ? effective.availableMb * 1024
+    : readProcMeminfoKb('MemAvailable')
+  const memory = resolveMemoryUsage(totalBytes, availableKb)
   const disk = getDiskUsage()
   const diskUsageRate = disk.totalGb > 0
     ? Number(clampPercent((disk.usedGb / disk.totalGb) * 100).toFixed(2))

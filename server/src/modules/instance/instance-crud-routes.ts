@@ -8,6 +8,7 @@ import type { ApiErrorResponse, ApiSuccessResponse } from '../../../../shared/co
 import {
   createInstanceBodySchema,
   instanceActionBodySchema,
+  instanceAutoStartBodySchema,
   instanceIdsBodySchema,
 } from '../../../../shared/contracts/instance'
 import { DST_APP_ID } from '../../infra/game-adapter/dst/constants'
@@ -24,6 +25,7 @@ import {
   getSystemBackupSettings,
   getSystemSteamcmdConfig,
   removePlayerProfilesByInstance,
+  updateGameInstanceAutoStart,
   updateGameInstanceRuntime,
 } from '../../shared/db/index'
 import { hostMemoryPressureError } from '../../shared/http/host-memory-pressure-error'
@@ -133,6 +135,7 @@ export function registerInstanceCrudRoutes(app: FastifyInstance) {
         lastExitCode: null,
         lastCommand: '等待安装任务启动',
         lastError: null,
+        autoStart: body.autoStart === true,
       })
     }
     let instance
@@ -298,6 +301,20 @@ export function registerInstanceCrudRoutes(app: FastifyInstance) {
     const applied = await applyDstPortAutoAllocate({ instanceId: id, nodeId: current.nodeId, installPath })
     if (!applied.ok) return businessError(applied.message, request)
     return success({ gamePort: applied.gamePort }, request)
+  })
+
+  app.post('/app/instance/auto-start', async (request): Promise<ApiSuccessResponse<{ isSuccess: boolean, autoStart: boolean }> | ApiErrorResponse> => {
+    const body = instanceAutoStartBodySchema.safeParse(request.body ?? {})
+    if (!body.success) return businessError('请求参数无效', request)
+    const { id, autoStart } = body.data
+    const authorized = await authorizeInstance(request, id, 'instance:lifecycle')
+    if (authorized.error) return authorized.error
+    const current = await getGameInstanceById(id)
+    if (!current) return businessError('实例不存在', request)
+    if (current.nodeId !== LOCAL_NODE_ID) return businessError('当前仅支持本地节点执行实例命令', request)
+    const updated = await updateGameInstanceAutoStart(id, autoStart)
+    if (!updated) return businessError('实例不存在', request)
+    return success({ isSuccess: true, autoStart: updated.autoStart }, request)
   })
 
   app.post('/app/instance/delete', async (request): Promise<ApiSuccessResponse<{ isSuccess: boolean }> | ApiErrorResponse> => {

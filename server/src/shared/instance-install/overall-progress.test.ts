@@ -3,7 +3,7 @@ import { it } from 'node:test'
 import { OverallInstallProgress } from './overall-progress'
 
 it('uses fixed mode/backup weights and reserves 100 for committed success', () => {
-  for (const mode of ['docker', 'native'] as const) {
+  for (const mode of ['docker', 'native', 'embedded'] as const) {
     for (const backup of [false, true]) {
       const progress = new OverallInstallProgress(mode, backup)
       assert.equal(Object.values(progress.weights).reduce((sum, weight) => sum + weight, 0), 100)

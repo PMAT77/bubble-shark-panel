@@ -4,7 +4,7 @@
 [![CI](https://github.com/PMAT77/bubble-shark-panel/actions/workflows/ci.yml/badge.svg)](https://github.com/PMAT77/bubble-shark-panel/actions/workflows/ci.yml)
 ![Stable](https://img.shields.io/badge/status-v1.0.0%20Stable-brightgreen)
 
-在浏览器里管理《饥荒联机版》（DST）专用服务器，支持 Docker 与 Native（裸机）systemd 两种 Linux 部署方式。
+在浏览器里管理《饥荒联机版》（DST）专用服务器，支持 Docker、单容器（NAS）与 Native（裸机）systemd 三种 Linux 部署方式。
 
 **开始使用：[官方社区](https://bubble-shark.online/) · [在线体验](#在线体验) · [快速安装](#快速安装) · [存档导入](#存档导入)**
 
@@ -72,11 +72,21 @@ curl -fsSL "https://raw.githubusercontent.com/PMAT77/bubble-shark-panel/v1.0.0/s
   | sudo bash -s -- --mode native
 ```
 
+### NAS 单容器模式
+
+群晖、飞牛、绿联、极空间、Unraid 等 NAS 可使用单容器模式（`BSP_RUNTIME_MODE=embedded`，无需挂载 Docker Socket），下载仓库根目录的 [`docker-compose.nas.yml`](docker-compose.nas.yml) 后在 NAS 本地存储池目录启动：
+
+```bash
+mkdir -p ./data
+docker compose -f docker-compose.nas.yml up -d
+```
+
 安装完成后打开浏览器访问面板（默认端口 `9527`），首次登录修改初始密码即可在「实例管理」创建 DST 实例。
 
 详细文档：
 
 - [Docker 模式安装](docs/install-docker.md)（含[国内服务器安装说明](docs/install-docker.md#安装国内服务器)）
+- [NAS 单容器安装](docs/install-nas.md)
 - [裸机 systemd 模式安装](docs/install-native.md)
 - [参数速查](docs/reference.md) · [内存档位](docs/MEMORY.md) · [术语表](docs/GLOSSARY.md)
 
@@ -86,7 +96,8 @@ curl -fsSL "https://raw.githubusercontent.com/PMAT77/bubble-shark-panel/v1.0.0/s
 
 | 部署方式 | 适合场景 | 运行方式 |
 | --- | --- | --- |
-| Docker | 游戏社区、习惯容器编排的服务器 | 面板与游戏运行在 Docker 容器中 |
+| Docker | 游戏社区、习惯容器编排的服务器 | 面板与游戏运行在独立 Docker 容器中 |
+| 单容器（NAS） | 群晖、飞牛、绿联、极空间、Unraid 等家庭 NAS | 单容器直接托管面板与游戏进程，无需挂载 Docker Socket |
 | Native systemd | 个人服务器、不希望安装 Docker | 面板为系统级 systemd 服务，游戏为 `bsp` 用户级 systemd 服务 |
 
 ## 当前限制与安全
@@ -94,7 +105,7 @@ curl -fsSL "https://raw.githubusercontent.com/PMAT77/bubble-shark-panel/v1.0.0/s
 - **操作系统**：仅支持 Debian 12、Ubuntu 22.04 / 24.04 等 apt 系 Linux，不支持 Windows 部署。
 - **支持游戏**：当前完整适配《饥荒联机版》（DST）。
 - **规划中能力**：多节点管理、组织 / 租户隔离、SSO 与插件在线分发尚未开发。
-- **Docker 权限边界**：Docker 模式需要挂载宿主机 Docker Socket 管理游戏容器，面板的有效登录等价于宿主机 root 权限，请仅在可信环境中部署。
+- **权限边界**：Docker 模式需要挂载宿主机 Docker Socket 管理游戏容器，面板的有效登录等价于宿主机 root 权限，请仅在可信环境中部署；单容器（NAS）模式与 Native 模式不挂载宿主机 Docker Socket。
 - **部署建议**：设置强密码，不将面板直接暴露在公网，通过反向代理、IP 白名单或 VPN 限制访问；面板内的角色与实例权限仅约束面板操作，不构成宿主机隔离。
 
 完整安全说明见 [SECURITY.md](SECURITY.md)。

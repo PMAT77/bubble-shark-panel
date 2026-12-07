@@ -106,6 +106,7 @@ export class DockerContainerRuntime implements ContainerRuntime {
     const container = await this.docker.createContainer({
       name: spec.name,
       Image: spec.image,
+      Entrypoint: [],
       Cmd: spec.cmd,
       WorkingDir: spec.workingDir,
       Env: spec.env

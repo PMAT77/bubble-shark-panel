@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { InstanceItem } from '@/api/modules/instance'
-import { NButton, NCard, NDropdown, NModal, NStatistic, useMessage } from 'naive-ui'
+import { NButton, NCard, NDropdown, NModal, NStatistic, NSwitch, useMessage } from 'naive-ui'
 import type { DropdownOption } from 'naive-ui'
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { routeToInstanceConsole } from '@/navigation/game-routes'
@@ -21,6 +21,7 @@ import {
 import { useInstanceRuntimeObservability } from '../../composables/useInstanceRuntimeObservability'
 import InstanceInstallLogModal from '../InstanceInstallLogModal.vue'
 import apiInstance from '@/api/modules/instance'
+import apiSystem from '@/api/modules/system'
 import { canRetryInstanceInstall, resolveInstanceUpdateState, buildInstanceUpdateCheckNotice, INSTANCE_VERSION_UNKNOWN_NOTICE } from '../../instanceUpdatePresentation'
 import { waitForInstanceUpdateCheckJob } from '../../composables/instanceUpdateCheckJob'
 import { formatDateTime } from '../../utils'
@@ -51,6 +52,8 @@ const router = useRouter()
 const route = useRoute()
 const installLogVisible = ref(false)
 const updateCheckLoading = ref(false)
+const autoStartLoading = ref(false)
+const isEmbeddedRuntime = ref(false)
 let updateCheckController: AbortController | undefined
 const pageActive = ref(false)
 const { anomalies, detailsVisible, showDetails } = useInstanceAnomalyNotice(computed(() => props.instance), pageActive)
@@ -82,7 +85,12 @@ function activateObservability() {
   pageActive.value = route.name === 'nodeInstanceDetail'
   if (pageActive.value) syncRuntimeObservabilityPolling()
 }
-onMounted(activateObservability)
+onMounted(() => {
+  activateObservability()
+  void apiSystem.getRuntimeMeta().then((res) => {
+    isEmbeddedRuntime.value = res.data.runtimeMode === 'embedded'
+  }).catch(() => {})
+})
 /**
  * 本卡片挂在「实例详情」页内，而详情页开了 `keepAlive`：从详情页切走时父页面只会 `deactivate`，
  * 卡片自身不会 unmount，只写 `onBeforeUnmount` 的话两个定时器（指标轮询 + 每秒一次的运行时长 tick）
@@ -234,6 +242,24 @@ function runMaintenance(key: string) {
   else if (key === 'log') installLogVisible.value = true
   else if (key === 'delete') requestDangerous('delete')
 }
+
+async function toggleAutoStart(nextValue: boolean) {
+  if (!props.instance || autoStartLoading.value) {
+    return
+  }
+  autoStartLoading.value = true
+  try {
+    await apiInstance.setInstanceAutoStart({ id: props.instance.id, autoStart: nextValue })
+    message.success(nextValue ? '已开启随面板自启' : '已关闭随面板自启')
+    emit('refreshed')
+  }
+  catch (error) {
+    message.error(error instanceof Error ? error.message : '更新自启设置失败')
+  }
+  finally {
+    autoStartLoading.value = false
+  }
+}
 </script>
 
 <template>
@@ -276,7 +302,7 @@ function runMaintenance(key: string) {
           {{ formatUptime(uptimeSeconds) }}
         </NStatistic>
       </div>
-      <div class="flex flex-wrap gap-2">
+      <div class="flex flex-wrap items-center gap-2">
         <NButton
           size="small"
           type="primary"
@@ -316,6 +342,19 @@ function runMaintenance(key: string) {
             维护 <FaIcon name="i-lucide:chevron-down" class="ml-1" />
           </NButton>
         </NDropdown>
+        <label
+          v-if="isEmbeddedRuntime && hasPermission('instance:lifecycle')"
+          class="inline-flex items-center gap-1.5 text-xs text-muted-foreground ml-auto"
+        >
+          <NSwitch
+            size="small"
+            :value="Boolean(instance.autoStart)"
+            :loading="autoStartLoading"
+            :disabled="actionRunning || isInstalling"
+            @update:value="toggleAutoStart"
+          />
+          <span>随面板自启</span>
+        </label>
       </div>
     </template>
     <p v-else class="text-sm text-muted-foreground">

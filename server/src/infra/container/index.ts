@@ -1,5 +1,6 @@
 import { getServerContainerConfig } from '../../shared/config/container'
 import { DockerContainerRuntime } from './docker-runtime'
+import { EmbeddedProcessRuntime } from './embedded-process-runtime'
 import { NativeSystemdRuntime } from './native-systemd-runtime'
 import type { ContainerRuntime } from './types'
 
@@ -13,14 +14,28 @@ export function getContainerRuntime(): ContainerRuntime {
       nativeSystemdUnitDir,
       runtimeMode,
     } = getServerContainerConfig()
-    runtime = runtimeMode === 'native'
-      ? new NativeSystemdRuntime({
-          runtimeDir: nativeRuntimeDir,
-          unitDir: nativeSystemdUnitDir,
-        })
-      : new DockerContainerRuntime(dockerHost)
+    if (runtimeMode === 'native') {
+      runtime = new NativeSystemdRuntime({
+        runtimeDir: nativeRuntimeDir,
+        unitDir: nativeSystemdUnitDir,
+      })
+    }
+    else if (runtimeMode === 'embedded') {
+      runtime = new EmbeddedProcessRuntime({
+        runtimeDir: nativeRuntimeDir,
+      })
+    }
+    else {
+      runtime = new DockerContainerRuntime(dockerHost)
+    }
   }
   return runtime
+}
+
+export async function shutdownEmbeddedRuntime(timeoutMs = 25_000): Promise<void> {
+  if (runtime instanceof EmbeddedProcessRuntime) {
+    await runtime.shutdownAll(timeoutMs)
+  }
 }
 
 export * from './types'

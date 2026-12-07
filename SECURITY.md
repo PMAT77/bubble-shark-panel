@@ -65,7 +65,7 @@
 
 面板内置一个**游客角色**：零写权限、不可修改权限点、不可删除，专为「让别人只读看一眼」准备。它默认没有被使用，面板也不开放公开预览入口。要用它时，两条前提同时满足：
 
-1. **必须是 Native 模式部署**。Docker 模式下一次有效登录等于宿主机 root，把只读账号开给外部人员等于把宿主机交出去；
+1. **必须是 Native 或单容器（`embedded`）模式部署**。这两种模式均不挂载宿主机 Docker Socket；Docker 模式下一次有效登录等于宿主机 root，把只读账号开给外部人员等于把宿主机交出去；
 2. **在反向代理层再加一层访问控制**（IP 白名单、Basic Auth 或 VPN，见下方最佳实践）。面板自身的登录只作为第二道，不作为唯一一道。
 
 手工用法是在「成员管理」里建一个账号并挂上游客角色。**只有配置里的那个游客账号可以挂这个角色**：把它挂到某个在用的运维账号上，那个账号会静默失去全部操作能力（还用自己的密码登录，但所有按钮消失、写操作一律被拒），而界面上不会说明原因，因此成员管理会直接拒绝这类分配。
@@ -74,7 +74,7 @@
 
 如果希望访客点一下就能进（例如放在 GitHub 上让人试），可在 `panel.env` 设置 `BSP_GUEST_LOGIN_ENABLED=1`。开启后登录页会出现「游客预览」按钮，面板启动时自动预置一个只读账号，它的口令是随机值、不落盘、不出现在任何接口响应里——**面板不提供也不需要任何游客口令**。会话由服务端的 `POST /app/account/guest-login` 直接签发。
 
-这个开关有三道闸门，缺一不可：显式打开、Native 运行时、`production` 环境。**Docker 模式下即使打开也不会生效**，面板会在启动日志里给出原因。此外还有两条限制：
+这个开关有三道闸门，缺一不可：显式打开、Native 或 `embedded` 运行时、`production` 环境。**Docker 模式下即使打开也不会生效**，面板会在启动日志里给出原因。此外还有两条限制：
 
 - 游客账号名（`BSP_GUEST_LOGIN_ACCOUNT`，默认 `guest`）不允许与 `ADMIN_USERNAME` 相同；
 - 游客入口的限流只按 IP 维度计数，因此任何一个 IP 都无法把其他访客锁在门外。
@@ -120,4 +120,4 @@ sudo bash install.sh --mode docker
 2. 在 `panel.env` 设置 `BSP_TRUST_PROXY`（可信代理地址）。不设置时面板只能看到代理的 IP，登录限流与日志来源都会失真。
 3. 代理层再加一层访问控制（IP 白名单、Basic Auth 或 VPN），比只依赖面板登录更稳妥。
 
-更多安装安全提示见[Docker 模式安装](docs/install-docker.md)与 [Native systemd 模式安装](docs/install-native.md)。
+更多安装安全提示见[Docker 模式安装](docs/install-docker.md)、[NAS 单容器安装](docs/install-nas.md)与 [Native systemd 模式安装](docs/install-native.md)。

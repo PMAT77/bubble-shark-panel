@@ -63,6 +63,8 @@ export const gameInstances = sqliteTable('game_instances', {
   localBuildId: text('local_build_id'),
   remoteBuildId: text('remote_build_id'),
   updateCheckedAt: text('update_checked_at'),
+  /** 是否随面板启动自动开启（主要用于 embedded 单容器模式） */
+  autoStart: integer('auto_start').notNull().default(0),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 })

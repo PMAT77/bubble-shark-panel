@@ -386,7 +386,7 @@ export interface ModAccessStatusDto {
     steamcmdProxyConfigured: boolean
     relayListsOnly: boolean
     webApiConfigured: boolean
-    runtime: 'docker' | 'native'
+    runtime: 'docker' | 'native' | 'embedded'
     networkMode: 'bridge' | 'host'
   }
 }

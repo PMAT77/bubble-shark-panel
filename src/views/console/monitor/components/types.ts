@@ -43,7 +43,7 @@ export interface SystemInfoData {
     hostname: string
   }
   panelVersion: string
-  runtimeMode: 'docker' | 'native'
+  runtimeMode: 'docker' | 'native' | 'embedded'
   runtimeStatus: 'running' | 'stopped'
   dockerStatus: 'running' | 'stopped'
 }

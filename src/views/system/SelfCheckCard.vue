@@ -60,10 +60,16 @@ async function runSelfCheck() {
   }
 }
 
+const runtimeModeLabelMap: Record<SelfCheckReport['runtimeMode'], string> = {
+  docker: 'Docker 模式',
+  native: 'Native 模式',
+  embedded: '单容器（NAS）模式',
+}
+
 function buildCopyText(target: SelfCheckReport): string {
   const lines = [
     `BubbleSharkPanel 环境自检（${target.generatedAt}）`,
-    `版本：${target.releaseVersion || '开发构建'}　运行方式：${target.runtimeMode}`,
+    `版本：${target.releaseVersion || '开发构建'}　运行方式：${runtimeModeLabelMap[target.runtimeMode] ?? target.runtimeMode}`,
     '',
     ...target.items.map((item: SelfCheckItem) =>
       `[${statusMeta[item.status].label}] ${item.label}：${item.detail}`),

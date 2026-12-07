@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
-import { isAllowedBrowsePath, listChildEntries } from './filesystem-browse'
+import { getAllowedBrowseRoots, isAllowedBrowsePath, listChildEntries } from './filesystem-browse'
 
 let workDir: string
 let rootDir: string
@@ -46,5 +46,29 @@ describe('filesystem browse sandbox', () => {
     const names = listChildEntries(rootDir, [rootDir]).map(item => item.name)
     assert.ok(names.includes('inner'))
     assert.ok(!names.includes('escape'))
+  })
+
+  it('includes BSP_DATA_ROOT in allowed browse roots on Linux', () => {
+    if (process.platform !== 'linux') {
+      return
+    }
+    const prevMode = process.env.BSP_RUNTIME_MODE
+    const prevDataRoot = process.env.BSP_DATA_ROOT
+    const prevInstancesRoot = process.env.BSP_INSTANCES_ROOT
+    try {
+      process.env.BSP_RUNTIME_MODE = 'embedded'
+      process.env.BSP_DATA_ROOT = rootDir
+      delete process.env.BSP_INSTANCES_ROOT
+      const roots = getAllowedBrowseRoots()
+      assert.ok(roots.includes(rootDir))
+    }
+    finally {
+      if (prevMode === undefined) delete process.env.BSP_RUNTIME_MODE
+      else process.env.BSP_RUNTIME_MODE = prevMode
+      if (prevDataRoot === undefined) delete process.env.BSP_DATA_ROOT
+      else process.env.BSP_DATA_ROOT = prevDataRoot
+      if (prevInstancesRoot === undefined) delete process.env.BSP_INSTANCES_ROOT
+      else process.env.BSP_INSTANCES_ROOT = prevInstancesRoot
+    }
   })
 })

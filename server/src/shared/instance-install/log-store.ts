@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import type { RuntimeMode } from '../config'
 import { instanceInstallProgressSchema, type InstanceInstallProgress } from '../../../../shared/contracts/instance'
 import { isBenignSteamcmdLogLine, STEAMCMD_FAILURE_LINE } from '../../infra/container/steamcmd-errors'
 import { formatInstallLogContent, INSTALL_PHASE_LABELS, normalizeInstallLogLine, parseInstallLogPhase, parseSteamcmdProgressPercent, summarizeInstallFailure } from './log-format'
@@ -91,7 +92,7 @@ export class InstanceInstallLogWriter {
       updatedAt: null, attempt: 1, maxAttempts: 1, retryAt: null, status: 'running', failure: null, events: [] }
   }
 
-  clear(maxAttempts = 1, task?: { taskId: string, kind: 'install' | 'update', runtimeMode: 'docker' | 'native', backup: boolean }) {
+  clear(maxAttempts = 1, task?: { taskId: string, kind: 'install' | 'update', runtimeMode: RuntimeMode, backup: boolean }) {
     this.dispose()
     this.progress = this.initialProgress()
     this.progress.maxAttempts = maxAttempts

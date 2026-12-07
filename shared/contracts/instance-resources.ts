@@ -44,7 +44,7 @@ export type ResourceSnapshot = z.infer<typeof resourceSnapshotSchema>
 
 export const hostResourceSnapshotSchema = z.object({
   availableMb: nullableNumber, totalMb: nullableNumber, swapFreeMb: nullableNumber, swapTotalMb: nullableNumber,
-  source: z.enum(['native-host', 'docker-host', 'unknown']),
+  source: z.enum(['native-host', 'docker-host', 'embedded-container', 'unknown']),
   memoryPressureFullAvg10: nullableNumber,
   panelCurrentMb: nullableNumber, panelPeakMb: nullableNumber,
   reserveMb: z.number().nonnegative(), reserveEstimated: z.boolean(),

@@ -3,8 +3,9 @@ import type { InstanceItem } from '@/api/modules/instance'
 import type { ShardId } from '@/api/modules/shard'
 import type { InstanceWorldOverview } from '@/api/modules/world-config'
 import apiShard from '@/api/modules/shard'
+import apiSystem from '@/api/modules/system'
 import { NButton, NCard, NEmpty, NSpin, NTag } from 'naive-ui'
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { routeToDstWorldSettings } from '@/navigation/game-routes'
 import { resolveShardDisplayStatus, statusTagType } from '@/constants/statusDictionary'
 import { dstSeasonLabel } from '../../instanceCommandShortcuts'
@@ -39,6 +40,13 @@ const emit = defineEmits<{
 const router = useRouter()
 const initCavesLoading = ref(false)
 const startingShard = ref<ShardId | null>(null)
+const isEmbeddedRuntime = ref(false)
+
+onMounted(() => {
+  void apiSystem.getRuntimeMeta().then((res) => {
+    isEmbeddedRuntime.value = res.data.runtimeMode === 'embedded'
+  }).catch(() => {})
+})
 
 /** 当前账号的权限判定；按钮级隐藏用，后端仍是唯一的安全边界 */
 const { auth: hasPermission } = useAppAuth()
@@ -196,6 +204,10 @@ function goWorldSettings() {
           </dl>
         </div>
       </div>
+
+      <p v-if="isEmbeddedRuntime && worldCards.some(v => v.world.serverPort != null)" class="mt-2 text-xs text-muted-foreground">
+        单容器 bridge 模式需在 NAS 容器设置中映射以上 UDP 游戏端口（host 模式无需配置）。
+      </p>
 
       <div v-if="overview.source === 'manifest'" class="mt-3 flex justify-end">
         <NButton size="tiny" secondary @click="goWorldSettings">世界设置</NButton>

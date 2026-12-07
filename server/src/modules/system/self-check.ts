@@ -6,6 +6,7 @@ import { buildHostMemoryGuidance } from '../../../../shared/host-memory-guidance
 import type { SelfCheckItem, SelfCheckReport } from '../../../../shared/contracts/system'
 import { collectHostResourceSnapshot } from '../../shared/host-metrics'
 import { loadServerConfig } from '../../shared/config'
+import { detectPathFilesystemType, type PathFilesystemInfo } from '../../shared/container-memory'
 import { getCachedDockerStatus } from '../../infra/docker'
 import { getCachedRuntimeStatus, isSteamcmdRuntimeReady } from '../../infra/runtime'
 import { getSteamUpstreamStatus } from '../../infra/game-adapter/dst/steam-workshop'
@@ -63,6 +64,8 @@ export interface SelfCheckInput {
   failingChannelCount: number
   /** Mod 市场上游链路；未提供时这一项按「跳过」展示 */
   steamUpstream?: SelfCheckSteamUpstreamProbe | null
+  /** 数据库所在路径文件系统信息（用于检测 NFS/SMB 网络挂载风险） */
+  storageFs?: PathFilesystemInfo | null
 }
 
 function countByStatus(items: SelfCheckItem[]): SelfCheckReport['summary'] {
@@ -86,6 +89,16 @@ export function buildSelfCheckReport(input: SelfCheckInput, now = new Date()): S
       status: ready ? 'ok' : 'fail',
       detail: ready ? 'Docker 可用，游戏实例以容器方式运行' : `Docker 状态异常（${input.dockerStatus}）`,
       hint: ready ? null : '确认 Docker 服务已启动且面板能访问运行时；见安装文档的问题清单。',
+    })
+  }
+  else if (input.runtimeMode === 'embedded') {
+    const active = input.runtimeStatus === 'running'
+    items.push({
+      id: 'runtime',
+      label: '运行环境',
+      status: active ? 'ok' : 'fail',
+      detail: active ? '单容器直管模式运行中，游戏实例以容器内子进程运行' : `运行环境异常（${input.runtimeStatus}）`,
+      hint: active ? null : '确认容器运行正常且工作目录可访问。',
     })
   }
   else {
@@ -231,6 +244,26 @@ export function buildSelfCheckReport(input: SelfCheckInput, now = new Date()): S
   // Mod 市场上游链路
   items.push(buildSteamUpstreamItem(input.steamUpstream ?? null))
 
+  // 数据存储类型（embedded 或检测到网络文件系统时展示）
+  if (input.storageFs?.isNetworkFs) {
+    items.push({
+      id: 'storage',
+      label: '数据存储类型',
+      status: 'warn',
+      detail: `数据库位于网络文件系统（${input.storageFs.fsType}），存在 SQLite WAL 锁损坏风险`,
+      hint: '请将 /data 挂载到 NAS 本地存储池（如 ext4 / btrfs / zfs 卷），不要挂载到 NFS 或 SMB/CIFS 共享目录。',
+    })
+  }
+  else if (input.runtimeMode === 'embedded' && input.storageFs?.fsType) {
+    items.push({
+      id: 'storage',
+      label: '数据存储类型',
+      status: 'ok',
+      detail: `本地存储（${input.storageFs.fsType}），符合 SQLite WAL 安全要求`,
+      hint: null,
+    })
+  }
+
   return {
     generatedAt: now.toISOString(),
     releaseVersion: input.releaseVersion,
@@ -249,7 +282,7 @@ export function buildSelfCheckReport(input: SelfCheckInput, now = new Date()): S
 function buildSteamUpstreamItem(probe: SelfCheckSteamUpstreamProbe | null): SelfCheckItem {
   const hintForProxy = '配置一个能直连 Steam 的代理后重启面板：'
     + 'Docker 部署写 BSP_STEAM_HTTPS_PROXY=http://host.docker.internal:7890，'
-    + 'Native 部署写 http://127.0.0.1:7890；'
+    + 'Native / 单容器 host 模式写 http://127.0.0.1:7890（bridge 模式写宿主机局域网 IP）；'
     + '也可以把 Steam 接口反代到自己的域名并配置 BSP_STEAM_WEBAPI_BASE_URL。'
 
   if (!probe) {
@@ -336,12 +369,16 @@ export async function collectSelfCheckReport(releaseVersion: string): Promise<Se
       probeWritable('实例目录', config.instancesRoot),
       probeWritable('备份目录', config.backupsRoot),
       probeWritable('日志目录', resolveConsoleLogsDir(config.dbPath)),
+      ...(config.runtimeMode === 'embedded' && config.steamcmdRoot
+        ? [probeWritable('SteamCMD 目录', config.steamcmdRoot)]
+        : []),
     ],
     instanceCount: instances.length,
     errorInstanceCount: instances.filter(instance => instance.status === 'error').length,
     notifyEnabled: notifySettings.enabled,
     failingChannelCount: channels.filter(channel => channel.healthStatus === 'failing').length,
     steamUpstream: collectSteamUpstreamProbe(),
+    storageFs: detectPathFilesystemType(config.dbPath),
   }
   return buildSelfCheckReport(input)
 }

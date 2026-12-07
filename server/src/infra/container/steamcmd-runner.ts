@@ -6,7 +6,9 @@ import fs from 'node:fs'
 import { abortable } from '../../shared/abort'
 import DockerClient from 'dockerode'
 import { resolveDockerConnectOptions } from '../docker-connect'
+import { isDirectProcessRuntimeMode } from '../../shared/config'
 import { getServerContainerConfig } from '../../shared/config/container'
+import { ensureEmbeddedSteamcmdReady } from './embedded-steamcmd-sync'
 import { runSteamcmdJob } from './steamcmd-job'
 import { buildSteamcmdAppUpdateArgs, buildSteamcmdWorkshopDownloadArgs } from './steamcmd-args'
 import { resolveSteamcmdInstallBind } from './steamcmd-install-bind'
@@ -77,28 +79,28 @@ function buildSteamcmdAppInfoArgs(appId: string) {
 }
 
 export async function cancelSteamcmdInstallContainer(cancelKey: string, verifyOrphans = false): Promise<void> {
-  if (getServerContainerConfig().runtimeMode === 'native') {
+  if (isDirectProcessRuntimeMode(getServerContainerConfig().runtimeMode)) {
     return cancelNativeSteamcmdJob(cancelKey)
   }
   return cancelDockerSteamcmdInstallContainer(cancelKey, verifyOrphans)
 }
 
 export async function cleanupAllRunningSteamcmdInstallContainers(): Promise<number> {
-  if (getServerContainerConfig().runtimeMode === 'native') {
+  if (isDirectProcessRuntimeMode(getServerContainerConfig().runtimeMode)) {
     return 0
   }
   return cleanupAllDockerSteamcmdInstallContainers()
 }
 
 export async function cleanupOrphanedSteamcmdInstallContainers(jobId?: string): Promise<number> {
-  if (getServerContainerConfig().runtimeMode === 'native') {
+  if (isDirectProcessRuntimeMode(getServerContainerConfig().runtimeMode)) {
     return 0
   }
   return cleanupOrphanedDockerSteamcmdInstallContainers(jobId)
 }
 
 export async function isSteamcmdJobRunning(jobId: string): Promise<boolean> {
-  if (getServerContainerConfig().runtimeMode === 'native') {
+  if (isDirectProcessRuntimeMode(getServerContainerConfig().runtimeMode)) {
     return isNativeSteamcmdJobRunning(jobId)
   }
   return isDockerSteamcmdJobRunning(jobId)
@@ -117,7 +119,7 @@ export async function runSteamcmdAppUpdateInContainer(input: {
   onLogLine?: (line: string) => void
   onAwaitingSteamcmdLock?: () => void | Promise<void>
 }): Promise<{ ok: boolean, output: string, cancelled?: boolean }> {
-  if (getServerContainerConfig().runtimeMode === 'native') {
+  if (isDirectProcessRuntimeMode(getServerContainerConfig().runtimeMode)) {
     return runSteamcmdAppUpdateNative(input)
   }
   const jobId = input.cancelKey?.trim() || 'anonymous'
@@ -271,7 +273,7 @@ export async function runSteamcmdWorkshopDownloadInContainer(input: {
   onPreparingSteamcmd?: () => void
   timeoutMs?: number
 }): Promise<{ ok: boolean, output: string, cancelled?: boolean, timeoutPhase?: SteamcmdTimeoutPhase }> {
-  if (getServerContainerConfig().runtimeMode === 'native') {
+  if (isDirectProcessRuntimeMode(getServerContainerConfig().runtimeMode)) {
     return runSteamcmdWorkshopDownloadNative(input)
   }
   const jobId = input.cancelKey?.trim() || 'anonymous'
@@ -364,7 +366,7 @@ async function runSteamcmdWorkshopDownloadInContainerUnlocked(input: {
 }
 
 export async function runSteamcmdAppInfoInContainer(appId: string): Promise<{ ok: boolean, output: string }> {
-  if (getServerContainerConfig().runtimeMode === 'native') {
+  if (isDirectProcessRuntimeMode(getServerContainerConfig().runtimeMode)) {
     return runSteamcmdAppInfoNative(appId)
   }
   const normalizedAppId = appId.trim()
@@ -422,6 +424,9 @@ export function buildSteamcmdImageCandidates(configuredImage?: string): string[]
 
 export async function isSteamcmdImagePresent(): Promise<boolean> {
   const config = getServerContainerConfig()
+  if (config.runtimeMode === 'embedded') {
+    return (await ensureEmbeddedSteamcmdReady()).ok
+  }
   if (config.runtimeMode === 'native') {
     try {
       fs.accessSync(config.nativeSteamcmdPath, fs.constants.X_OK)
@@ -450,6 +455,12 @@ const STEAMCMD_PULL_RETRY_BASE_MS = 2_000
 /** 仅由用户显式触发（POST .../steamcmd/install），禁止在页面加载/列表轮询中调用 */
 export async function pullSteamcmdImage(options: ImagePreparationOptions = {}): Promise<SteamcmdImagePullResult> {
   const config = getServerContainerConfig()
+  if (config.runtimeMode === 'embedded') {
+    const ready = await ensureEmbeddedSteamcmdReady()
+    return ready.ok
+      ? { ok: true }
+      : { ok: false, error: ready.reason || `内置 SteamCMD 准备失败: ${ready.path}` }
+  }
   if (config.runtimeMode === 'native') {
     if (await isSteamcmdImagePresent()) {
       return { ok: true }

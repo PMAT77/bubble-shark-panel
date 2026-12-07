@@ -15,7 +15,10 @@ it('旧更新检查任务迁移为停用的定时更新，保留时间配置并�
   fs.cpSync(migrations, previousMigrations, { recursive: true })
   const journalPath = path.join(previousMigrations, 'meta', '_journal.json')
   const journal = JSON.parse(fs.readFileSync(journalPath, 'utf8'))
-  journal.entries = journal.entries.filter((entry: { tag: string }) => entry.tag !== '0032_scheduled_update')
+  const migrationIndex = journal.entries.findIndex((entry: { tag: string }) => entry.tag === '0032_scheduled_update')
+  if (migrationIndex >= 0) {
+    journal.entries = journal.entries.slice(0, migrationIndex)
+  }
   fs.writeFileSync(journalPath, JSON.stringify(journal))
   try {
     await initDatabase(database, previousMigrations, { seedDevelopmentUsers: false })

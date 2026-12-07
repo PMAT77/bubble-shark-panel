@@ -6,13 +6,10 @@
 #
 # BubbleSharkPanel 统一镜像：面板（Node.js）+ DST 运行库 + SteamCMD。
 #
-# 镜像保持「中性」：不设 ENTRYPOINT / HEALTHCHECK / USER ——
-# - 面板入口由 docker-compose.yml 的 command 提供（与镜像 CMD 一致）；
-# - DST 实例容器由面板显式传入 Cmd（绝对路径二进制，见 runtime-spec.ts）；
-# - SteamCMD 任务容器由面板显式传入 Cmd 与 User（1000:1000，见 steamcmd-job.ts），
-#   且创建时显式 WorkingDir=/home/steam/steamcmd（该目录属主 uid/gid 1000）。
-# 基础镜像 node:22-bookworm-slim 自带 uid 1000（node 用户），SteamCMD 目录直接
-# 以数值 uid/gid 1000 授权，passwd 名称不影响容器运行。
+# - 入口内置 tini + entrypoint-nas.sh：仅 BSP_RUNTIME_MODE=embedded 时初始化 /data 与 PUID/PGID 降权，
+#   非 embedded 模式直接 exec "$@" 放行；
+# - docker-runtime.ts / steamcmd-job.ts 创建 DST/SteamCMD 子容器时显式传 Entrypoint: [] 与 Cmd/User，
+#   保持 Docker 兄弟容器零额外包装层。
 #
 # 层顺序：node 基础 → 系统库+SteamCMD（极少变化）→ node_modules（依赖变化才变）
 # → 应用代码（每次发版）。面板小更新只需拉取最后一层。
@@ -79,6 +76,7 @@ RUN dpkg --add-architecture i386 \
     libcurl4:i386 \
     libgcc-s1 \
     libstdc++6 \
+    tini \
   && install -d -m 0755 -o 1000 -g 1000 /home/steam /home/steam/steamcmd /home/steam/.bsp-cache \
   && curl --fail --location --retry 3 --retry-delay 2 --output /tmp/steamcmd.tar.gz "${STEAMCMD_ARCHIVE_URL}" \
   && if [ -n "${STEAMCMD_ARCHIVE_SHA256}" ]; then echo "${STEAMCMD_ARCHIVE_SHA256}  /tmp/steamcmd.tar.gz" | sha256sum --check --strict; fi \
@@ -157,10 +155,12 @@ COPY --from=build /app/dist-server ./dist-server
 # resolveRepoRoot() 需向上探测 package.json；同时保留版本信息
 COPY package.json ./package.json
 COPY server/drizzle ./server/drizzle
+COPY docker/unified/entrypoint-nas.sh /app/entrypoint-nas.sh
+RUN chmod 0755 /app/entrypoint-nas.sh
 EXPOSE 8888
-ENV SERVER_HOST=0.0.0.0
+# 不在此硬编码 SERVER_HOST / DB_PATH / SERVER_LOG_DIR，避免覆盖 BSP_DATA_ROOT 派生；
+# docker-compose.yml 会显式传入，config/index.ts 也保留完整等价默认值。
 ENV SERVER_PORT=8888
-ENV DB_PATH=/app/data/bubblesharkpanel.sqlite
-ENV SERVER_LOG_DIR=/app/logs
-# 面板入口即镜像默认命令；DST/SteamCMD 子容器会以面板显式 Cmd 覆盖。
+# 面板入口由 tini 转发信号并经轻量 entrypoint 处理嵌入式模式目录与降权；DST/SteamCMD 子容器显式覆写 Entrypoint: []。
+ENTRYPOINT ["/usr/bin/tini", "--", "/app/entrypoint-nas.sh"]
 CMD ["node", "dist-server/main.js"]

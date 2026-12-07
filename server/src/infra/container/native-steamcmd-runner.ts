@@ -8,6 +8,7 @@ import { cancelQueuedSteamcmdJob, SteamcmdQueuedJobCancelledError, withSteamcmdA
 import { withInstallPathLock } from '../../shared/instance-content/install-lock'
 import { redactSteamcmdLogLine, steamcmdLogSecrets } from './steamcmd-errors'
 import { getServerContainerConfig } from '../../shared/config/container'
+import { ensureEmbeddedSteamcmdReady } from './embedded-steamcmd-sync'
 import {
   formatSteamcmdDownloadRegionForLog,
   loadSteamcmdRuntimeConfig,
@@ -36,7 +37,18 @@ interface NativeSteamcmdJobInput {
 
 function buildSteamcmdEnv(): NodeJS.ProcessEnv {
   const config = loadSteamcmdRuntimeConfig()
+  const containerConfig = getServerContainerConfig()
   const env: NodeJS.ProcessEnv = { ...process.env }
+  if (containerConfig.runtimeMode === 'embedded' && containerConfig.steamcmdRoot) {
+    const homeDir = path.join(containerConfig.steamcmdRoot, 'home')
+    try {
+      fs.mkdirSync(homeDir, { recursive: true })
+    }
+    catch {
+      // best-effort，权限错误会在后续执行时暴露
+    }
+    env.HOME = homeDir
+  }
   if (config.httpProxy) {
     env.http_proxy = config.httpProxy
     env.HTTP_PROXY = config.httpProxy
@@ -81,17 +93,28 @@ export async function runNativeSteamcmdJob(input: NativeSteamcmdJobInput): Promi
     cancelledNativeSteamcmdJobs.delete(jobId)
     return { ok: false, output: 'SteamCMD 任务已取消（启动前被取消）', cancelled: true }
   }
-  const { nativeSteamcmdPath } = getServerContainerConfig()
-  if (!fs.existsSync(nativeSteamcmdPath)) {
+  const containerConfig = getServerContainerConfig()
+  let steamcmdPath = containerConfig.nativeSteamcmdPath
+  if (containerConfig.runtimeMode === 'embedded') {
+    const ready = await ensureEmbeddedSteamcmdReady()
+    if (!ready.ok) {
+      return {
+        ok: false,
+        output: ready.reason || `SteamCMD 未就绪: ${ready.path}`,
+      }
+    }
+    steamcmdPath = ready.path
+  }
+  if (!fs.existsSync(steamcmdPath)) {
     return {
       ok: false,
-      output: `SteamCMD 不存在: ${nativeSteamcmdPath}`,
+      output: `SteamCMD 不存在: ${steamcmdPath}`,
     }
   }
   const collected = new SteamcmdOutput(input.kind === 'app-info')
   const config = loadSteamcmdRuntimeConfig()
   const secrets = steamcmdLogSecrets(input.args, [config.httpProxy, config.httpsProxy])
-  const diagnostics = input.kind === 'app-info' ? undefined : new NativeSteamcmdLogDiagnostics(nativeSteamcmdPath)
+  const diagnostics = input.kind === 'app-info' ? undefined : new NativeSteamcmdLogDiagnostics(steamcmdPath)
   let logError: Error | undefined
   const pushLine = (raw: string) => {
     diagnostics?.observe(raw)
@@ -112,8 +135,8 @@ export async function runNativeSteamcmdJob(input: NativeSteamcmdJobInput): Promi
   }
   // 取消标记不在这里清除：排队取消依赖锁出队时检查（取消标记存活到出队）；
   // 重试场景的残留标记由 install-service.startInstallJob 在新任务启动时清理。
-  const child = spawn(nativeSteamcmdPath, input.args, {
-    cwd: path.dirname(nativeSteamcmdPath),
+  const child = spawn(steamcmdPath, input.args, {
+    cwd: path.dirname(steamcmdPath),
     env: buildSteamcmdEnv(),
     detached: process.platform === 'linux',
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -280,7 +303,8 @@ export async function runSteamcmdAppUpdateNative(input: {
       return { ok: false, output: 'SteamCMD 任务已取消（排队期间被取消）', cancelled: true }
     }
     const steamcmdConfig = loadSteamcmdRuntimeConfig()
-    input.onLogLine?.(`使用 Native SteamCMD: ${getServerContainerConfig().nativeSteamcmdPath}`)
+    const containerConfig = getServerContainerConfig()
+    input.onLogLine?.(`使用${containerConfig.runtimeMode === 'embedded' ? '内置' : ' Native '} SteamCMD: ${containerConfig.nativeSteamcmdPath}`)
     input.onLogLine?.(`安装目录: ${input.hostInstallPath}`)
     input.onLogLine?.(formatSteamcmdDownloadRegionForLog(steamcmdConfig.downloadRegion))
     const result = prepareSteamcmdManifestRecovery(validateSteamcmdAppUpdateResult(await runNativeSteamcmdJob({
@@ -382,3 +406,9 @@ export function isNativeSteamcmdJobRunning(jobId: string): boolean {
 }
 
 export function hasUnconfirmedNativeSteamcmdJob(jobId: string) { return activeNativeSteamcmdJobs.has(jobId) }
+
+/** 容器优雅退出时清理所有运行中的直接托管 SteamCMD 任务。 */
+export async function cancelAllActiveNativeSteamcmdJobs(): Promise<void> {
+  const keys = [...activeNativeSteamcmdJobs.keys()]
+  await Promise.allSettled(keys.map(key => cancelNativeSteamcmdJob(key)))
+}

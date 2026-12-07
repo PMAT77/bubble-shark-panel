@@ -331,6 +331,24 @@ function buildNativeImageUpdateInfo(config: ServerConfig, envReleaseVersion: str
   }
 }
 
+function buildEmbeddedImageUpdateInfo(config: ServerConfig, envReleaseVersion: string | null, release: GitHubReleaseSummary | null): HubImageUpdateInfo {
+  const currentVersion = envReleaseVersion || null
+  const latestVersion = release?.tagName ?? null
+  const updateAvailable = isReleaseNewer(currentVersion, latestVersion)
+  return {
+    image: config.panelImage,
+    tag: currentVersion || parseImageRef(config.panelImage).tag,
+    releaseVersion: currentVersion,
+    localDigest: config.buildSha || null,
+    localDigestShort: config.buildSha ? config.buildSha.slice(0, 12) : null,
+    remoteDigest: null,
+    remoteDigestShort: null,
+    updateAvailable,
+    localPresent: true,
+    checkError: release ? null : '无法读取最新 GitHub Release',
+  }
+}
+
 function buildDockerImageUpdateInfo(config: ServerConfig, envReleaseVersion: string | null, release: GitHubReleaseSummary | null) {
   const targetImage = release?.tagName
     ? resolveTargetImageRef(release.tagName, config.panelImage)
@@ -348,7 +366,9 @@ export async function refreshPanelUpdateStatus(): Promise<PanelUpdateStatus> {
     const release = await fetchLatestGitHubRelease(config.githubRepo)
     const image = config.runtimeMode === 'native'
       ? buildNativeImageUpdateInfo(config, envReleaseVersion, release)
-      : await buildDockerImageUpdateInfo(config, envReleaseVersion, release)
+      : config.runtimeMode === 'embedded'
+        ? buildEmbeddedImageUpdateInfo(config, envReleaseVersion, release)
+        : await buildDockerImageUpdateInfo(config, envReleaseVersion, release)
 
     const nextStatus: PanelUpdateStatus = {
       runtimeMode: config.runtimeMode,
@@ -413,6 +433,9 @@ export async function applyPanelUpdate(action: PanelUpdateAction = 'auto'): Prom
   const status = cachedStatus ?? await refreshPanelUpdateStatus()
   const config = loadServerConfig()
   const applySupport = resolveApplySupport(config)
+  if (config.runtimeMode === 'embedded') {
+    throw new Error(applySupport.hint || '单容器（NAS）模式不支持面板内自更新，请在 NAS Docker 管理界面升级镜像。')
+  }
   if (config.runtimeMode === 'native' && !applySupport.nativeSupported) {
     throw new Error(applySupport.hint || NATIVE_UPDATE_INSTALLER_HINT)
   }

@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { getServerContainerConfig } from '../../../shared/config/container'
 import { worldDirectorySchema } from '../../../../../shared/contracts/world'
 import {
   DST_CLUSTER_NAME,
@@ -37,9 +38,15 @@ function writeFileIfMissing(filePath: string, content: string) {
   fs.writeFileSync(filePath, content, 'utf8')
 }
 
+export function resolveDefaultDstBinaryPlatform(): NodeJS.Platform {
+  return process.platform === 'win32' && getServerContainerConfig().runtimeMode === 'desktop'
+    ? 'win32'
+    : 'linux'
+}
+
 export function findDstServerBinary(
   installPath: string,
-  platform: NodeJS.Platform = process.platform,
+  platform: NodeJS.Platform = resolveDefaultDstBinaryPlatform(),
 ): DstServerBinary | undefined {
   const candidates = listDstServerBinaryCandidates(platform)
   for (const candidate of candidates) {
@@ -50,7 +57,7 @@ export function findDstServerBinary(
   }
 }
 
-export function listDstServerBinaryCandidates(platform: NodeJS.Platform = process.platform): DstServerBinary[] {
+export function listDstServerBinaryCandidates(platform: NodeJS.Platform = resolveDefaultDstBinaryPlatform()): DstServerBinary[] {
   if (platform === 'win32') {
     return [
       { binDir: 'bin64', executable: 'dontstarve_dedicated_server_nullrenderer_x64.exe' },
@@ -67,7 +74,7 @@ export function listDstServerBinaryCandidates(platform: NodeJS.Platform = proces
 /** SteamCMD 安装后或权限修复流程可能去掉 +x，启动前补齐可执行位（Windows 跳过）。 */
 export function ensureDstServerBinaryExecutable(
   installPath: string,
-  platform: NodeJS.Platform = process.platform,
+  platform: NodeJS.Platform = resolveDefaultDstBinaryPlatform(),
 ): void {
   if (platform === 'win32') {
     return

@@ -100,14 +100,26 @@ function isLegacyEntryToUgcLayout(installPath: string, dir: string): boolean {
   return Boolean(record && isInsideUgcMods(installPath, record.source))
 }
 
+function resolveCanonicalPath(target: string): string {
+  if (process.platform === 'win32') {
+    try {
+      return fs.realpathSync.native(target)
+    }
+    catch {
+      return fs.realpathSync(target)
+    }
+  }
+  return fs.realpathSync(target)
+}
+
 /** 路径是否落在本实例的 ugc_mods 落位目录内（软链接按其真实位置判定） */
 function isInsideUgcMods(installPath: string, target: string): boolean {
   try {
-    const real = fs.realpathSync(target)
+    const real = resolveCanonicalPath(target)
     const base = path.resolve(installPath, 'ugc_mods')
     const resolvedReal = path.resolve(real)
     const rel = process.platform === 'win32'
-      ? path.relative(base.toLowerCase(), resolvedReal.toLowerCase())
+      ? path.relative(resolveCanonicalPath(base).toLowerCase(), resolvedReal.toLowerCase())
       : path.relative(base, resolvedReal)
     return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
   }
@@ -446,8 +458,8 @@ function removeLegacyEntry(targetPath: string): void {
 
 function isSameRealPath(a: string, b: string): boolean {
   try {
-    const realA = path.resolve(fs.realpathSync(a))
-    const realB = path.resolve(fs.realpathSync(b))
+    const realA = path.resolve(resolveCanonicalPath(a))
+    const realB = path.resolve(resolveCanonicalPath(b))
     return process.platform === 'win32'
       ? realA.toLowerCase() === realB.toLowerCase()
       : realA === realB

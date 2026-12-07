@@ -2,8 +2,9 @@ import { recoverInstanceContentOperations } from './shared/instance-content/stat
 import type { FastifyInstance } from 'fastify'
 import process from 'node:process'
 import { createServerApp } from './app'
-import { shutdownEmbeddedRuntime } from './infra/container'
+import { getEmbeddedProcessRuntime, shutdownEmbeddedRuntime } from './infra/container'
 import { cancelEmbeddedAutoStart, reconcileEmbeddedInstancesOnBoot, scheduleEmbeddedAutoStart } from './modules/instance/embedded-boot'
+import { stopInstanceContainer } from './modules/instance/container-stop-command'
 import { startScheduleScheduler } from './modules/schedule/scheduler'
 import { finalizePendingDatabaseRestore, resolveMigrationsFolder } from './modules/system/db-restore-service'
 import { syncPanelPortSettingIfStale } from './modules/system/panel-port'
@@ -15,9 +16,10 @@ import {
   isPanelManagedProcessRuntimeMode,
   loadServerConfig,
 } from './shared/config'
+import { createDesktopIpcBridge, issueDesktopAdminSession } from './shared/desktop-ipc'
 import { InstanceConsoleLogFile, resolveConsoleLogsDir, setActiveConsoleLogFile } from './shared/instance-runtime/console-log-file'
 import { instanceConsoleLogStore } from './shared/instance-runtime/console-log-store'
-import { deleteExpiredAuthSessions, initDatabase } from './shared/db/index'
+import { deleteExpiredAuthSessions, getGameInstanceById, initDatabase } from './shared/db/index'
 import { listMisassignedGuestRoleMembers } from './shared/db/guest-account'
 
 /**
@@ -37,6 +39,58 @@ export async function bootstrap() {
   let isClosing = false
   let isListening = false
 
+  async function gracefulShutdown(reason: string, shutdownTimeoutMs = 25_000) {
+    if (isClosing) {
+      return
+    }
+    isClosing = true
+    app.log.info(`收到退出信号，准备关闭服务（${reason}）`)
+    cancelEmbeddedAutoStart()
+    if (isPanelManagedProcessRuntimeMode(config.runtimeMode)) {
+      try {
+        await shutdownEmbeddedRuntime(shutdownTimeoutMs)
+      }
+      catch (error) {
+        app.log.error(error, '关闭直管游戏进程异常')
+      }
+    }
+    try {
+      if (isListening) {
+        await app.close()
+      }
+    }
+    catch (error) {
+      app.log.error(error, '服务关闭异常')
+    }
+    finally {
+      desktopIpc.notifyShutdownComplete()
+      desktopIpc.dispose()
+      if (desktopIpc.active) {
+        setTimeout(() => process.exit(0), 30)
+      }
+      else {
+        process.exit(0)
+      }
+    }
+  }
+
+  const desktopIpc = createDesktopIpcBridge({
+    runtimeMode: config.runtimeMode,
+    onShutdown: timeoutMs => gracefulShutdown('desktop-ipc', timeoutMs),
+    onStopInstance: async (instanceId) => {
+      await stopInstanceContainer(instanceId)
+    },
+    resolveInstanceName: async (instanceId) => {
+      const instance = await getGameInstanceById(instanceId)
+      return instance?.name ?? instanceId
+    },
+    onLog: (level, message, error) => {
+      if (level === 'error') app.log.error(error, message)
+      else if (level === 'warn') app.log.warn(error, message)
+      else app.log.info(message)
+    },
+  })
+
   /**
    * 「配了但没生效」必须在日志里说清楚。
    *
@@ -52,34 +106,6 @@ export async function bootstrap() {
   })
   if (guestLoginRejection) {
     app.log.warn(guestLoginRejection)
-  }
-
-  async function gracefulShutdown(reason: string) {
-    if (isClosing) {
-      return
-    }
-    isClosing = true
-    app.log.info(`收到退出信号，准备关闭服务（${reason}）`)
-    cancelEmbeddedAutoStart()
-    if (isPanelManagedProcessRuntimeMode(config.runtimeMode)) {
-      try {
-        await shutdownEmbeddedRuntime(25_000)
-      }
-      catch (error) {
-        app.log.error(error, '关闭直管游戏进程异常')
-      }
-    }
-    try {
-      if (isListening) {
-        await app.close()
-      }
-    }
-    catch (error) {
-      app.log.error(error, '服务关闭异常')
-    }
-    finally {
-      process.exit(0)
-    }
   }
 
   bindProcessLifecycle(app, gracefulShutdown)
@@ -211,11 +237,26 @@ export async function bootstrap() {
     app.log.info(`SQLite 数据库已就绪: ${dbFilePath}`)
     app.log.info(`日志目录: ${config.logDir}`)
     app.log.info(`后端服务已启动: http://${listenedHost}:${actualPort}`)
+    if (desktopIpc.active) {
+      getEmbeddedProcessRuntime()?.setOnRunningStateChanged((activities) => {
+        void desktopIpc.notifyRuntimeActivity(activities)
+      })
+      const session = await issueDesktopAdminSession(config.adminUsername)
+      desktopIpc.notifyReady({
+        host: listenedHost,
+        port: actualPort,
+        lanAccessEnabled: config.desktopLanAccess,
+        dataRoot: config.dataRoot,
+        session,
+      })
+    }
     if (isPanelManagedProcessRuntimeMode(config.runtimeMode)) {
       void scheduleEmbeddedAutoStart(app)
     }
   }
   catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    desktopIpc.notifyFatalError(message)
     app.log.error(error, '后端服务启动失败')
     await app.close()
     throw error

@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
 import { afterEach, describe, it } from 'node:test'
 import type { AddressInfo } from 'node:net'
 import {
@@ -8,6 +11,7 @@ import {
   isSteamWorkshopFetchError,
   resolveSteamProxyConfig,
   SteamWorkshopFetchError,
+  steamHttpDownloadToFile,
   steamHttpRequest,
 } from './steam-http.ts'
 
@@ -246,5 +250,28 @@ describe('steamHttpRequest', () => {
         return true
       },
     )
+  })
+
+  it('downloads binary payload via CONNECT proxy tunnel without corrupting bytes', { timeout: 15_000 }, async () => {
+    const payload = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0xff, 0x00, 0x80, 0x7f])
+    const { proxyPort, originPort, targets } = await startProxyAndOrigin((_request, response) => {
+      response.writeHead(200, { 'Content-Length': String(payload.length) })
+      response.end(payload)
+    })
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bsp-http-dl-'))
+    const targetFile = path.join(tmpDir, 'steamcmd.zip')
+    try {
+      const res = await steamHttpDownloadToFile(`http://127.0.0.1:${originPort}/steamcmd.zip`, targetFile, {
+        timeoutMs: 3000,
+        proxy: { url: `http://127.0.0.1:${proxyPort}`, bypass: [], source: 'test' },
+      })
+      assert.equal(res.status, 200)
+      assert.equal(res.bytesWritten, payload.length)
+      assert.deepEqual(fs.readFileSync(targetFile), payload)
+      assert.deepEqual(targets, [`127.0.0.1:${originPort}`])
+    }
+    finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
   })
 })

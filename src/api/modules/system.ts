@@ -1,4 +1,6 @@
 import type {
+  DesktopNetworkSettings,
+  DesktopNetworkSettingsUpdateRequest,
   DirectoryItem,
   NetworkConfigPayload,
   NetworkRealtime,
@@ -31,6 +33,8 @@ import api from '../index'
 
 export type {
   CommercialSupport,
+  DesktopNetworkSettings,
+  DesktopNetworkSettingsUpdateRequest,
   DirectoryItem,
   NetworkConfigPayload,
   NetworkRealtime,
@@ -114,4 +118,6 @@ export default {
       desktopShell?: boolean
     }
   }>,
+  getDesktopNetworkSettings: () => api.get('app/system/desktop/network') as Promise<{ data: DesktopNetworkSettings }>,
+  saveDesktopNetworkSettings: (payload: DesktopNetworkSettingsUpdateRequest) => api.post('app/system/desktop/network', payload) as Promise<{ data: DesktopNetworkSettings }>,
 }

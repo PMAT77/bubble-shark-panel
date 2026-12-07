@@ -94,6 +94,7 @@ import { registerDatabaseBackupRoutes } from './db-backup-routes'
 import { registerCommercialSupportRoutes } from './commercial'
 import { registerPluginRoutes } from './plugin-routes'
 import { registerRbacRoutes } from './rbac-routes'
+import { registerDesktopSettingsRoutes } from './desktop-settings-routes'
 import { collectSelfCheckReport } from './self-check'
 import { createPluginRuntime } from '../../plugins/host'
 import type { PluginRuntime } from '../../plugins/host'
@@ -832,6 +833,7 @@ export function registerSystemModule(app: FastifyInstance) {
   // 比不提供它更容易误导集成方，因此移除；网络暴露方式（反向代理、TLS）
   // 在文档中给出，面板自身不做网关编排。
   registerDatabaseBackupRoutes(app)
+  registerDesktopSettingsRoutes(app)
   registerCommercialSupportRoutes(app)
   // 成员与角色：和系统设置同属"面板怎么运行"，但权限点独立（member:*/role:*）
   registerRbacRoutes(app)

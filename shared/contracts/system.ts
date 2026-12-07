@@ -248,3 +248,24 @@ export const selfCheckReportSchema = z.object({
   }),
 })
 export type SelfCheckReport = z.infer<typeof selfCheckReportSchema>
+
+// ---------------------------------------------------------------------------
+// 桌面端局域网共享与网络设置
+// ---------------------------------------------------------------------------
+
+export const desktopNetworkSettingsSchema = z.object({
+  lanAccessEnabled: z.boolean(),
+  port: portSchema,
+  host: z.string(),
+  lanAddresses: z.array(z.string()),
+  hasCustomPassword: z.boolean(),
+  restartRequired: z.boolean().optional(),
+})
+export type DesktopNetworkSettings = z.infer<typeof desktopNetworkSettingsSchema>
+
+export const desktopNetworkSettingsUpdateRequestSchema = z.object({
+  lanAccessEnabled: z.boolean(),
+  port: portSchema.optional(),
+  newPassword: z.string().min(1).max(128).optional(),
+})
+export type DesktopNetworkSettingsUpdateRequest = z.infer<typeof desktopNetworkSettingsUpdateRequestSchema>

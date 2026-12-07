@@ -19,9 +19,15 @@ export interface InstanceContainerBindPlan {
   error?: string
 }
 
+function resolveBindPath(target: string): string {
+  return isPosixAbsolutePath(target) ? path.posix.resolve(target) : path.resolve(target)
+}
+
 function normalizeDir(dir: string): string {
-  const resolved = path.resolve(dir)
-  if (resolved === path.parse(resolved).root) {
+  const posix = isPosixAbsolutePath(dir)
+  const resolved = resolveBindPath(dir)
+  const root = posix ? path.posix.parse(resolved).root : path.parse(resolved).root
+  if (resolved === root) {
     return resolved
   }
   return resolved.replace(/[\\/]+$/, '')
@@ -33,8 +39,9 @@ export function isPosixAbsolutePath(value: string): boolean {
 
 export function isInstallPathUnderInstancesRoot(installPath: string, instancesRoot: string): boolean {
   const root = normalizeDir(instancesRoot)
-  const resolved = path.resolve(installPath)
-  return resolved === root || resolved.startsWith(`${root}${path.sep}`)
+  const resolved = resolveBindPath(installPath)
+  const sep = isPosixAbsolutePath(installPath) && isPosixAbsolutePath(instancesRoot) ? '/' : path.sep
+  return resolved === root || resolved.startsWith(`${root}${sep}`)
 }
 
 export interface ContainerDetectionDeps {
@@ -129,7 +136,7 @@ interface InstancesRootBindPlan {
 export const STEAMCMD_CONTAINER_INSTALL_MOUNT = '/game'
 
 function buildDirectBindPlan(installPath: string): InstancesRootBindPlan {
-  const resolvedInstallPath = path.resolve(installPath)
+  const resolvedInstallPath = resolveBindPath(installPath)
   return {
     hostBinds: [`${resolvedInstallPath}:${STEAMCMD_CONTAINER_INSTALL_MOUNT}`],
     containerPath: STEAMCMD_CONTAINER_INSTALL_MOUNT,
@@ -140,9 +147,10 @@ function buildDirectBindPlan(installPath: string): InstancesRootBindPlan {
 /** 实例子目录相对 instances 根的路径（用于解析卷 mountpoint 下的宿主机目录） */
 export function resolveRelativeInstanceDir(installPath: string, instancesRoot: string): string | null {
   const normalizedRoot = normalizeDir(instancesRoot)
-  const resolvedInstallPath = path.resolve(installPath)
-  const relative = path.relative(normalizedRoot, resolvedInstallPath)
-  if (!relative || relative === '.' || relative.startsWith('..') || path.isAbsolute(relative)) {
+  const resolvedInstallPath = resolveBindPath(installPath)
+  const pathOps = isPosixAbsolutePath(installPath) && isPosixAbsolutePath(instancesRoot) ? path.posix : path
+  const relative = pathOps.relative(normalizedRoot, resolvedInstallPath)
+  if (!relative || relative === '.' || relative.startsWith('..') || pathOps.isAbsolute(relative)) {
     return null
   }
   return relative
@@ -169,7 +177,7 @@ async function resolveInstancesRootBindPlan(
   instancesRoot: string,
   options: BindResolutionOptions = {},
 ): Promise<InstancesRootBindPlan> {
-  const resolvedInstallPath = path.resolve(installPath)
+  const resolvedInstallPath = resolveBindPath(installPath)
   const normalizedRoot = normalizeDir(instancesRoot)
   const inContainer = options.inContainer ?? isRunningInContainer()
 
@@ -208,7 +216,7 @@ export async function resolveSteamcmdInstallBind(
   instancesRoot: string,
   options: BindResolutionOptions = {},
 ): Promise<SteamcmdInstallBindPlan> {
-  const resolvedInstallPath = path.resolve(installPath)
+  const resolvedInstallPath = resolveBindPath(installPath)
   const normalizedRoot = normalizeDir(instancesRoot)
   const inContainer = options.inContainer ?? isRunningInContainer()
 

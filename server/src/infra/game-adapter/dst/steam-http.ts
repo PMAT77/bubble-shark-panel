@@ -260,16 +260,17 @@ export async function steamHttpDownloadToFile(
     try {
       const result = await downloadViaTunnel(tunnel.socket, target, targetPath, deadline - Date.now())
       if (result.redirectLocation) {
-        tunnel.destroy()
         currentUrl = new URL(result.redirectLocation, currentUrl).toString()
         continue
       }
       return { status: result.status, bytesWritten: result.bytesWritten }
     }
     catch (error) {
-      tunnel.destroy()
       fs.rmSync(targetPath, { force: true })
       throw normalizeNetworkError(error)
+    }
+    finally {
+      tunnel.destroy()
     }
   }
   throw new SteamWorkshopFetchError('STEAM_UPSTREAM_UNAVAILABLE', '下载重定向次数过多')
@@ -288,7 +289,6 @@ function downloadViaTunnel(
     }
     const isSecure = target.protocol === 'https:'
     const reqModule = isSecure ? https : http
-    const agent = new reqModule.Agent({ keepAlive: false })
     const requestOptions: https.RequestOptions = {
       method: 'GET',
       host: target.hostname,
@@ -298,7 +298,7 @@ function downloadViaTunnel(
         Host: target.host,
         Connection: 'close',
       },
-      agent,
+      agent: false,
       timeout: timeoutMs,
       createConnection: () => (isSecure
         ? tls.connect({ socket, servername: target.hostname })

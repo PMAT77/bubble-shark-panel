@@ -433,6 +433,74 @@ async function syncImportedModsToDb(options: {
   }
 }
 
+export function validateLocalImportClusterDirectory(rawSourcePath: string):
+  | { ok: true, clusterPath: string }
+  | { ok: false, message: string } {
+  const trimmed = rawSourcePath.trim()
+  if (!trimmed) {
+    return { ok: false, message: '源存档目录不能为空' }
+  }
+  if (!path.isAbsolute(trimmed)) {
+    return { ok: false, message: '源存档目录必须为绝对路径' }
+  }
+  const normalized = normalizeDirectoryPath(trimmed)
+  if (!fs.existsSync(normalized)) {
+    return { ok: false, message: '源存档目录不存在' }
+  }
+  let rootStat: fs.Stats
+  try {
+    rootStat = fs.lstatSync(normalized)
+  }
+  catch {
+    return { ok: false, message: '无法读取源存档目录' }
+  }
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
+    return { ok: false, message: '源存档路径必须是普通目录（不允许符号链接）' }
+  }
+  let realRoot: string
+  try {
+    realRoot = fs.realpathSync(normalized)
+  }
+  catch {
+    return { ok: false, message: '无法解析源存档目录真实路径' }
+  }
+
+  const stack = [realRoot]
+  while (stack.length > 0) {
+    const current = stack.pop()!
+    let entries: fs.Dirent[]
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true })
+    }
+    catch {
+      return { ok: false, message: '读取源存档目录内容失败' }
+    }
+    for (const entry of entries) {
+      const entryPath = path.join(current, entry.name)
+      if (entry.isSymbolicLink()) {
+        try {
+          const targetReal = fs.realpathSync(entryPath)
+          if (!isInsideDir(targetReal, realRoot)) {
+            return { ok: false, message: '源存档目录包含越界符号链接，已拒绝导入' }
+          }
+        }
+        catch {
+          return { ok: false, message: '源存档目录包含无效或越界符号链接，已拒绝导入' }
+        }
+        continue
+      }
+      if (entry.isDirectory()) {
+        stack.push(entryPath)
+      }
+    }
+  }
+
+  if (!isClusterDirectory(realRoot)) {
+    return { ok: false, message: '选中的目录不是有效的饥荒集群存档（缺少 cluster.ini）' }
+  }
+  return { ok: true, clusterPath: realRoot }
+}
+
 /** 将外部 Klei 集群存档导入为目标实例的世界存档（要求实例已停止且已完成游戏安装） */
 export async function importSaveToInstance(options: ImportSaveToInstanceOptions): Promise<ImportSaveToInstanceResult> {
   const { app, instanceId, createdBy } = options

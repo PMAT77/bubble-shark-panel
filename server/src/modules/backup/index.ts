@@ -13,6 +13,7 @@ import {
   backupIdRequestSchema,
   backupListRequestSchema,
   backupRestoreRequestSchema,
+  localDirectorySaveImportRequestSchema,
   saveImportRequestSchema,
 } from '../../../../shared/contracts/backup'
 import type { Readable } from 'node:stream'
@@ -39,7 +40,7 @@ import { resolveMigrationsFolder } from '../system/db-restore-service'
 import { verifyPanelDatabaseFile } from '../system/db-snapshot-verify'
 import { createInstanceBackup, restoreInstanceBackup } from './backup-service'
 import { isInsideBackupsRoot } from './backup-ops'
-import { importSaveToInstance, probeSaveImportSource } from './import-service'
+import { importSaveToInstance, probeSaveImportSource, validateLocalImportClusterDirectory } from './import-service'
 import {
   cleanStaleSaveImportUploads,
   readUploadSourceName,
@@ -363,7 +364,42 @@ export function registerBackupModule(app: FastifyInstance) {
     }
     // 导入成功后清理上传记录（压缩包本体 + 解压目录）
     removeUploadDirectory(body.data.uploadId)
-    return success(result.result, request)
+    return success({ isSuccess: true, ...result.result }, request)
+  })
+
+  /** 桌面端本机存档目录直接导入（免打包上传，仅 desktop 模式可用） */
+  app.post('/app/backup/import/local-directory', async (request): Promise<ApiSuccessResponse<SaveImportResult> | ApiErrorResponse> => {
+    const body = localDirectorySaveImportRequestSchema.safeParse(request.body)
+    if (!body.success) {
+      return businessError('请求参数无效', request)
+    }
+    const authorized = await authorizeInstance(request, body.data.instanceId, 'backup:import')
+    if (authorized.error) {
+      return authorized.error
+    }
+    const auth = await authorize(request, 'backup:import')
+    if (auth.error) {
+      return auth.error
+    }
+    if (loadServerConfig().runtimeMode !== 'desktop') {
+      return businessError('仅桌面模式支持本地存档目录直接导入', request)
+    }
+    const validated = validateLocalImportClusterDirectory(body.data.sourceClusterPath)
+    if (!validated.ok) {
+      return businessError(validated.message, request, ErrorCode.BACKUP_IMPORT_SOURCE_INVALID)
+    }
+    const result = await importSaveToInstance({
+      app,
+      instanceId: body.data.instanceId,
+      sourceClusterPath: validated.clusterPath,
+      sourceLabel: body.data.sourceLabel?.trim() || path.basename(validated.clusterPath),
+      clusterToken: body.data.clusterToken,
+      createdBy: auth.operatorAccount,
+    })
+    if (!result.ok || !result.result) {
+      return businessError(result.message ?? '存档导入失败', request, ErrorCode.BACKUP_IMPORT_FAILED)
+    }
+    return success({ isSuccess: true, ...result.result }, request)
   })
 
   /**

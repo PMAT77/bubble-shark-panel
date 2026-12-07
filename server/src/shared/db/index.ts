@@ -703,4 +703,54 @@ export async function listServerNodes(): Promise<DbServerNode[]> {
     diskUsage: Number(row.diskUsage),
   }))
 }
+export interface DbDesktopNetworkConfig {
+  lanAccessEnabled: boolean
+  port: number
+  hasCustomPassword: boolean
+}
+
+export async function getSystemDesktopNetworkConfig(): Promise<DbDesktopNetworkConfig | undefined> {
+  const { drizzleDb } = ensureDb()
+  const rows = await drizzleDb
+    .select({
+      value: systemSettings.value,
+    })
+    .from(systemSettings)
+    .where(eq(systemSettings.key, 'desktop.network'))
+    .limit(1)
+
+  const row = rows[0]
+  if (!row?.value) {
+    return undefined
+  }
+  const parsed = JSON.parse(row.value) as Partial<DbDesktopNetworkConfig>
+  const port = Number.isInteger(parsed.port) && (parsed.port as number) > 0 && (parsed.port as number) <= 65535
+    ? parsed.port as number
+    : 8888
+  return {
+    lanAccessEnabled: parsed.lanAccessEnabled === true,
+    port,
+    hasCustomPassword: parsed.hasCustomPassword === true,
+  }
+}
+
+export async function saveSystemDesktopNetworkConfig(config: DbDesktopNetworkConfig) {
+  const { drizzleDb } = ensureDb()
+  const now = nowIso()
+  await drizzleDb
+    .insert(systemSettings)
+    .values({
+      key: 'desktop.network',
+      value: JSON.stringify(config),
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: systemSettings.key,
+      set: {
+        value: JSON.stringify(config),
+        updatedAt: now,
+      },
+    })
+}
+
 export type { InstanceResourceConfig, InstanceStartupSnapshot } from '../../../../shared/contracts/instance-resources'

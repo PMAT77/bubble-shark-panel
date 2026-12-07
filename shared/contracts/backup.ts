@@ -129,6 +129,15 @@ export const saveImportRequestSchema = z.object({
 })
 export type SaveImportRequest = z.infer<typeof saveImportRequestSchema>
 
+/** 桌面端本机存档目录直接导入请求（无需压缩上传） */
+export const localDirectorySaveImportRequestSchema = z.object({
+  instanceId: z.string().trim().min(1).max(128),
+  sourceClusterPath: importPathSchema,
+  sourceLabel: z.string().trim().min(1).max(256).optional(),
+  clusterToken: z.string().trim().max(512).optional(),
+})
+export type LocalDirectorySaveImportRequest = z.infer<typeof localDirectorySaveImportRequestSchema>
+
 export const saveImportTokenSourceSchema = z.enum(['provided', 'existing', 'source', 'none'])
 export type SaveImportTokenSource = z.infer<typeof saveImportTokenSourceSchema>
 

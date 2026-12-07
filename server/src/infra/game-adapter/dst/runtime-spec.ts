@@ -12,6 +12,7 @@ import {
   buildDstLaunchArgs,
   ensureDstClusterConfig,
   findDstServerBinary,
+  resolveDefaultDstBinaryPlatform,
   type DstServerBinary,
   type EnsureDstClusterInput,
 } from './cluster-config'
@@ -72,10 +73,10 @@ function resolveBinaryPlatform(input: DstRuntimeInput): NodeJS.Platform {
   if (input.platform) {
     return input.platform
   }
-  if (input.containerGameRoot) {
-    return isWindowsStylePath(input.containerGameRoot) ? 'win32' : 'linux'
+  if (input.containerGameRoot && !isWindowsStylePath(input.containerGameRoot)) {
+    return 'linux'
   }
-  return process.platform
+  return resolveDefaultDstBinaryPlatform()
 }
 
 function assembleWorldSpec(input: DstRuntimeInput, worldId: WorldId, directory: string, fields: Pick<ServerIniFields, 'serverPort' | 'steamAuthPort' | 'steamMasterPort'>, binary: DstServerBinary): ShardContainerSpec {

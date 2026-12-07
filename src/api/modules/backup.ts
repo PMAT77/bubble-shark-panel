@@ -2,6 +2,7 @@ import type {
   BackupItem,
   BackupMutationResult,
   BackupRestoreResult,
+  LocalDirectorySaveImportRequest,
   MigrationExportResult,
   SaveImportCandidate,
   SaveImportProbeResult,
@@ -71,6 +72,8 @@ export default {
   }) as Promise<{ data: SaveImportProbeResult }>,
   /** 导入上传的外部 Klei 集群存档到指定实例（要求实例已停止且已完成游戏安装） */
   importSave: (data: SaveImportRequest) => api.post('app/instance/backup/import', data, { timeout: 0 }) as Promise<{ data: SaveImportResult }>,
+  /** 桌面端：直接从本机存档目录导入到实例（无需压缩上传） */
+  importLocalSaveDirectory: (data: LocalDirectorySaveImportRequest) => api.post('app/backup/import/local-directory', data, { timeout: 0 }) as Promise<{ data: SaveImportResult }>,
   /** 创建面板数据库一致性快照（VACUUM INTO） */
   createDbBackup: () => api.post('app/system/db/backup', {}, { timeout: 0 }) as Promise<{ data: BackupMutationResult }>,
   /** 数据库快照列表 */

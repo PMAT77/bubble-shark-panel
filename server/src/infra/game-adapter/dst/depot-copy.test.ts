@@ -79,7 +79,7 @@ describe('copyGameDepotFromDonor', () => {
       const link = path.join(recipient, 'mods', `workshop-${id}`)
       const content = resolveDstUgcModDir(recipient, shard, id)
       assert.equal(fs.readFileSync(path.join(link, 'modinfo.lua'), 'utf8'), `name = '${id}'`)
-      if (fs.lstatSync(link).isSymbolicLink()) assert.equal(fs.realpathSync(link), fs.realpathSync(content))
+      if (fs.lstatSync(link).isSymbolicLink()) assert.equal(fs.realpathSync.native(link), fs.realpathSync.native(content))
       fs.writeFileSync(path.join(link, 'modinfo.lua'), 'recipient only')
       assert.equal(fs.readFileSync(path.join(resolveDstUgcModDir(donor, shard, id), 'modinfo.lua'), 'utf8'), `name = '${id}'`)
     }

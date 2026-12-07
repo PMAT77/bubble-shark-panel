@@ -426,7 +426,18 @@ it('clears the lobby diagnostic on registration recovery while continuing to ver
 
 it('reports an unavailable primary connection probe separately from an explicit non-connection', async t => {
   const f = await fixture(t)
-  await f.run({ probe: async (ref, id, remote) => remote === '3' ? null : f.probe(ref, id, remote) })
+  let observedConnecting = false
+  await f.run({ probe: async (ref, id, remote) => {
+    if (remote === '3') {
+      if (f.task.snapshot.phase === 'connecting') {
+        observedConnecting = true
+        assert.equal(f.task.snapshot.diagnosis, null)
+      }
+      return null
+    }
+    return f.probe(ref, id, remote)
+  } })
+  assert.equal(observedConnecting, true)
   assert.equal(f.task.snapshot.diagnosis?.code, 'probe_unavailable')
   assert.match(f.task.snapshot.diagnosis?.message ?? '', /第二地上已加载.*确认主世界的连接状态/)
   assert.equal(f.task.snapshot.worlds!['world-forest']?.masterConfirmation, 'unknown')

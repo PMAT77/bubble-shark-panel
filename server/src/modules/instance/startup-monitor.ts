@@ -339,10 +339,7 @@ export async function runStartupMonitor(app: FastifyInstance, input: {
       diagnose(resources, baseline, host)
       if (awaitingConnection) {
         checkpoint.masterConfirmation = confirmation === false ? 'missing' : 'unknown'
-        if (confirmation === null) {
-          task.snapshot.diagnosis = { code: 'shard_connection_unverified', message: `${label(shard)}已加载，暂无法验证主世界的连接状态` }
-        }
-        else if (lobbyRetrying) {
+        if (lobbyRetrying) {
           task.snapshot.diagnosis = { code: 'shard_lobby_registration_retry', message: `Klei 大厅注册反复失败（E_ROWID_EXIST），${label(shard)}连接尚未确认` }
         }
         if (task.snapshot.phase !== 'connecting') {

@@ -110,12 +110,6 @@ const readiness = computed(() => {
   const view = props.instance ? resolveRuntimeReadinessView(props.instance) : null
   return view?.label === state.value?.label ? null : view
 })
-const connectionDiagnostic = computed(() => {
-  const startup = props.instance?.startup
-  if (startup?.phase !== 'connecting') return null
-  return ['shard_lobby_registration_retry', 'shard_connection_unverified'].includes(startup.diagnosis?.code ?? '')
-    ? startup.diagnosis?.message : null
-})
 
 const message = useMessage()
 
@@ -265,13 +259,11 @@ function runMaintenance(key: string) {
           v-if="readiness"
           class="text-xs"
           :class="readiness.tone === 'warn' ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'"
+          :title="instance.startup?.diagnosis?.message ?? undefined"
         >
           {{ readiness.label }}
         </span>
       </div>
-      <p v-if="connectionDiagnostic" role="status" class="mb-4 break-words text-sm text-amber-600 dark:text-amber-400">
-        {{ connectionDiagnostic }}
-      </p>
 
       <div class="instance-resource-grid mb-4">
         <NStatistic label="CPU（单核）">

@@ -4,7 +4,7 @@
 
 | 版本 | 支持状态 |
 |------|----------|
-| 最新 `v0.x` GitHub Release | ✅ 接收安全报告 |
+| 最新 `v1.x` GitHub Release | ✅ 接收安全报告 |
 | `main` 分支 HEAD | ✅ 接收报告（修复将随下一版本发布） |
 | 更早版本 / 自行改动的 fork | ❌ 不保证 |
 
@@ -36,9 +36,9 @@
 |------|----------|
 | 首次确认收到 | 7 个工作日内 |
 | 严重程度评估 | 14 个工作日内 |
-| 修复或缓解方案 | 视严重程度，公测阶段尽力而为 |
+| 修复或缓解方案 | 视严重程度尽力而为 |
 
-本项目为业余维护的公测软件，**不提供 SLA**；我们会优先处理可导致未授权访问或远程代码执行的问题。
+本项目为业余维护的开源软件，**不提供 SLA**；我们会优先处理可导致未授权访问或远程代码执行的问题。
 
 ---
 
@@ -86,8 +86,8 @@
 **安装脚本以 root 执行。** 文档给出的一行式安装是 `curl … | sudo bash`。发布流水线同时产出 `install-<tag>.sh` 与同名 `.sha256`，条件允许时请走「下载 → 校验 → 执行」三步，而不是管道直执行：
 
 ```bash
-curl -fL -o install.sh https://github.com/PMAT77/bubble-shark-panel/releases/download/v0.24.5/install-v0.24.5.sh
-curl -fL -o install.sh.sha256 https://github.com/PMAT77/bubble-shark-panel/releases/download/v0.24.5/install-v0.24.5.sh.sha256
+curl -fL -o install.sh https://github.com/PMAT77/bubble-shark-panel/releases/download/v1.0.0/install-v1.0.0.sh
+curl -fL -o install.sh.sha256 https://github.com/PMAT77/bubble-shark-panel/releases/download/v1.0.0/install-v1.0.0.sh.sha256
 sha256sum -c install.sh.sha256
 sudo bash install.sh --mode docker
 ```

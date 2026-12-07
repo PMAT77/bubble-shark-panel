@@ -9,6 +9,7 @@ import { resolveDockerConnectOptions } from '../docker-connect'
 import { isDirectProcessRuntimeMode } from '../../shared/config'
 import { getServerContainerConfig } from '../../shared/config/container'
 import { ensureEmbeddedSteamcmdReady } from './embedded-steamcmd-sync'
+import { ensureWindowsSteamcmdReady } from './windows-steamcmd-installer'
 import { runSteamcmdJob } from './steamcmd-job'
 import { buildSteamcmdAppUpdateArgs, buildSteamcmdWorkshopDownloadArgs } from './steamcmd-args'
 import { resolveSteamcmdInstallBind } from './steamcmd-install-bind'
@@ -474,6 +475,12 @@ export async function pullSteamcmdImage(options: ImagePreparationOptions = {}): 
       : { ok: false, error: ready.reason || `内置 SteamCMD 准备失败: ${ready.path}` }
   }
   if (config.runtimeMode === 'desktop') {
+    if (process.platform === 'win32') {
+      const ready = await ensureWindowsSteamcmdReady()
+      return ready.ok
+        ? { ok: true }
+        : { ok: false, error: ready.reason || `桌面端 SteamCMD 准备失败: ${ready.path}` }
+    }
     if (await isSteamcmdImagePresent()) {
       return { ok: true }
     }

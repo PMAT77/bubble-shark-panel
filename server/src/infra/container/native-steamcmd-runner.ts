@@ -2,14 +2,15 @@ import fs from 'node:fs'
 import { validateSteamcmdAppUpdateResult } from './steamcmd-app-update-result'
 import { prepareSteamcmdManifestRecovery } from './steamcmd-manifest-recovery'
 import path from 'node:path'
-import { spawn, type ChildProcess } from 'node:child_process'
-import { buildSteamcmdAppUpdateArgs, buildSteamcmdWorkshopDownloadArgs } from './steamcmd-args'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { buildSteamcmdAppUpdateArgs, buildSteamcmdWorkshopDownloadArgs, type SteamcmdPlatformType } from './steamcmd-args'
 import { cancelQueuedSteamcmdJob, SteamcmdQueuedJobCancelledError, withSteamcmdAppUpdateLock } from './steamcmd-app-update-queue'
 import { withInstallPathLock } from '../../shared/instance-content/install-lock'
 import { redactSteamcmdLogLine, steamcmdLogSecrets } from './steamcmd-errors'
 import { isPanelManagedProcessRuntimeMode } from '../../shared/config'
 import { getServerContainerConfig } from '../../shared/config/container'
 import { ensureEmbeddedSteamcmdReady } from './embedded-steamcmd-sync'
+import { ensureWindowsSteamcmdReady } from './windows-steamcmd-installer'
 import {
   formatSteamcmdDownloadRegionForLog,
   loadSteamcmdRuntimeConfig,
@@ -34,6 +35,13 @@ interface NativeSteamcmdJobInput {
   timeoutMs: number
   onLogLine?: (line: string) => void
   onStarted?: () => void
+  /** Windows steamcmd.exe 首次自更新退出码 7 时是否自动续跑主命令一次 */
+  retryOnExitCode7?: boolean
+}
+
+function resolveSteamcmdPlatformType(): SteamcmdPlatformType {
+  const { runtimeMode } = getServerContainerConfig()
+  return runtimeMode === 'desktop' && process.platform === 'win32' ? 'windows' : 'linux'
 }
 
 function buildSteamcmdEnv(): NodeJS.ProcessEnv {
@@ -106,11 +114,66 @@ export async function runNativeSteamcmdJob(input: NativeSteamcmdJobInput): Promi
     }
     steamcmdPath = ready.path
   }
+  else if (containerConfig.runtimeMode === 'desktop' && process.platform === 'win32') {
+    const ready = await ensureWindowsSteamcmdReady({ onLogLine: input.onLogLine })
+    if (!ready.ok) {
+      return {
+        ok: false,
+        output: ready.reason || `Windows SteamCMD 未就绪: ${ready.path}`,
+      }
+    }
+    steamcmdPath = ready.path
+  }
   if (!fs.existsSync(steamcmdPath)) {
     return {
       ok: false,
       output: `SteamCMD 不存在: ${steamcmdPath}`,
     }
+  }
+  const allowExitCode7Retry = input.retryOnExitCode7 ?? (process.platform === 'win32')
+  const firstAttempt = await runSingleNativeSteamcmdAttempt(steamcmdPath, input)
+  if (
+    allowExitCode7Retry
+    && firstAttempt.exitCode === 7
+    && !firstAttempt.timedOut
+    && !firstAttempt.cancelled
+    && !firstAttempt.spawnError
+    && !firstAttempt.logError
+  ) {
+    const notice = 'Windows SteamCMD 首次自更新完成（退出码 7），正在自动续跑主命令...'
+    input.onLogLine?.(notice)
+    const secondAttempt = await runSingleNativeSteamcmdAttempt(steamcmdPath, input)
+    return {
+      ok: secondAttempt.ok,
+      output: [firstAttempt.output, notice, secondAttempt.output].filter(Boolean).join('\n'),
+      cancelled: secondAttempt.cancelled,
+      timedOut: secondAttempt.timedOut,
+      timeoutPhase: secondAttempt.timeoutPhase,
+    }
+  }
+  return {
+    ok: firstAttempt.ok,
+    output: firstAttempt.output,
+    cancelled: firstAttempt.cancelled,
+    timedOut: firstAttempt.timedOut,
+    timeoutPhase: firstAttempt.timeoutPhase,
+  }
+}
+
+async function runSingleNativeSteamcmdAttempt(steamcmdPath: string, input: NativeSteamcmdJobInput): Promise<{
+  ok: boolean
+  exitCode: number
+  output: string
+  cancelled?: boolean
+  timedOut?: boolean
+  timeoutPhase?: SteamcmdTimeoutPhase
+  spawnError?: Error
+  logError?: Error
+}> {
+  const jobId = input.cancelKey?.trim()
+  if (jobId && cancelledNativeSteamcmdJobs.has(jobId)) {
+    cancelledNativeSteamcmdJobs.delete(jobId)
+    return { ok: false, exitCode: -1, output: 'SteamCMD 任务已取消（启动前被取消）', cancelled: true }
   }
   const collected = new SteamcmdOutput(input.kind === 'app-info')
   const config = loadSteamcmdRuntimeConfig()
@@ -150,15 +213,36 @@ export async function runNativeSteamcmdJob(input: NativeSteamcmdJobInput): Promi
   let termination: Promise<void> | undefined
   const signal = (value: NodeJS.Signals) => {
     try {
-      if (process.platform === 'linux' && child.pid) process.kill(-child.pid, value)
-      else child.kill(value)
+      if (process.platform === 'linux' && child.pid) {
+        process.kill(-child.pid, value)
+      }
+      else if (process.platform === 'win32' && child.pid && value === 'SIGKILL') {
+        execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+      }
+      else {
+        child.kill(value)
+      }
     }
     catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+      const code = (error as NodeJS.ErrnoException).code
+      const status = (error as { status?: number }).status
+      if (code === 'ESRCH' || (process.platform === 'win32' && status === 128)) {
+        return
+      }
+      throw error
     }
   }
   const terminate = () => {
     if (killTimer) return
+    if (process.platform === 'win32') {
+      try {
+        signal('SIGKILL')
+      }
+      catch {
+        rejectStop(new Error('无法确认 Windows SteamCMD 进程树已停止，请再次停止实例'))
+      }
+      return
+    }
     try { signal('SIGTERM') }
     catch { rejectStop(new Error('无法确认 Native 安装进程组已停止，请再次停止实例')); return }
     termination = new Promise((resolve, reject) => {
@@ -280,10 +364,13 @@ export async function runNativeSteamcmdJob(input: NativeSteamcmdJobInput): Promi
     || (timedOut ? 'SteamCMD 任务超时' : cancelled ? 'SteamCMD 任务已取消' : 'SteamCMD 任务执行失败')
   return {
     ok: exitCode === 0 && !timedOut && !cancelled && !spawnError && !logError && !collected.overflowed,
+    exitCode,
     output,
     cancelled,
     timedOut,
     timeoutPhase: timeout.expiredPhase,
+    spawnError,
+    logError,
   }
 }
 
@@ -318,6 +405,7 @@ export async function runSteamcmdAppUpdateNative(input: {
         input.hostInstallPath,
         input.appId,
         input.loginArgs,
+        { platformType: resolveSteamcmdPlatformType() },
       ),
       cancelKey: input.cancelKey,
       timeoutMs: resolveSteamcmdAppUpdateTimeoutMs(),
@@ -360,6 +448,7 @@ export async function runSteamcmdWorkshopDownloadNative(input: {
           DST_WORKSHOP_APP_ID,
           workshopIds,
           ['+login', 'anonymous'],
+          { platformType: resolveSteamcmdPlatformType() },
         ),
         cancelKey: input.cancelKey,
         timeoutMs: input.timeoutMs ?? resolveSteamcmdWorkshopDownloadTimeoutMs(),

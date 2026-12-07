@@ -5,6 +5,7 @@ import type { DstStartupProbe } from '../../infra/game-adapter/dst/startup-probe
 import { readStartupLobbyRegistration } from '../../infra/game-adapter/dst/startup-lobby'
 import type { HostResourceSnapshot, InstanceStartupSnapshot } from '../../../../shared/contracts/instance-resources'
 import { worldIdSchema } from '../../../../shared/contracts/world'
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import { emptyResourceSnapshot } from '../../infra/container/dst-container-resources'
 import { sampleHostResources, sampleRuntimeResources } from '../../infra/container/memory-budget'
 import { formatMemoryCapHint } from '../../infra/container/exit-reason'
@@ -239,19 +240,21 @@ export async function runStartupMonitor(app: FastifyInstance, input: {
       const masterLuaFailure = shard === 'caves' ? input.luaFailure('master') : null
       if (masterLuaFailure) {
         stateFor('master').state = 'failed'
-        const summary = masterLuaFailure.includes('E_INVALID_TOKEN')
+        const isInvalidToken = masterLuaFailure.includes('E_INVALID_TOKEN')
+        const summary = isInvalidToken
           ? '主世界 Klei 集群令牌缺失或无效（E_INVALID_TOKEN），请在「房间设置」填写令牌或切换为离线模式'
           : '主世界出现 Lua 致命错误，请查看控制台'
-        await fail('lua_error', summary, masterLuaFailure)
+        await fail(isInvalidToken ? ErrorCode.DST_CLUSTER_TOKEN_INVALID : 'lua_error', summary, masterLuaFailure)
         return false
       }
       const luaFailure = input.luaFailure(shard)
       if (luaFailure) {
         stateFor(shard).state = 'failed'
-        const summary = luaFailure.includes('E_INVALID_TOKEN')
+        const isInvalidToken = luaFailure.includes('E_INVALID_TOKEN')
+        const summary = isInvalidToken
           ? `${label(shard)} Klei 集群令牌缺失或无效（E_INVALID_TOKEN），请在「房间设置」填写令牌或切换为离线模式`
           : `${label(shard)}出现 Lua 致命错误，请查看控制台`
-        await fail('lua_error', summary, luaFailure)
+        await fail(isInvalidToken ? ErrorCode.DST_CLUSTER_TOKEN_INVALID : 'lua_error', summary, luaFailure)
         return false
       }
       let inspect: ContainerInspect | null = null

@@ -239,3 +239,35 @@ it('emits native carriage-return progress before the process exits, including sp
     'Update state (0x81) verifying update, progress: 2',
   ])
 })
+
+it('retries once and only once when steamcmd exits with code 7 after first self-update', async () => {
+  const marker = path.join(root, 'exit7-count.txt')
+  fs.writeFileSync(marker, '0')
+  const logs: string[] = []
+  const result = await run(`
+    const fs = require('fs');
+    const count = Number(fs.readFileSync(${JSON.stringify(marker)}, 'utf8')) + 1;
+    fs.writeFileSync(${JSON.stringify(marker)}, String(count));
+    if (count === 1) {
+      console.log('Self-updating SteamCMD...');
+      process.exitCode = 7;
+    } else {
+      console.log('Success! App 343050 up to date.');
+      process.exitCode = 0;
+    }
+  `, 5000, {
+    kind: 'app-update',
+    retryOnExitCode7: true,
+    onLogLine: line => logs.push(line),
+  })
+  assert.equal(result.ok, true)
+  assert.equal(fs.readFileSync(marker, 'utf8'), '2')
+  assert.ok(logs.some(line => line.includes('退出码 7')))
+
+  // 若第二次依然退出 7，绝不能无限循环
+  const stuck = await run('process.exitCode = 7', 5000, {
+    kind: 'app-update',
+    retryOnExitCode7: true,
+  })
+  assert.equal(stuck.ok, false)
+})

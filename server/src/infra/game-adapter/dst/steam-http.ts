@@ -1,7 +1,10 @@
+import fs from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
 import tls from 'node:tls'
 import type { Socket } from 'node:net'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import type { SteamModFetchErrorCode } from '../../../../../shared/contracts/mod'
 
 /**
@@ -177,6 +180,160 @@ export interface SteamHttpResponse {
  * 发一个 Steam 出站请求。状态码不在这里判错——各调用点对 429/5xx 的措辞和
  * `Retry-After` 处理略有差异，保持在那里可以避免行为漂移。
  */
+export interface SteamFileDownloadOptions {
+  timeoutMs: number
+  proxy?: SteamProxyConfig | null
+  maxRedirects?: number
+}
+
+/** 二进制文件流式下载（支持 CONNECT 代理隧道与重定向，供 Windows SteamCMD ZIP 拉取复用）。 */
+export async function steamHttpDownloadToFile(
+  url: string,
+  targetPath: string,
+  options: SteamFileDownloadOptions,
+): Promise<{ status: number, bytesWritten: number }> {
+  const maxRedirects = options.maxRedirects ?? 5
+  let currentUrl = url
+  const deadline = Date.now() + options.timeoutMs
+
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) {
+      throw new SteamWorkshopFetchError('STEAM_TIMEOUT', '下载超时')
+    }
+    const target = new URL(currentUrl)
+    const proxy = options.proxy === undefined ? resolveSteamProxyConfig() : options.proxy
+    if (!proxy || shouldBypassProxy(proxy, target.hostname)) {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), remaining)
+      try {
+        const response = await globalThis.fetch(currentUrl, {
+          method: 'GET',
+          redirect: 'manual',
+          signal: controller.signal,
+        })
+        if (response.status >= 300 && response.status < 400) {
+          const location = response.headers.get('location')
+          if (!location) {
+            throw new SteamWorkshopFetchError('STEAM_UPSTREAM_UNAVAILABLE', `下载重定向缺少目标地址（HTTP ${response.status}）`)
+          }
+          currentUrl = new URL(location, currentUrl).toString()
+          continue
+        }
+        if (!response.ok || !response.body) {
+          throw new SteamWorkshopFetchError('STEAM_UPSTREAM_UNAVAILABLE', `下载失败：HTTP ${response.status}`)
+        }
+        const out = fs.createWriteStream(targetPath)
+        let bytesWritten = 0
+        const counter = Readable.from(async function * () {
+          const reader = response.body!.getReader()
+          try {
+            while (true) {
+              const { done, value } = await reader.read()
+              if (done) break
+              if (value) {
+                bytesWritten += value.byteLength
+                yield Buffer.from(value)
+              }
+            }
+          }
+          finally {
+            reader.releaseLock()
+          }
+        }())
+        await pipeline(counter, out)
+        return { status: response.status, bytesWritten }
+      }
+      catch (error) {
+        fs.rmSync(targetPath, { force: true })
+        throw normalizeNetworkError(error)
+      }
+      finally {
+        clearTimeout(timer)
+      }
+    }
+
+    const proxyUrl = new URL(proxy.url)
+    const isSecure = target.protocol === 'https:'
+    const targetPort = target.port || (isSecure ? '443' : '80')
+    const tunnel = await openTunnel(proxyUrl, target.hostname, targetPort, remaining)
+    try {
+      const result = await downloadViaTunnel(tunnel.socket, target, targetPath, deadline - Date.now())
+      if (result.redirectLocation) {
+        tunnel.destroy()
+        currentUrl = new URL(result.redirectLocation, currentUrl).toString()
+        continue
+      }
+      return { status: result.status, bytesWritten: result.bytesWritten }
+    }
+    catch (error) {
+      tunnel.destroy()
+      fs.rmSync(targetPath, { force: true })
+      throw normalizeNetworkError(error)
+    }
+  }
+  throw new SteamWorkshopFetchError('STEAM_UPSTREAM_UNAVAILABLE', '下载重定向次数过多')
+}
+
+function downloadViaTunnel(
+  socket: Socket,
+  target: URL,
+  targetPath: string,
+  timeoutMs: number,
+): Promise<{ status: number, bytesWritten: number, redirectLocation?: string }> {
+  return new Promise((resolve, reject) => {
+    if (timeoutMs <= 0) {
+      reject(new SteamWorkshopFetchError('STEAM_TIMEOUT', '下载超时'))
+      return
+    }
+    const isSecure = target.protocol === 'https:'
+    const reqModule = isSecure ? https : http
+    const agent = new reqModule.Agent({ keepAlive: false })
+    const requestOptions: https.RequestOptions = {
+      method: 'GET',
+      host: target.hostname,
+      port: target.port || (isSecure ? 443 : 80),
+      path: `${target.pathname}${target.search}`,
+      headers: {
+        Host: target.host,
+        Connection: 'close',
+      },
+      agent,
+      timeout: timeoutMs,
+      createConnection: () => (isSecure
+        ? tls.connect({ socket, servername: target.hostname })
+        : socket),
+    }
+
+    const req = reqModule.request(requestOptions, (res) => {
+      const status = res.statusCode ?? 0
+      if (status >= 300 && status < 400 && res.headers.location) {
+        res.resume()
+        resolve({ status, bytesWritten: 0, redirectLocation: res.headers.location })
+        return
+      }
+      if (status < 200 || status >= 300) {
+        res.resume()
+        reject(new SteamWorkshopFetchError('STEAM_UPSTREAM_UNAVAILABLE', `下载失败：HTTP ${status}`))
+        return
+      }
+      const out = fs.createWriteStream(targetPath)
+      let bytesWritten = 0
+      res.on('data', (chunk: Buffer) => {
+        bytesWritten += chunk.length
+      })
+      void pipeline(res, out)
+        .then(() => resolve({ status, bytesWritten }))
+        .catch(err => reject(err))
+    })
+    req.on('timeout', () => {
+      req.destroy(new SteamWorkshopFetchError('STEAM_TIMEOUT', '下载超时'))
+    })
+    req.on('error', err => reject(err))
+    req.end()
+  })
+}
+
 export async function steamHttpRequest(
   url: string,
   options: SteamRequestOptions,

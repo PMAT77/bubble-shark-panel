@@ -505,5 +505,21 @@ it('日志出现 E_INVALID_TOKEN 时快速判定启动失败，不拖到 300s �
     luaFailure: shard => findShardLuaFailure(f.instance.id, undefined, f.task.snapshot.startedAt, shard),
   })
   assert.equal(f.task.snapshot.status, 'failed')
+  assert.equal(f.task.snapshot.diagnosis?.code, 'DST_CLUSTER_TOKEN_INVALID')
   assert.match(f.task.snapshot.diagnosis?.message ?? '', /E_INVALID_TOKEN/)
+})
+
+it('日志出现 Invalid cluster token 或 ACCOUNT_NOT_OWNED 时也识别为 DST_CLUSTER_TOKEN_INVALID', async (t) => {
+  for (const sample of ['Invalid cluster token provided', 'Klei error: ACCOUNT_NOT_OWNED']) {
+    const f = await fixture(t, `token-${sample.slice(0, 8)}`)
+    instanceConsoleLogStore.appendDockerLine(f.instance.id, sample, 'master')
+    const reason = findShardLuaFailure(f.instance.id, undefined, f.task.snapshot.startedAt, 'master')
+    assert.match(reason ?? '', /E_INVALID_TOKEN/)
+    await f.run({
+      waitSec: 5,
+      luaFailure: shard => findShardLuaFailure(f.instance.id, undefined, f.task.snapshot.startedAt, shard),
+    })
+    assert.equal(f.task.snapshot.status, 'failed')
+    assert.equal(f.task.snapshot.diagnosis?.code, 'DST_CLUSTER_TOKEN_INVALID')
+  }
 })

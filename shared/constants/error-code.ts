@@ -31,6 +31,8 @@ export const ErrorCode = {
   BACKUP_IMPORT_UPLOAD_INVALID: 'BACKUP_IMPORT_UPLOAD_INVALID',
   /** 存档导入执行失败 */
   BACKUP_IMPORT_FAILED: 'BACKUP_IMPORT_FAILED',
+  /** DST 房间集群令牌缺失、格式非法或已被 Klei 拒绝 */
+  DST_CLUSTER_TOKEN_INVALID: 'DST_CLUSTER_TOKEN_INVALID',
 } as const
 
 export type ErrorCodeValue = (typeof ErrorCode)[keyof typeof ErrorCode]

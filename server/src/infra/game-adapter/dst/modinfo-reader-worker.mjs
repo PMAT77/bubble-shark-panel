@@ -98,6 +98,7 @@ function evaluate(source, workshopId) {
     }
     if (lua.lua_isnil(L, -1)) return fail('empty')
     if (!lua.lua_istable(L, -1)) return fail('parse_failed')
+    let exportedBytes = 0
     const rawField = (index, name) => {
       lua.lua_pushstring(L, to_luastring(name))
       lua.lua_rawget(L, index)
@@ -105,7 +106,16 @@ function evaluate(source, workshopId) {
     const scalar = (index) => {
       switch (lua.lua_type(L, index)) {
         case lua.LUA_TNIL: return null
-        case lua.LUA_TSTRING: return lua.lua_tojsstring(L, index)
+        case lua.LUA_TSTRING: {
+          const raw = lua.lua_tostring(L, index)
+          if (!raw) return ''
+          exportedBytes += raw.byteLength
+          if (exportedBytes > MAX_BYTES) {
+            exceeded = true
+            throw new Error(LIMIT_MARKER)
+          }
+          return Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString('utf8')
+        }
         case lua.LUA_TBOOLEAN: return lua.lua_toboolean(L, index)
         case lua.LUA_TNUMBER: {
           const value = lua.lua_tonumber(L, index)

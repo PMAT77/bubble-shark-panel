@@ -64,6 +64,7 @@ const runtimeModeLabelMap: Record<SelfCheckReport['runtimeMode'], string> = {
   docker: 'Docker 模式',
   native: 'Native 模式',
   embedded: '单容器（NAS）模式',
+  desktop: '桌面单机模式',
 }
 
 function buildCopyText(target: SelfCheckReport): string {

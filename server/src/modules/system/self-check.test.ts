@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
   buildSelfCheckReport,
+  isWindowsAsciiNoSpacePath,
   SELF_CHECK_DISK_FAIL_GB,
   SELF_CHECK_DISK_WARN_GB,
   type SelfCheckInput,
@@ -193,5 +194,47 @@ describe('buildSelfCheckReport', () => {
     }))
     assert.equal(nfs.items.find(i => i.id === 'storage')?.status, 'warn')
     assert.match(nfs.items.find(i => i.id === 'storage')?.detail ?? '', /SQLite WAL/)
+  })
+
+  it('supports desktop runtime mode and validates desktopPathCheck items', () => {
+    const healthy = buildSelfCheckReport(baseInput({
+      runtimeMode: 'desktop',
+      runtimeStatus: 'running',
+      desktopPathCheck: { path: 'D:\\BubbleSharkData', ok: true },
+    }))
+    const runtimeOk = healthy.items.find(i => i.id === 'runtime')
+    assert.equal(runtimeOk?.status, 'ok')
+    assert.match(runtimeOk?.detail ?? '', /桌面直管模式运行中/)
+    assert.doesNotMatch(runtimeOk?.detail ?? '', /Docker|系统服务/)
+
+    const pathOk = healthy.items.find(i => i.id === 'desktop-path')
+    assert.equal(pathOk?.status, 'ok')
+    assert.match(pathOk?.detail ?? '', /纯英文无空格路径/)
+
+    const broken = buildSelfCheckReport(baseInput({
+      runtimeMode: 'desktop',
+      runtimeStatus: 'stopped',
+      desktopPathCheck: { path: 'D:\\饥荒 服务器', ok: false },
+    }))
+    const runtimeFail = broken.items.find(i => i.id === 'runtime')
+    assert.equal(runtimeFail?.status, 'fail')
+    assert.match(runtimeFail?.hint ?? '', /数据目录/)
+
+    const pathFail = broken.items.find(i => i.id === 'desktop-path')
+    assert.equal(pathFail?.status, 'fail')
+    assert.match(pathFail?.hint ?? '', /纯英文目录/)
+  })
+})
+
+describe('isWindowsAsciiNoSpacePath', () => {
+  it('accepts Windows ASCII paths without spaces and rejects Chinese, space, POSIX, or empty paths', () => {
+    assert.equal(isWindowsAsciiNoSpacePath('D:\\BubbleSharkData'), true)
+    assert.equal(isWindowsAsciiNoSpacePath('C:\\'), true)
+    assert.equal(isWindowsAsciiNoSpacePath('E:\\a_b-1.0\\data'), true)
+
+    assert.equal(isWindowsAsciiNoSpacePath('D:\\数据'), false)
+    assert.equal(isWindowsAsciiNoSpacePath('D:\\Bubble Shark'), false)
+    assert.equal(isWindowsAsciiNoSpacePath('/data/bsp'), false)
+    assert.equal(isWindowsAsciiNoSpacePath(''), false)
   })
 })

@@ -11,17 +11,22 @@ import { resolveRepoRoot } from '../repo-root'
 /** v0.2.0 起面板/DST/SteamCMD 共用的统一镜像引用（tag 随版本发布推进）。 */
 export const UNIFIED_IMAGE_REF = 'ghcr.io/pmat77/bubblesharkpanel:v1.1.0'
 
-export type RuntimeMode = 'docker' | 'native' | 'embedded'
+export type RuntimeMode = 'docker' | 'native' | 'embedded' | 'desktop'
 export type NetworkProfile = 'auto' | 'cn' | 'global'
 
 /** 是否为面板直接托管子进程（SteamCMD / DST）的运行时模式。 */
 export function isDirectProcessRuntimeMode(mode: RuntimeMode): boolean {
-  return mode === 'native' || mode === 'embedded'
+  return mode === 'native' || mode === 'embedded' || mode === 'desktop'
+}
+
+/** 游戏分片子进程是否由面板进程直接托管（启动静默对账、auto_start、退出保档 shutdownAll）。 */
+export function isPanelManagedProcessRuntimeMode(mode: RuntimeMode): boolean {
+  return mode === 'embedded' || mode === 'desktop'
 }
 
 const envSchema = z.object({
   SERVER_HOST: z.string().trim().min(1).optional(),
-  SERVER_PORT: z.coerce.number().int().min(1).max(65535).default(8888),
+  SERVER_PORT: z.coerce.number().int().min(0).max(65535).optional(),
   DB_PATH: z.string().trim().min(1).optional(),
   SERVER_LOG_DIR: z.string().trim().min(1).optional(),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
@@ -38,7 +43,9 @@ const envSchema = z.object({
   /** 备选镜像 registry 候选（逗号分隔）；v0.2.0 起泛化自 BSP_STEAMCMD_IMAGE_MIRRORS */
   BSP_IMAGE_MIRRORS: z.string().trim().optional(),
   BSP_EDITION: z.string().trim().optional(),
-  BSP_RUNTIME_MODE: z.enum(['docker', 'native', 'embedded']).default('docker'),
+  BSP_RUNTIME_MODE: z.enum(['docker', 'native', 'embedded', 'desktop']).default('docker'),
+  BSP_DESKTOP_SHELL: z.string().trim().optional(),
+  BSP_DESKTOP_LAN_ACCESS: z.string().trim().optional(),
   BSP_NETWORK_PROFILE: z.enum(['auto', 'cn', 'global']).default('auto'),
   BSP_NATIVE_RUNTIME_DIR: z.string().trim().optional(),
   BSP_NATIVE_STEAMCMD_PATH: z.string().trim().optional(),
@@ -86,6 +93,35 @@ function getServerRootDir() {
   return resolveRepoRoot()
 }
 
+export function resolveDefaultDesktopDataRoot(options: {
+  platform?: NodeJS.Platform
+  serverRootDir?: string
+  statfsSync?: typeof fs.statfsSync
+} = {}): string {
+  const platform = options.platform ?? process.platform
+  if (platform === 'win32') {
+    const statfs = options.statfsSync ?? fs.statfsSync
+    let bestDrive: string | null = null
+    let bestFreeBytes = -1
+    for (let code = 68; code <= 90; code += 1) {
+      const letter = String.fromCharCode(code)
+      try {
+        const stats = statfs(`${letter}:\\`)
+        const freeBytes = Number(stats.bavail) * Number(stats.bsize)
+        if (Number.isFinite(freeBytes) && freeBytes > bestFreeBytes) {
+          bestFreeBytes = freeBytes
+          bestDrive = letter
+        }
+      }
+      catch {
+        // 盘符不存在或不可访问，跳过
+      }
+    }
+    return bestDrive ? `${bestDrive}:\\BubbleSharkData` : 'C:\\BubbleSharkData'
+  }
+  return path.resolve(options.serverRootDir ?? getServerRootDir(), 'data')
+}
+
 export interface ServerConfig {
   mode: 'development' | 'test' | 'production'
   host: string
@@ -110,6 +146,8 @@ export interface ServerConfig {
   imageMirrors: string[]
   edition: string
   runtimeMode: RuntimeMode
+  desktopShell: boolean
+  desktopLanAccess: boolean
   networkProfile: NetworkProfile
   nativeRuntimeDir: string
   nativeSteamcmdPath: string
@@ -160,9 +198,10 @@ export function loadServerConfig(): ServerConfig {
   const mode = resolveMode()
   const serverRootDir = getServerRootDir()
   const env = resolveBrandEnvSource({}, loadModeEnv(serverRootDir, mode))
+  const rawServerPort = process.env.SERVER_PORT ?? env.SERVER_PORT
   const merged = {
     SERVER_HOST: process.env.SERVER_HOST ?? env.SERVER_HOST,
-    SERVER_PORT: process.env.SERVER_PORT ?? env.SERVER_PORT,
+    SERVER_PORT: rawServerPort?.trim() || undefined,
     DB_PATH: process.env.DB_PATH ?? env.DB_PATH ?? (fs.existsSync(path.join(serverRootDir, 'data/game-server-hub.sqlite')) ? './data/game-server-hub.sqlite' : undefined),
     SERVER_LOG_DIR: process.env.SERVER_LOG_DIR ?? env.SERVER_LOG_DIR,
     LOG_LEVEL: process.env.LOG_LEVEL ?? env.LOG_LEVEL,
@@ -181,6 +220,8 @@ export function loadServerConfig(): ServerConfig {
       ?? readBrandEnv('BSP_STEAMCMD_IMAGE_MIRRORS') ?? env.BSP_STEAMCMD_IMAGE_MIRRORS,
     BSP_EDITION: readBrandEnv('BSP_EDITION') ?? env.BSP_EDITION,
     BSP_RUNTIME_MODE: readBrandEnv('BSP_RUNTIME_MODE') ?? env.BSP_RUNTIME_MODE,
+    BSP_DESKTOP_SHELL: readBrandEnv('BSP_DESKTOP_SHELL') ?? env.BSP_DESKTOP_SHELL,
+    BSP_DESKTOP_LAN_ACCESS: readBrandEnv('BSP_DESKTOP_LAN_ACCESS') ?? env.BSP_DESKTOP_LAN_ACCESS,
     BSP_NETWORK_PROFILE: readBrandEnv('BSP_NETWORK_PROFILE') ?? env.BSP_NETWORK_PROFILE,
     BSP_NATIVE_RUNTIME_DIR: readBrandEnv('BSP_NATIVE_RUNTIME_DIR') ?? env.BSP_NATIVE_RUNTIME_DIR,
     BSP_NATIVE_STEAMCMD_PATH: readBrandEnv('BSP_NATIVE_STEAMCMD_PATH') ?? env.BSP_NATIVE_STEAMCMD_PATH,
@@ -207,7 +248,18 @@ export function loadServerConfig(): ServerConfig {
   }
   const parsed = envSchema.parse(merged)
   const runtimeMode = parsed.BSP_RUNTIME_MODE
-  const dataRootRaw = parsed.BSP_DATA_ROOT?.trim() || (runtimeMode === 'embedded' ? '/data' : '')
+  const desktopShell = runtimeMode === 'desktop' && isTruthyEnv(parsed.BSP_DESKTOP_SHELL)
+  const desktopLanAccess = runtimeMode === 'desktop' && isTruthyEnv(parsed.BSP_DESKTOP_LAN_ACCESS)
+  if (parsed.SERVER_PORT === 0 && runtimeMode !== 'desktop') {
+    throw new Error('SERVER_PORT=0 仅在 desktop 运行模式下可用')
+  }
+  const port = parsed.SERVER_PORT ?? (desktopShell ? 0 : 8888)
+  const dataRootRaw = parsed.BSP_DATA_ROOT?.trim()
+    || (runtimeMode === 'embedded'
+      ? '/data'
+      : runtimeMode === 'desktop'
+        ? resolveDefaultDesktopDataRoot({ serverRootDir })
+        : '')
   const dataRoot = dataRootRaw ? path.resolve(dataRootRaw) : ''
   const adminCredentials = resolveAdminCredentials(mode, parsed.ADMIN_USERNAME, parsed.ADMIN_PASSWORD)
   const defaultInstancesRoot = process.platform === 'win32'
@@ -241,21 +293,31 @@ export function loadServerConfig(): ServerConfig {
     parsed.BSP_NATIVE_RUNTIME_DIR
     || (dataRoot ? path.join(dataRoot, 'panel', 'runtime') : path.join(defaultInstancesRoot, '..', 'runtime')),
   )
+  const defaultManagedSteamcmdFile = runtimeMode === 'desktop' && process.platform === 'win32' ? 'steamcmd.exe' : 'steamcmd.sh'
   const nativeSteamcmdPath = path.resolve(
     parsed.BSP_NATIVE_STEAMCMD_PATH
-    || (runtimeMode === 'embedded' && steamcmdRoot
-      ? path.join(steamcmdRoot, 'runtime', 'steamcmd.sh')
+    || (isPanelManagedProcessRuntimeMode(runtimeMode) && steamcmdRoot
+      ? path.join(steamcmdRoot, 'runtime', defaultManagedSteamcmdFile)
       : '/opt/bubblesharkpanel/runtime/steamcmd/steamcmd.sh'),
   )
+  const host = parsed.SERVER_HOST
+    || (runtimeMode === 'embedded'
+      ? '::'
+      : runtimeMode === 'desktop'
+        ? (desktopLanAccess ? '0.0.0.0' : '127.0.0.1')
+        : '0.0.0.0')
+  const forcePasswordChange = runtimeMode === 'desktop' && !desktopLanAccess
+    ? false
+    : isTruthyEnv(parsed.FORCE_PASSWORD_CHANGE)
   return {
     mode,
-    host: parsed.SERVER_HOST || (runtimeMode === 'embedded' ? '::' : '0.0.0.0'),
-    port: parsed.SERVER_PORT,
+    host,
+    port,
     dbPath,
     logDir,
     logLevel: parsed.LOG_LEVEL,
     envFile: path.resolve(serverRootDir, `.env.${mode}`),
-    forcePasswordChange: isTruthyEnv(parsed.FORCE_PASSWORD_CHANGE),
+    forcePasswordChange,
     adminUsername: adminCredentials.username,
     adminPassword: adminCredentials.password,
     adminPasswordGenerated: adminCredentials.generated,
@@ -275,6 +337,8 @@ export function loadServerConfig(): ServerConfig {
       .filter(Boolean),
     edition: parsed.BSP_EDITION || 'community',
     runtimeMode,
+    desktopShell,
+    desktopLanAccess,
     networkProfile: parsed.BSP_NETWORK_PROFILE,
     nativeRuntimeDir,
     nativeSteamcmdPath,
@@ -329,7 +393,7 @@ export const DEFAULT_GUEST_LOGIN_ACCOUNT = 'guest'
  *
  * 三条闸门：
  * 1. 显式开开关（默认关闭，且重跑安装脚本升级时不会打开）；
- * 2. `native` 运行时；
+ * 2. `native` 或 `embedded` 运行时；
  * 3. `production`——开发/测试环境不该凭空多出一个免密入口，
  *    本地要看预览效果直接登录预置的游客账号即可。
  *
@@ -347,7 +411,7 @@ export function resolveGuestLoginEnabled(input: {
   if (!input.requested) {
     return false
   }
-  if (input.runtimeMode === 'docker' || input.mode !== 'production') {
+  if (input.runtimeMode === 'docker' || input.runtimeMode === 'desktop' || input.mode !== 'production') {
     return false
   }
   const account = input.account?.trim() || DEFAULT_GUEST_LOGIN_ACCOUNT
@@ -375,6 +439,9 @@ export function describeGuestLoginRejection(input: {
   }
   if (input.runtimeMode === 'docker') {
     return 'BSP_GUEST_LOGIN_ENABLED 已开启，但当前是 Docker 运行时：一次有效登录等价于宿主机 root，游客预览会把它交给任何匿名访客，因此拒绝开放（改用 Native 或 Embedded 模式部署，并在反向代理层再加一层访问控制）'
+  }
+  if (input.runtimeMode === 'desktop') {
+    return 'BSP_GUEST_LOGIN_ENABLED 已开启，但当前是桌面单机（Desktop）模式：桌面端仅面向本机使用，不开放游客免密登录'
   }
   if (input.mode !== 'production') {
     return `BSP_GUEST_LOGIN_ENABLED 已开启，但当前是 ${input.mode} 环境：游客登录只在 production 下开放`

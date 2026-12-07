@@ -5,7 +5,7 @@ import { promisify } from 'node:util'
 import { getCachedDockerStatus, resolveDockerStatus } from '../docker'
 import { ensureEmbeddedSteamcmdReady } from '../container/embedded-steamcmd-sync'
 import { isSteamcmdImagePresent } from '../container/steamcmd-runner'
-import { loadServerConfig, type ServerConfig } from '../../shared/config'
+import { isPanelManagedProcessRuntimeMode, loadServerConfig, type ServerConfig } from '../../shared/config'
 
 const execFileAsync = promisify(execFile)
 const RUNTIME_STATUS_CACHE_MS = 30_000
@@ -63,7 +63,7 @@ export function getRuntimeMode(): RuntimeMode {
 
 export async function resolveRuntimeStatus(force = false): Promise<RuntimeStatus> {
   const mode = getRuntimeMode()
-  if (mode === 'embedded') {
+  if (isPanelManagedProcessRuntimeMode(mode)) {
     return process.platform === 'linux' || process.platform === 'win32' || process.platform === 'darwin'
       ? 'running'
       : 'stopped'
@@ -82,7 +82,7 @@ export async function resolveRuntimeStatus(force = false): Promise<RuntimeStatus
 
 export function getCachedRuntimeStatus(): RuntimeStatus {
   const mode = getRuntimeMode()
-  if (mode === 'embedded') {
+  if (isPanelManagedProcessRuntimeMode(mode)) {
     return 'running'
   }
   if (mode === 'docker') {
@@ -101,6 +101,9 @@ export async function isSteamcmdRuntimeReady(): Promise<boolean> {
     return (await ensureEmbeddedSteamcmdReady()).ok
   }
   try {
+    if (config.runtimeMode === 'desktop' && process.platform === 'win32') {
+      return fs.existsSync(config.nativeSteamcmdPath) && fs.statSync(config.nativeSteamcmdPath).isFile()
+    }
     fs.accessSync(config.nativeSteamcmdPath, fs.constants.X_OK)
     return true
   }

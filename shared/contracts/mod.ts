@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { instanceIdSchema } from './instance-id'
+import type { RuntimeModeDto } from './system'
 
 export type ModInstanceStatus = 'pending_install' | 'running' | 'stopped' | 'installing' | 'error'
 
@@ -386,7 +387,7 @@ export interface ModAccessStatusDto {
     steamcmdProxyConfigured: boolean
     relayListsOnly: boolean
     webApiConfigured: boolean
-    runtime: 'docker' | 'native' | 'embedded'
+    runtime: RuntimeModeDto
     networkMode: 'bridge' | 'host'
   }
 }

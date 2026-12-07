@@ -1,7 +1,7 @@
 import { readBrandEnv } from '../../../../shared/brand-env'
 import type { HostMemoryPressureData } from '../../../../shared/contracts/host-memory-pressure'
 import type { SwapAdvice } from '../../../../shared/contracts/instance-resources'
-import { loadServerConfig, type RuntimeMode } from '../../shared/config'
+import { isPanelManagedProcessRuntimeMode, loadServerConfig, type RuntimeMode } from '../../shared/config'
 import { readEffectiveMemoryReading } from '../../shared/container-memory'
 import {
   parseMeminfoValueKb,
@@ -229,9 +229,9 @@ function resolveRuntimeModeSafe(): RuntimeMode {
   }
 }
 
-/** embedded 模式下默认软化内存守卫为仅告警；用户显式设正整数 BSP_HOST_MIN_AVAILABLE_MB 时恢复硬拦截。 */
+/** embedded / desktop 模式下默认软化内存守卫为仅告警；用户显式设正整数 BSP_HOST_MIN_AVAILABLE_MB 时恢复硬拦截。 */
 export function isSoftMemoryGuardMode(runtimeMode: RuntimeMode = resolveRuntimeModeSafe()): boolean {
-  if (runtimeMode !== 'embedded') {
+  if (!isPanelManagedProcessRuntimeMode(runtimeMode)) {
     return false
   }
   return parsePositiveMbEnv('BSP_HOST_MIN_AVAILABLE_MB') === undefined
@@ -249,6 +249,7 @@ function buildHostMemoryPressureFailure(
 ): HostMemoryPressureFailure {
   const totalHint = totalMb ? `（总内存约 ${totalMb} MiB）` : ''
   const isEmbedded = runtimeMode === 'embedded'
+  const isDesktop = runtimeMode === 'desktop'
   const advice = buildHostSwapAdvice({ availableMb, totalMb, swapFreeMb, swapTotalMb }, requiredMb)
   const swapState = advice.state
   const swapHint = swapState === 'unknown'
@@ -267,10 +268,14 @@ function buildHostMemoryPressureFailure(
   ]
   const step1 = isEmbedded
     ? '1. 在 NAS Docker 管理界面检查容器内存上限并适当调高，或为 NAS 主机补充交换空间'
-    : `1. ${advice.message}${advice.command ? `\n   ${advice.command}` : ''}`
+    : isDesktop
+      ? '1. 关闭暂时不用的后台程序（浏览器标签页、游戏等）以释放本机内存，或确认系统虚拟内存已开启'
+      : `1. ${advice.message}${advice.command ? `\n   ${advice.command}` : ''}`
   const tailHint = isEmbedded
     ? '如需开启硬拦截可在容器环境变量设置 BSP_HOST_MIN_AVAILABLE_MB（当前单容器模式默认仅告警不拦截）。'
-    : '若确需强制执行：在 panel.env 设置 BSP_HOST_MIN_AVAILABLE_MB=0 可关闭内存守卫（小内存机慎用，可能触发 OOM）。'
+    : isDesktop
+      ? '当前桌面模式仅作内存提示，不强制拦截启动；若同时运行客户端与较多 Mod，建议预留充足内存。'
+      : '若确需强制执行：在 panel.env 设置 BSP_HOST_MIN_AVAILABLE_MB=0 可关闭内存守卫（小内存机慎用，可能触发 OOM）。'
   const detail = [
     `当前可用约 ${availableMb} MiB${swapHint}，本操作建议至少 ${requiredMb} MiB${totalHint}。`,
     '',
@@ -286,7 +291,9 @@ function buildHostMemoryPressureFailure(
   ].join('\n')
   const summary = isEmbedded
     ? `容器可用内存偏低（当前约 ${availableMb} MiB${swapHint}，建议至少 ${requiredMb} MiB${totalHint}）`
-    : `宿主机可用内存不足（当前约 ${availableMb} MiB${swapHint}，建议至少 ${requiredMb} MiB${totalHint}）`
+    : isDesktop
+      ? `本机可用内存偏低（当前约 ${availableMb} MiB${swapHint}，建议至少 ${requiredMb} MiB${totalHint}）`
+      : `宿主机可用内存不足（当前约 ${availableMb} MiB${swapHint}，建议至少 ${requiredMb} MiB${totalHint}）`
   const data: HostMemoryPressureData = {
     availableMb,
     requiredMb,

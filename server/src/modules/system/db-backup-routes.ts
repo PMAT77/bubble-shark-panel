@@ -10,7 +10,7 @@ import {
 import { ErrorCode } from '../../../../shared/constants/error-code'
 import { listBackupsByKindAsc } from '../../shared/db/index'
 import { shutdownEmbeddedRuntime } from '../../infra/container'
-import { loadServerConfig, type RuntimeMode } from '../../shared/config'
+import { isPanelManagedProcessRuntimeMode, loadServerConfig, type RuntimeMode } from '../../shared/config'
 import { businessError, success } from '../../shared/http/response'
 import { cancelEmbeddedAutoStart } from '../instance/embedded-boot'
 import { resolveAuthorizedContext } from './auth'
@@ -28,7 +28,7 @@ export interface DatabaseRestoreProcessExitDeps {
 
 /**
  * 面板数据库恢复响应发完后触发进程退出，由部署侧拉起。
- * `embedded` 模式下所有 DST 进程托管在同一个容器内，必须先取消待执行自启队列
+ * `embedded` / `desktop` 模式下所有 DST 进程托管在面板进程树内，必须先取消待执行自启队列
  * 并优雅停服存盘后再退出，防止强杀导致游戏档位丢失或回档。
  */
 export async function triggerDatabaseRestoreProcessExit(
@@ -40,7 +40,7 @@ export async function triggerDatabaseRestoreProcessExit(
   const exit = deps.exit ?? (code => process.exit(code))
   const scheduleExit = deps.scheduleExit ?? ((callback, delayMs) => setTimeout(callback, delayMs))
 
-  if (getRuntimeMode() === 'embedded') {
+  if (isPanelManagedProcessRuntimeMode(getRuntimeMode())) {
     cancelAutoStart()
     await shutdownEmbedded(25_000).catch((error) => {
       deps.onShutdownError?.(error)

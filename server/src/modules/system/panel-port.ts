@@ -226,6 +226,16 @@ export async function applyPanelPortToDeployment(input: {
     }
   }
 
+  if (config.runtimeMode === 'desktop') {
+    return {
+      status: 'skipped',
+      envKey: null,
+      port: input.port,
+      message: '桌面端默认由应用托管本机端口；如需固定局域网端口，请在桌面网络设置中开启局域网访问。',
+      manualCommand: null,
+    }
+  }
+
   const envKey: PanelPortEnvKey = config.runtimeMode === 'docker' ? 'PANEL_PORT' : 'SERVER_PORT'
 
   if (config.runtimeMode === 'embedded') {

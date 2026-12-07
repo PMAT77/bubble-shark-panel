@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { resolveActualPanelPort, resolvePanelPortBootstrapSync } from './panel-port'
+import {
+  applyPanelPortToDeployment,
+  resolveActualPanelPort,
+  resolvePanelPortBootstrapSync,
+} from './panel-port'
 import { buildPanelPortManualCommand } from './panel-port-deploy'
 
 describe('resolveActualPanelPort', () => {
@@ -76,5 +80,33 @@ describe('buildPanelPortManualCommand', () => {
     })
     assert.match(cmd, /SERVER_PORT=9528/)
     assert.match(cmd, /docker-compose\.nas\.yml/)
+  })
+
+  it('returns desktop network settings guidance without Docker or systemd commands', () => {
+    const cmd = buildPanelPortManualCommand({
+      runtimeMode: 'desktop',
+      envKey: 'SERVER_PORT',
+      port: 9528,
+    })
+    assert.match(cmd, /桌面端/)
+    assert.doesNotMatch(cmd, /docker|sudo bsp/)
+  })
+})
+
+describe('applyPanelPortToDeployment', () => {
+  it('skips env mutation in desktop production mode', async () => {
+    const result = await applyPanelPortToDeployment({
+      port: 9528,
+      request: { headers: {} },
+      config: {
+        mode: 'production',
+        port: 8888,
+        runtimeMode: 'desktop',
+      } as Parameters<typeof applyPanelPortToDeployment>[0]['config'],
+    })
+    assert.equal(result.status, 'skipped')
+    assert.equal(result.envKey, null)
+    assert.equal(result.manualCommand, null)
+    assert.match(result.message, /桌面端/)
   })
 })

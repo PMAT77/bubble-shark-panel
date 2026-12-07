@@ -103,11 +103,20 @@ function buildSuggestions(input: {
 }): string[] {
   const suggestions: string[] = []
   if (!input.runtimeOk) {
-    suggestions.push(input.runtimeMode === 'native'
-      ? 'systemd 用户服务管理器不可用：请确认 bsp 用户已启用 linger 且 user bus 正常。'
-      : input.runtimeMode === 'embedded'
-        ? '单容器直管运行环境不可用：请检查 /data 写权限。'
-        : 'Docker 不可用：请确认 docker.sock 已挂载且 Docker 服务已启动。')
+    switch (input.runtimeMode) {
+      case 'native':
+        suggestions.push('systemd 用户服务管理器不可用：请确认 bsp 用户已启用 linger 且 user bus 正常。')
+        break
+      case 'embedded':
+        suggestions.push('单容器直管运行环境不可用：请检查 /data 写权限。')
+        break
+      case 'desktop':
+        suggestions.push('桌面直管运行环境不可用：请检查数据目录读写权限。')
+        break
+      case 'docker':
+        suggestions.push('Docker 不可用：请确认 docker.sock 已挂载且 Docker 服务已启动。')
+        break
+    }
   }
   if (input.rewrittenLoopback) {
     suggestions.push('检测到 bridge 模式下代理地址使用了本地回环（127.0.0.1/localhost），容器内已自动改写为 host.docker.internal；建议在配置中直接写 http://host.docker.internal:端口。')
@@ -143,7 +152,8 @@ export async function runSteamcmdDiagnostics(): Promise<SteamcmdDiagnosticsResul
   const runtimeStatus = await resolveRuntimeStatus(true)
   const directSteamcmdOk = containerConfig.runtimeMode === 'embedded'
     ? (await ensureEmbeddedSteamcmdReady()).ok
-    : containerConfig.runtimeMode === 'native' && fs.existsSync(containerConfig.nativeSteamcmdPath)
+    : (containerConfig.runtimeMode === 'native' || containerConfig.runtimeMode === 'desktop')
+      && fs.existsSync(containerConfig.nativeSteamcmdPath)
   const runtimeOk = runtimeStatus === 'running'
   const { proxy, rewrittenLoopback } = buildDiagnosticProxyConfig(steamcmdConfig, containerConfig.runtimeMode)
 
@@ -170,9 +180,11 @@ export async function runSteamcmdDiagnostics(): Promise<SteamcmdDiagnosticsResul
       ok: runtimeOk,
       message: containerConfig.runtimeMode === 'embedded'
         ? '单容器直管运行时可用'
-        : containerConfig.runtimeMode === 'native'
-          ? (runtimeOk ? 'systemd 用户服务管理器可用' : `systemd 用户服务管理器不可用（${runtimeStatus}）`)
-          : (dockerOk ? 'Docker 引擎可用' : `Docker 不可用（${dockerStatus}）`),
+        : containerConfig.runtimeMode === 'desktop'
+          ? '桌面直管运行时可用'
+          : containerConfig.runtimeMode === 'native'
+            ? (runtimeOk ? 'systemd 用户服务管理器可用' : `systemd 用户服务管理器不可用（${runtimeStatus}）`)
+            : (dockerOk ? 'Docker 引擎可用' : `Docker 不可用（${dockerStatus}）`),
     },
     {
       id: 'steamcmd_runtime',
@@ -181,11 +193,15 @@ export async function runSteamcmdDiagnostics(): Promise<SteamcmdDiagnosticsResul
         ? (directSteamcmdOk
             ? `内置 SteamCMD 已就绪：${containerConfig.nativeSteamcmdPath}`
             : `内置 SteamCMD 未就绪：${containerConfig.nativeSteamcmdPath}`)
-        : containerConfig.runtimeMode === 'native'
+        : containerConfig.runtimeMode === 'desktop'
           ? (directSteamcmdOk
-              ? `Native SteamCMD 已安装：${containerConfig.nativeSteamcmdPath}`
-              : `Native SteamCMD 不存在：${containerConfig.nativeSteamcmdPath}`)
-          : `SteamCMD 容器镜像：${containerConfig.steamcmdImage}`,
+              ? `桌面端 SteamCMD 已就绪：${containerConfig.nativeSteamcmdPath}`
+              : `桌面端 SteamCMD 未安装：${containerConfig.nativeSteamcmdPath}`)
+          : containerConfig.runtimeMode === 'native'
+            ? (directSteamcmdOk
+                ? `Native SteamCMD 已安装：${containerConfig.nativeSteamcmdPath}`
+                : `Native SteamCMD 不存在：${containerConfig.nativeSteamcmdPath}`)
+            : `SteamCMD 容器镜像：${containerConfig.steamcmdImage}`,
     },
     {
       id: 'steamcdn',
@@ -211,7 +227,11 @@ export async function runSteamcmdDiagnostics(): Promise<SteamcmdDiagnosticsResul
       id: 'network_mode',
       ok: true,
       message: isDirectProcessRuntimeMode(containerConfig.runtimeMode)
-        ? (containerConfig.runtimeMode === 'embedded' ? '嵌入式 SteamCMD 共用容器网络' : 'Native SteamCMD 直接使用宿主机网络')
+        ? (containerConfig.runtimeMode === 'embedded'
+            ? '嵌入式 SteamCMD 共用容器网络'
+            : containerConfig.runtimeMode === 'desktop'
+              ? '桌面端 SteamCMD 直接使用本机网络'
+              : 'Native SteamCMD 直接使用宿主机网络')
         : `SteamCMD 容器网络模式：${steamcmdConfig.networkMode}`,
     },
   ]

@@ -349,4 +349,23 @@ describe('DST 启动守卫按分片数与 Mod 数估算', () => {
       assert.equal(hard.ok, false)
     })
   })
+
+  it('desktop 模式下默认仅告警不硬拦截，且提示不含 bsp setup-swap 与 NAS Docker', () => {
+    withCleanEnv(() => {
+      const soft = assessHostMemoryForHeavyOperation('dst-container-start', { shardCount: 1, modCount: 10 }, { availableMb: 128, swapFreeMb: 0 }, 'desktop')
+      assert.equal(soft.ok, true)
+      if (soft.ok) {
+        assert.ok(soft.warning)
+        assert.match(soft.warning.summary, /本机可用内存偏低/)
+        assert.doesNotMatch(soft.warning.detail, /bsp setup-swap|NAS Docker/)
+      }
+
+      process.env.BSP_HOST_MIN_AVAILABLE_MB = '1024'
+      const hard = assessHostMemoryForHeavyOperation('dst-container-start', { shardCount: 1, modCount: 10 }, { availableMb: 128, swapFreeMb: 0 }, 'desktop')
+      assert.equal(hard.ok, false)
+      if (!hard.ok) {
+        assert.doesNotMatch(hard.detail, /bsp setup-swap|NAS Docker/)
+      }
+    })
+  })
 })

@@ -29,6 +29,7 @@ const SIGKILL_WAIT_MS = 3_000
 
 export interface EmbeddedProcessRuntimeOptions {
   runtimeDir: string
+  deploymentKind?: 'embedded-container' | 'desktop'
 }
 
 interface LogSubscription {
@@ -636,12 +637,15 @@ export class EmbeddedProcessRuntime implements ContainerRuntime {
       effective.swapTotalMb != null ? `SwapTotal: ${effective.swapTotalMb * 1024} kB` : '',
     ].filter(Boolean).join('\n')
 
+    const isDesktop = this.options.deploymentKind === 'desktop'
     return buildHostResourceSnapshot({
       meminfo: meminfoLines,
       psi: readText('/proc/pressure/memory'),
-      source: 'embedded-container',
+      source: isDesktop ? 'desktop-host' : 'embedded-container',
       verified: false,
-      reason: '单容器模式下所有分片共享容器内存配额，可在 NAS Docker 管理界面调整容器内存上限',
+      reason: isDesktop
+        ? '桌面模式下游戏分片直接使用本机内存，受系统内存与虚拟内存管理'
+        : '单容器模式下所有分片共享容器内存配额，可在 NAS Docker 管理界面调整容器内存上限',
     })
   }
 

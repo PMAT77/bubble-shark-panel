@@ -140,4 +140,19 @@ describe('InstanceControlCard', () => {
     expect(wrapper.text()).toContain('启动')
     expect(wrapper.text()).toContain('随面板自启')
   })
+
+  it('desktop 模式下渲染「随面板自启」开关', async () => {
+    getRuntimeMetaMock.mockResolvedValue({
+      data: {
+        runtimeMode: 'desktop',
+        runtimeStatus: 'running',
+      },
+    })
+
+    const wrapper = mountCard()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('启动')
+    expect(wrapper.text()).toContain('随面板自启')
+  })
 })

@@ -10,7 +10,7 @@ let panelSettings = {
 }
 
 const panelUpdateStatus = {
-  runtimeMode: 'docker' as 'docker' | 'native' | 'embedded',
+  runtimeMode: 'docker' as 'docker' | 'native' | 'embedded' | 'desktop',
   image: {
     image: 'ghcr.io/pmat77/bubblesharkpanel:v0.2.0',
     tag: 'latest',

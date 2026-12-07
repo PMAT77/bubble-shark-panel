@@ -99,6 +99,9 @@ export function buildPanelPortManualCommand(input: {
       'docker compose -f docker-compose.nas.yml up -d',
     ].join('\n')
   }
+  if (input.runtimeMode === 'desktop') {
+    return '# 桌面端面板端口由桌面应用网络设置管理，无需手动改 panel.env'
+  }
   const stackDir = input.stackDir?.trim() || DEFAULT_STACK_DIR
   const envFile = `${stackDir}/${PANEL_ENV_FILENAME}`
   const replacePort = `sudo sed -i 's|^${input.envKey}=.*|${input.envKey}=${input.port}|' ${envFile}`

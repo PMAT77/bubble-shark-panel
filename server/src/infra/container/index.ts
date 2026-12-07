@@ -1,3 +1,4 @@
+import { isPanelManagedProcessRuntimeMode } from '../../shared/config'
 import { getServerContainerConfig } from '../../shared/config/container'
 import { DockerContainerRuntime } from './docker-runtime'
 import { EmbeddedProcessRuntime } from './embedded-process-runtime'
@@ -20,9 +21,10 @@ export function getContainerRuntime(): ContainerRuntime {
         unitDir: nativeSystemdUnitDir,
       })
     }
-    else if (runtimeMode === 'embedded') {
+    else if (isPanelManagedProcessRuntimeMode(runtimeMode)) {
       runtime = new EmbeddedProcessRuntime({
         runtimeDir: nativeRuntimeDir,
+        deploymentKind: runtimeMode === 'desktop' ? 'desktop' : 'embedded-container',
       })
     }
     else {

@@ -433,9 +433,11 @@ export function registerSystemModule(app: FastifyInstance) {
       return businessError(
         runtimeMode === 'embedded'
           ? '单容器直管运行环境不可用，请检查 /data 写权限'
-          : runtimeMode === 'native'
-            ? '无法连接 systemd 用户服务管理器，请检查 bsp 用户 linger 和 user bus'
-            : '无法连接 Docker，请确认面板已挂载 docker.sock（或 Windows 下 Docker Desktop 已启动）',
+          : runtimeMode === 'desktop'
+            ? '桌面直管运行环境不可用，请检查数据目录写权限'
+            : runtimeMode === 'native'
+              ? '无法连接 systemd 用户服务管理器，请检查 bsp 用户 linger 和 user bus'
+              : '无法连接 Docker，请确认面板已挂载 docker.sock（或 Windows 下 Docker Desktop 已启动）',
         request,
       )
     }
@@ -447,9 +449,11 @@ export function registerSystemModule(app: FastifyInstance) {
     const runtimeConfig = getServerContainerConfig()
     const message = runtimeConfig.runtimeMode === 'embedded'
       ? `内置 SteamCMD 已就绪：${runtimeConfig.nativeSteamcmdPath}`
-      : runtimeConfig.runtimeMode === 'native'
-        ? `Native SteamCMD 已就绪：${runtimeConfig.nativeSteamcmdPath}`
-        : buildSteamcmdImageReadyMessage(runtimeConfig.steamcmdImage)
+      : runtimeConfig.runtimeMode === 'desktop'
+        ? `桌面端 SteamCMD 已就绪：${runtimeConfig.nativeSteamcmdPath}`
+        : runtimeConfig.runtimeMode === 'native'
+          ? `Native SteamCMD 已就绪：${runtimeConfig.nativeSteamcmdPath}`
+          : buildSteamcmdImageReadyMessage(runtimeConfig.steamcmdImage)
     app.log.info({ runtimeMode, steamcmdPath: runtimeConfig.nativeSteamcmdPath, steamcmdImage: runtimeConfig.steamcmdImage }, 'SteamCMD 运行时已就绪')
     return success({
       isSuccess: true,
@@ -470,9 +474,11 @@ export function registerSystemModule(app: FastifyInstance) {
       return businessError(
         runtimeConfig.runtimeMode === 'embedded'
           ? '单容器直管运行环境不可用'
-          : runtimeConfig.runtimeMode === 'native'
-            ? '无法连接 systemd 用户服务管理器'
-            : '无法连接 Docker，请确认面板已挂载 docker.sock（或 Windows 下 Docker Desktop 已启动）',
+          : runtimeConfig.runtimeMode === 'desktop'
+            ? '桌面直管运行环境不可用'
+            : runtimeConfig.runtimeMode === 'native'
+              ? '无法连接 systemd 用户服务管理器'
+              : '无法连接 Docker，请确认面板已挂载 docker.sock（或 Windows 下 Docker Desktop 已启动）',
         request,
       )
     }
@@ -481,7 +487,9 @@ export function registerSystemModule(app: FastifyInstance) {
         isSuccess: true,
         message: runtimeConfig.runtimeMode === 'embedded'
           ? '单容器（NAS）模式直接运行容器内 DST 服务端，不需要额外拉取运行镜像。'
-          : 'Native 模式直接运行实例目录中的 DST 服务端，不需要运行镜像。',
+          : runtimeConfig.runtimeMode === 'desktop'
+            ? '桌面模式直接运行本机 DST 服务端，不需要运行镜像。'
+            : 'Native 模式直接运行实例目录中的 DST 服务端，不需要运行镜像。',
       }, request)
     }
     const pullResult = await pullGameDstImage()
@@ -530,6 +538,12 @@ export function registerSystemModule(app: FastifyInstance) {
     if (runtimeConfig.runtimeMode === 'embedded') {
       return businessError(
         resolveApplySupport(runtimeConfig).hint ?? '单容器（NAS）模式不支持面板内自更新，请在 NAS Docker 管理界面拉取新镜像并重建容器。',
+        request,
+      )
+    }
+    if (runtimeConfig.runtimeMode === 'desktop') {
+      return businessError(
+        resolveApplySupport(runtimeConfig).hint ?? '桌面端更新由应用内自动更新管理，请点击桌面更新按钮检查安装包。',
         request,
       )
     }

@@ -72,6 +72,16 @@ describe('buildPanelPortManualCommand', () => {
     assert.match(command, /SERVER_PORT=9278/)
     assert.match(command, /sudo bsp restart/)
   })
+
+  it('Desktop 部署说明由桌面应用网络设置管理且不含 Linux/Docker 命令', () => {
+    const command = buildPanelPortManualCommand({
+      runtimeMode: 'desktop',
+      envKey: 'SERVER_PORT',
+      port: 9278,
+    })
+    assert.match(command, /桌面端/)
+    assert.doesNotMatch(command, /docker|sudo bsp|sed -i/)
+  })
 })
 
 describe('resolvePanelEnvFileWithKey', () => {

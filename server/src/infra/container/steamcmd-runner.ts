@@ -427,6 +427,18 @@ export async function isSteamcmdImagePresent(): Promise<boolean> {
   if (config.runtimeMode === 'embedded') {
     return (await ensureEmbeddedSteamcmdReady()).ok
   }
+  if (config.runtimeMode === 'desktop') {
+    try {
+      if (process.platform === 'win32') {
+        return fs.existsSync(config.nativeSteamcmdPath) && fs.statSync(config.nativeSteamcmdPath).isFile()
+      }
+      fs.accessSync(config.nativeSteamcmdPath, fs.constants.X_OK)
+      return true
+    }
+    catch {
+      return false
+    }
+  }
   if (config.runtimeMode === 'native') {
     try {
       fs.accessSync(config.nativeSteamcmdPath, fs.constants.X_OK)
@@ -460,6 +472,15 @@ export async function pullSteamcmdImage(options: ImagePreparationOptions = {}): 
     return ready.ok
       ? { ok: true }
       : { ok: false, error: ready.reason || `内置 SteamCMD 准备失败: ${ready.path}` }
+  }
+  if (config.runtimeMode === 'desktop') {
+    if (await isSteamcmdImagePresent()) {
+      return { ok: true }
+    }
+    return {
+      ok: false,
+      error: `桌面端 SteamCMD 尚未准备：${config.nativeSteamcmdPath}。请确认路径配置或完成初始化下载。`,
+    }
   }
   if (config.runtimeMode === 'native') {
     if (await isSteamcmdImagePresent()) {

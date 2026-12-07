@@ -61,6 +61,26 @@ describe('triggerDatabaseRestoreProcessExit', () => {
     assert.deepEqual(events, ['cancelAutoStart', 'shutdownEmbedded', 'exit:1'])
   })
 
+  it('desktop 模式下同样先取消自启并等待优雅停服完成再退出', async () => {
+    const events: string[] = []
+    await triggerDatabaseRestoreProcessExit({
+      getRuntimeMode: () => 'desktop',
+      cancelAutoStart: () => {
+        events.push('cancelAutoStart')
+      },
+      shutdownEmbedded: async (timeoutMs) => {
+        events.push(`shutdownEmbedded:${timeoutMs}`)
+      },
+      exit: (code) => {
+        events.push(`exit:${code}`)
+      },
+      scheduleExit: () => {
+        events.push('scheduleExit')
+      },
+    })
+    assert.deepEqual(events, ['cancelAutoStart', 'shutdownEmbedded:25000', 'exit:1'])
+  })
+
   it('docker 与 native 模式下不调用嵌入式停服并按 200ms 延迟退出', async () => {
     for (const mode of ['docker', 'native'] as const) {
       const events: string[] = []

@@ -7,6 +7,7 @@ import { buildSteamcmdAppUpdateArgs, buildSteamcmdWorkshopDownloadArgs } from '.
 import { cancelQueuedSteamcmdJob, SteamcmdQueuedJobCancelledError, withSteamcmdAppUpdateLock } from './steamcmd-app-update-queue'
 import { withInstallPathLock } from '../../shared/instance-content/install-lock'
 import { redactSteamcmdLogLine, steamcmdLogSecrets } from './steamcmd-errors'
+import { isPanelManagedProcessRuntimeMode } from '../../shared/config'
 import { getServerContainerConfig } from '../../shared/config/container'
 import { ensureEmbeddedSteamcmdReady } from './embedded-steamcmd-sync'
 import {
@@ -39,7 +40,7 @@ function buildSteamcmdEnv(): NodeJS.ProcessEnv {
   const config = loadSteamcmdRuntimeConfig()
   const containerConfig = getServerContainerConfig()
   const env: NodeJS.ProcessEnv = { ...process.env }
-  if (containerConfig.runtimeMode === 'embedded' && containerConfig.steamcmdRoot) {
+  if (isPanelManagedProcessRuntimeMode(containerConfig.runtimeMode) && containerConfig.steamcmdRoot) {
     const homeDir = path.join(containerConfig.steamcmdRoot, 'home')
     try {
       fs.mkdirSync(homeDir, { recursive: true })
@@ -304,7 +305,12 @@ export async function runSteamcmdAppUpdateNative(input: {
     }
     const steamcmdConfig = loadSteamcmdRuntimeConfig()
     const containerConfig = getServerContainerConfig()
-    input.onLogLine?.(`使用${containerConfig.runtimeMode === 'embedded' ? '内置' : ' Native '} SteamCMD: ${containerConfig.nativeSteamcmdPath}`)
+    const steamcmdLabel = containerConfig.runtimeMode === 'embedded'
+      ? '内置'
+      : containerConfig.runtimeMode === 'desktop'
+        ? '桌面端'
+        : ' Native '
+    input.onLogLine?.(`使用${steamcmdLabel} SteamCMD: ${containerConfig.nativeSteamcmdPath}`)
     input.onLogLine?.(`安装目录: ${input.hostInstallPath}`)
     input.onLogLine?.(formatSteamcmdDownloadRegionForLog(steamcmdConfig.downloadRegion))
     const result = prepareSteamcmdManifestRecovery(validateSteamcmdAppUpdateResult(await runNativeSteamcmdJob({

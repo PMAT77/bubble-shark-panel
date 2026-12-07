@@ -30,7 +30,7 @@ import { registerFrontendStatic } from './shared/http/frontend-static'
  * 创建 Fastify 服务实例。
  * 当前只提供最小可运行能力，后续在此处扩展模块注册与插件。
  */
-export async function createServerApp(config: Pick<ServerConfig, 'mode' | 'logLevel' | 'port' | 'corsOrigin' | 'runtimeMode' | 'releaseVersion' | 'buildSha'>): Promise<FastifyInstance> {
+export async function createServerApp(config: Pick<ServerConfig, 'mode' | 'logLevel' | 'port' | 'corsOrigin' | 'runtimeMode' | 'releaseVersion' | 'buildSha'> & { desktopShell?: boolean }): Promise<FastifyInstance> {
   const logHttpRequests = config.logLevel === 'debug' || config.logLevel === 'trace'
 
   const app = Fastify({
@@ -123,6 +123,8 @@ export async function createServerApp(config: Pick<ServerConfig, 'mode' | 'logLe
         logLevel: config.logLevel,
       },
       runtimeMode: config.runtimeMode,
+      platform: process.platform,
+      desktopShell: Boolean(config.desktopShell),
       runtimeStatus,
       dockerStatus,
       steamcmdReady,

@@ -9,7 +9,12 @@ import { finalizePendingDatabaseRestore, resolveMigrationsFolder } from './modul
 import { syncPanelPortSettingIfStale } from './modules/system/panel-port'
 import { shouldWriteAdminCredentialsFile, writeAdminCredentialsFile } from './shared/config/credentials-file'
 import type { AdminCredentialOutcome } from './shared/config/credentials-file'
-import { describeGuestLoginRejection, ensureServerRuntimeDirs, loadServerConfig } from './shared/config'
+import {
+  describeGuestLoginRejection,
+  ensureServerRuntimeDirs,
+  isPanelManagedProcessRuntimeMode,
+  loadServerConfig,
+} from './shared/config'
 import { InstanceConsoleLogFile, resolveConsoleLogsDir, setActiveConsoleLogFile } from './shared/instance-runtime/console-log-file'
 import { instanceConsoleLogStore } from './shared/instance-runtime/console-log-store'
 import { deleteExpiredAuthSessions, initDatabase } from './shared/db/index'
@@ -56,12 +61,12 @@ export async function bootstrap() {
     isClosing = true
     app.log.info(`收到退出信号，准备关闭服务（${reason}）`)
     cancelEmbeddedAutoStart()
-    if (config.runtimeMode === 'embedded') {
+    if (isPanelManagedProcessRuntimeMode(config.runtimeMode)) {
       try {
         await shutdownEmbeddedRuntime(25_000)
       }
       catch (error) {
-        app.log.error(error, '关闭嵌入式游戏进程异常')
+        app.log.error(error, '关闭直管游戏进程异常')
       }
     }
     try {
@@ -141,7 +146,7 @@ export async function bootstrap() {
     },
   })
   await recoverInstanceContentOperations(app)
-  if (config.runtimeMode === 'embedded') {
+  if (isPanelManagedProcessRuntimeMode(config.runtimeMode)) {
     await reconcileEmbeddedInstancesOnBoot(app)
   }
   if (config.adminPasswordGenerated) {
@@ -200,11 +205,13 @@ export async function bootstrap() {
       }
     }
     isListening = true
+    const address = app.server.address()
+    const actualPort = typeof address === 'object' && address !== null ? address.port : config.port
     app.log.info(`后端配置文件: ${config.envFile}`)
     app.log.info(`SQLite 数据库已就绪: ${dbFilePath}`)
     app.log.info(`日志目录: ${config.logDir}`)
-    app.log.info(`后端服务已启动: http://${listenedHost}:${config.port}`)
-    if (config.runtimeMode === 'embedded') {
+    app.log.info(`后端服务已启动: http://${listenedHost}:${actualPort}`)
+    if (isPanelManagedProcessRuntimeMode(config.runtimeMode)) {
       void scheduleEmbeddedAutoStart(app)
     }
   }

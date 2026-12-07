@@ -115,7 +115,7 @@ export async function buildInstallResourceSnapshot(
   const containers = docker ? await collectManagedSteamcmdStats(docker) : []
   const limits = docker ? resolveSteamcmdContainerMemoryLimits('app-update') : undefined
 
-  const runtimeMode = docker ? 'docker' : getServerContainerConfig().runtimeMode === 'embedded' ? 'embedded' : 'native'
+  const runtimeMode = docker ? 'docker' : getServerContainerConfig().runtimeMode
   return {
     runtimeMode,
     timestamp: new Date().toISOString(),

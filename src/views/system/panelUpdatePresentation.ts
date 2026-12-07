@@ -31,6 +31,7 @@ export interface PanelUpdatePresentation {
 /** 四种环境原因的解决办法完全一样，对用户只说一句 */
 export const MANUAL_UPDATE_NOTE = '这种安装方式无法在面板里更新，请在服务器上执行'
 export const EMBEDDED_MANUAL_UPDATE_NOTE = '单容器（NAS）模式不支持面板内自更新，请在 NAS Docker 管理界面拉取新镜像并重建容器（/data 数据与缓存自动保留）'
+export const DESKTOP_MANUAL_UPDATE_NOTE = '桌面端更新由应用内自动更新管理，请点击桌面顶部或设置中的更新按钮检查安装包'
 
 const PHASE_LINES: Record<UpdatePhase, string> = {
   idle: '',
@@ -188,8 +189,12 @@ export function buildPanelUpdatePresentation(status: PanelUpdateStatus | null): 
     }
   }
 
-  const inPanelUpdateSupported = status.runtimeMode !== 'embedded'
-  const manualUpdateNote = status.runtimeMode === 'embedded' ? EMBEDDED_MANUAL_UPDATE_NOTE : MANUAL_UPDATE_NOTE
+  const inPanelUpdateSupported = status.runtimeMode !== 'embedded' && status.runtimeMode !== 'desktop'
+  const manualUpdateNote = status.runtimeMode === 'embedded'
+    ? EMBEDDED_MANUAL_UPDATE_NOTE
+    : status.runtimeMode === 'desktop'
+      ? DESKTOP_MANUAL_UPDATE_NOTE
+      : MANUAL_UPDATE_NOTE
 
   const image = status.image
   const version = resolveLocalVersion(image)

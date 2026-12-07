@@ -88,7 +88,7 @@ function activateObservability() {
 onMounted(() => {
   activateObservability()
   void apiSystem.getRuntimeMeta().then((res) => {
-    isEmbeddedRuntime.value = res.data.runtimeMode === 'embedded'
+    isEmbeddedRuntime.value = res.data.runtimeMode === 'embedded' || res.data.runtimeMode === 'desktop'
   }).catch(() => {})
 })
 /**

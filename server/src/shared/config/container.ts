@@ -2,6 +2,8 @@ import { loadServerConfig, type NetworkProfile, type RuntimeMode } from './index
 
 export interface ServerContainerConfig {
   runtimeMode: RuntimeMode
+  desktopShell: boolean
+  desktopLanAccess: boolean
   networkProfile: NetworkProfile
   dockerHost: string
   dataRoot: string
@@ -21,6 +23,8 @@ export function getServerContainerConfig(): ServerContainerConfig {
   const config = loadServerConfig()
   return {
     runtimeMode: config.runtimeMode,
+    desktopShell: config.desktopShell,
+    desktopLanAccess: config.desktopLanAccess,
     networkProfile: config.networkProfile,
     dockerHost: config.dockerHost,
     dataRoot: config.dataRoot,

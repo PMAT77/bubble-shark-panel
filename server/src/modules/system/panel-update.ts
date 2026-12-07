@@ -349,6 +349,24 @@ function buildEmbeddedImageUpdateInfo(config: ServerConfig, envReleaseVersion: s
   }
 }
 
+function buildDesktopImageUpdateInfo(config: ServerConfig, envReleaseVersion: string | null, release: GitHubReleaseSummary | null): HubImageUpdateInfo {
+  const currentVersion = envReleaseVersion || null
+  const latestVersion = release?.tagName ?? null
+  const updateAvailable = isReleaseNewer(currentVersion, latestVersion)
+  return {
+    image: 'desktop-release',
+    tag: currentVersion || 'unknown',
+    releaseVersion: currentVersion,
+    localDigest: config.buildSha || null,
+    localDigestShort: config.buildSha ? config.buildSha.slice(0, 12) : null,
+    remoteDigest: null,
+    remoteDigestShort: null,
+    updateAvailable,
+    localPresent: true,
+    checkError: release ? null : '无法读取最新 GitHub Release',
+  }
+}
+
 function buildDockerImageUpdateInfo(config: ServerConfig, envReleaseVersion: string | null, release: GitHubReleaseSummary | null) {
   const targetImage = release?.tagName
     ? resolveTargetImageRef(release.tagName, config.panelImage)
@@ -368,7 +386,9 @@ export async function refreshPanelUpdateStatus(): Promise<PanelUpdateStatus> {
       ? buildNativeImageUpdateInfo(config, envReleaseVersion, release)
       : config.runtimeMode === 'embedded'
         ? buildEmbeddedImageUpdateInfo(config, envReleaseVersion, release)
-        : await buildDockerImageUpdateInfo(config, envReleaseVersion, release)
+        : config.runtimeMode === 'desktop'
+          ? buildDesktopImageUpdateInfo(config, envReleaseVersion, release)
+          : await buildDockerImageUpdateInfo(config, envReleaseVersion, release)
 
     const nextStatus: PanelUpdateStatus = {
       runtimeMode: config.runtimeMode,
@@ -435,6 +455,9 @@ export async function applyPanelUpdate(action: PanelUpdateAction = 'auto'): Prom
   const applySupport = resolveApplySupport(config)
   if (config.runtimeMode === 'embedded') {
     throw new Error(applySupport.hint || '单容器（NAS）模式不支持面板内自更新，请在 NAS Docker 管理界面升级镜像。')
+  }
+  if (config.runtimeMode === 'desktop') {
+    throw new Error(applySupport.hint || '桌面端更新由应用内自动更新管理，请点击桌面更新按钮检查安装包。')
   }
   if (config.runtimeMode === 'native' && !applySupport.nativeSupported) {
     throw new Error(applySupport.hint || NATIVE_UPDATE_INSTALLER_HINT)

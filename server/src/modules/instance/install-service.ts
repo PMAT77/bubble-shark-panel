@@ -440,9 +440,11 @@ async function runInstallPipeline(
   logWriter.appendLine(
     runtimeMode === 'embedded'
       ? '安装任务启动（SteamCMD 将在单容器内直接运行）'
-      : runtimeMode === 'native'
-        ? '安装任务启动（SteamCMD 将以 bsp 用户直接运行）'
-        : '安装任务启动（已调整安装目录为 SteamCMD 容器用户可写）',
+      : runtimeMode === 'desktop'
+        ? '安装任务启动（SteamCMD 将在桌面端本机直接运行）'
+        : runtimeMode === 'native'
+          ? '安装任务启动（SteamCMD 将以 bsp 用户直接运行）'
+          : '安装任务启动（已调整安装目录为 SteamCMD 容器用户可写）',
   )
   await logInstallResourcePhase(logWriter, input.instanceId, 'install_pipeline_start')
   await writeInstallLogMeta(input.instanceId, 'running', null)

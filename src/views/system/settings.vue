@@ -571,7 +571,7 @@ onMounted(async () => {
                 </p>
               </div>
 
-              <NCollapse v-if="offlineUpdateCommand && updateStatus?.runtimeMode !== 'embedded'" class="pt-1">
+              <NCollapse v-if="offlineUpdateCommand && updateStatus?.runtimeMode !== 'embedded' && updateStatus?.runtimeMode !== 'desktop'" class="pt-1">
                 <NCollapseItem title="面板下载失败？手动导入更新包" name="offline-update">
                   <div class="space-y-2 text-sm">
                     <p class="text-xs text-muted-foreground">

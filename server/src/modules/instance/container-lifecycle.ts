@@ -43,7 +43,7 @@ import {
 } from '../../infra/game-adapter/dst/shard-service'
 import { assertLegacyWorldLayout, hasInstanceWorldManifest } from '../../infra/game-adapter/dst/world-registry'
 import { isSteamcmdRuntimeReady, resolveRuntimeStatus } from '../../infra/runtime'
-import type { RuntimeMode } from '../../shared/config'
+import { isPanelManagedProcessRuntimeMode, type RuntimeMode } from '../../shared/config'
 import { getServerContainerConfig } from '../../shared/config/container'
 import type { DbGameInstance } from '../../shared/db'
 import { getGameInstanceById, listInstanceMods, updateGameInstanceRuntime } from '../../shared/db/index'
@@ -142,10 +142,16 @@ export {
 } from './container-runtime-refs'
 
 export async function ensureContainerRuntimeReady(options: import('../../infra/container/image-candidates').ImagePreparationOptions = {}): Promise<{ ok: boolean, message?: string }> {
-  const { runtimeMode } = getServerContainerConfig()
+  const { runtimeMode, nativeSteamcmdPath } = getServerContainerConfig()
   if (runtimeMode === 'embedded') {
     if (!(await isSteamcmdRuntimeReady())) {
       return { ok: false, message: '内置 SteamCMD 未就绪，请检查 /data/steamcmd 目录写权限后重试' }
+    }
+    return { ok: true }
+  }
+  if (runtimeMode === 'desktop') {
+    if (!(await isSteamcmdRuntimeReady())) {
+      return { ok: false, message: `桌面端 SteamCMD 尚未准备：${nativeSteamcmdPath}` }
     }
     return { ok: true }
   }
@@ -364,9 +370,14 @@ async function startInstanceContainerUnlocked(
     }
   }
   else {
+    const startRuntimeLabel = runtimeMode === 'embedded'
+      ? '使用单容器嵌入式子进程运行 DST'
+      : runtimeMode === 'desktop'
+        ? '使用桌面端直管子进程运行 DST'
+        : '使用 Native systemd 运行 DST'
     app.log.info(
       { runtimeMode, installPath: input.installPath, shardEnabled },
-      runtimeMode === 'embedded' ? '使用单容器嵌入式子进程运行 DST' : '使用 Native systemd 运行 DST',
+      startRuntimeLabel,
     )
   }
   const runtime = getContainerRuntime()
@@ -394,7 +405,7 @@ async function startInstanceContainerUnlocked(
     masterSpec.memoryParent = DST_MEMORY_SLICE
     if (cavesSpec) cavesSpec.memoryParent = DST_MEMORY_SLICE
   }
-  else if (runtimeMode !== 'embedded') {
+  else if (!isPanelManagedProcessRuntimeMode(runtimeMode)) {
     instanceConsoleLogStore.appendSystem(input.instanceId, host?.budget.message ?? '共享内存保护无法核验，按现有配置启动')
   }
   masterSpec.resourceLimits = resolveDstContainerResourceLimits({ memory: (settings.masterMemoryMb ?? 0) * 1024 * 1024 }) ?? { memory: 0 }

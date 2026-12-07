@@ -76,8 +76,11 @@ export type SteamcmdConfigPayload = z.infer<typeof steamcmdConfigPayloadSchema>
 export const steamcmdConfigRequestSchema = steamcmdConfigPayloadSchema.partial()
 export type SteamcmdConfigRequest = z.infer<typeof steamcmdConfigRequestSchema>
 
-export const runtimeModeSchema = z.enum(['docker', 'native', 'embedded'])
+export const runtimeModeSchema = z.enum(['docker', 'native', 'embedded', 'desktop'])
 export type RuntimeModeDto = z.infer<typeof runtimeModeSchema>
+
+export const runtimePlatformSchema = z.enum(['linux', 'win32', 'darwin'])
+export type RuntimePlatformDto = z.infer<typeof runtimePlatformSchema>
 
 export const steamcmdConfigResponseSchema = steamcmdConfigPayloadSchema.extend({
   runtimeMode: runtimeModeSchema,

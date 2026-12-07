@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { worldIdSchema } from './world'
 import { instanceStartupSnapshotSchema } from './instance-resources'
 import { instanceIdSchema } from './instance-id'
+import { runtimeModeSchema } from './system'
 export { instanceIdSchema } from './instance-id'
 
 export const instanceStatusSchema = z.enum([
@@ -137,7 +138,7 @@ export const instanceInstallProgressSchema = z.object({
   phaseCode: z.enum(['prepare', 'steamcmd_image', 'source', 'backup', 'queue', 'connect', 'download', 'verify', 'stage', 'commit', 'finalize', 'runtime', 'copy', 'retry', 'cancelling', 'complete']),
   taskId: z.string().optional(),
   kind: z.enum(['install', 'update']).optional(),
-  runtimeMode: z.enum(['docker', 'native', 'embedded']).optional(),
+  runtimeMode: runtimeModeSchema.optional(),
   startedAt: z.string().optional(),
   phaseStartedAt: z.string().optional(),
   overallPercent: z.number().int().min(0).max(100).nullable().optional(),

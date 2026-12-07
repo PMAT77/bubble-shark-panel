@@ -3,6 +3,7 @@ import { describe, it } from 'node:test'
 import type { PanelUpdateStatus } from '../../../shared/contracts/system.ts'
 import {
   buildPanelUpdatePresentation,
+  DESKTOP_MANUAL_UPDATE_NOTE,
   EMBEDDED_MANUAL_UPDATE_NOTE,
   formatByteSize,
 } from './panelUpdatePresentation.ts'
@@ -227,6 +228,28 @@ describe('buildPanelUpdatePresentation', () => {
 
     const latest = buildPanelUpdatePresentation(buildStatus({
       runtimeMode: 'embedded',
+      updateKind: 'none',
+      image: { updateAvailable: false },
+    }))
+    assert.equal(latest.inPanelUpdateSupported, false)
+    assert.equal(latest.needsManualCommand, false)
+  })
+
+  it('hides in-panel update action and shows desktop auto-updater note in desktop mode', () => {
+    const available = buildPanelUpdatePresentation(buildStatus({
+      runtimeMode: 'desktop',
+      updateKind: 'newer',
+      imageApplySupported: false,
+      nativeUpdateSupported: false,
+    }))
+    assert.equal(available.inPanelUpdateSupported, false)
+    assert.equal(available.needsManualCommand, true)
+    assert.equal(available.action, 'none')
+    assert.equal(available.manualUpdateNote, DESKTOP_MANUAL_UPDATE_NOTE)
+    assert.doesNotMatch(available.manualUpdateNote, /请在服务器上执行|NAS Docker/)
+
+    const latest = buildPanelUpdatePresentation(buildStatus({
+      runtimeMode: 'desktop',
       updateKind: 'none',
       image: { updateAvailable: false },
     }))

@@ -3,7 +3,7 @@ import path from 'node:path'
 import { validateInstallPath } from './install-path-validation'
 import { findDstServerBinary, ensureDstServerBinaryExecutable } from '../../infra/game-adapter/dst/cluster-config'
 import { DST_CLUSTER_NAME, DST_CONF_DIR, DST_STORAGE_DIR } from '../../infra/game-adapter/dst/constants'
-import { isDirectProcessRuntimeMode } from '../../shared/config'
+import { isDirectProcessRuntimeMode, isPanelManagedProcessRuntimeMode } from '../../shared/config'
 import { getServerContainerConfig } from '../../shared/config/container'
 import { resolveSteamcmdContainerUidGid } from '../../infra/container/steamcmd-container-user'
 
@@ -63,7 +63,9 @@ function ensureInstallDirectoryOwnership(installPath: string): string | undefine
   if (isDirectProcessRuntimeMode(runtimeMode)) {
     try {
       fs.mkdirSync(installPath, { recursive: true, mode: 0o775 })
-      fs.chmodSync(installPath, 0o775)
+      if (process.platform !== 'win32') {
+        fs.chmodSync(installPath, 0o775)
+      }
       ensureDstServerBinaryExecutable(installPath)
       return undefined
     }
@@ -71,7 +73,9 @@ function ensureInstallDirectoryOwnership(installPath: string): string | undefine
       const message = error instanceof Error ? error.message : String(error)
       return runtimeMode === 'embedded'
         ? `实例目录不可写（请检查 NAS 共享文件夹权限或核对 PUID/PGID）: ${message}`
-        : `Native 安装目录必须由面板服务用户可写: ${message}`
+        : runtimeMode === 'desktop'
+          ? `桌面端实例目录不可写（请检查文件夹权限或切换数据目录）: ${message}`
+          : `Native 安装目录必须由面板服务用户可写: ${message}`
     }
   }
   const rootError = ensureInstancesRootForSteamcmd()
@@ -164,7 +168,8 @@ export function prepareStartDirectory(installPath: string): string | undefined {
   catch {
     return `安装路径不存在或不可访问: ${installPath}`
   }
-  if (getServerContainerConfig().runtimeMode === 'embedded') {
+  const { runtimeMode } = getServerContainerConfig()
+  if (isPanelManagedProcessRuntimeMode(runtimeMode)) {
     const clusterDir = path.join(installPath, DST_STORAGE_DIR, DST_CONF_DIR, DST_CLUSTER_NAME)
     const targets = fs.existsSync(clusterDir) ? [installPath, clusterDir] : [installPath]
     for (const target of targets) {
@@ -172,7 +177,9 @@ export function prepareStartDirectory(installPath: string): string | undefined {
         fs.accessSync(target, fs.constants.W_OK)
       }
       catch {
-        return `实例目录没有写入权限（${target}），请检查 NAS 共享文件夹权限或核对容器 PUID/PGID`
+        return runtimeMode === 'desktop'
+          ? `实例目录没有写入权限（${target}），请检查文件夹权限`
+          : `实例目录没有写入权限（${target}），请检查 NAS 共享文件夹权限或核对容器 PUID/PGID`
       }
     }
   }

@@ -5,7 +5,7 @@ import process from 'node:process'
 import { buildHostMemoryGuidance } from '../../../../shared/host-memory-guidance'
 import type { SelfCheckItem, SelfCheckReport } from '../../../../shared/contracts/system'
 import { collectHostResourceSnapshot } from '../../shared/host-metrics'
-import { loadServerConfig } from '../../shared/config'
+import { isPanelManagedProcessRuntimeMode, loadServerConfig } from '../../shared/config'
 import { detectPathFilesystemType, type PathFilesystemInfo } from '../../shared/container-memory'
 import { getCachedDockerStatus } from '../../infra/docker'
 import { getCachedRuntimeStatus, isSteamcmdRuntimeReady } from '../../infra/runtime'
@@ -21,6 +21,20 @@ export interface SelfCheckWritableProbe {
   label: string
   path: string
   writable: boolean
+}
+
+export function isWindowsAsciiNoSpacePath(targetPath: string): boolean {
+  const trimmed = targetPath.trim()
+  const match = /^[A-Za-z]:[\\/](.*)$/.exec(trimmed)
+  if (!match) {
+    return false
+  }
+  const rest = match[1]
+  if (!rest) {
+    return true
+  }
+  const segments = rest.split(/[\\/]/).filter(Boolean)
+  return segments.length > 0 && segments.every(segment => /^[A-Za-z0-9._-]+$/.test(segment))
 }
 
 /**
@@ -66,6 +80,8 @@ export interface SelfCheckInput {
   steamUpstream?: SelfCheckSteamUpstreamProbe | null
   /** 数据库所在路径文件系统信息（用于检测 NFS/SMB 网络挂载风险） */
   storageFs?: PathFilesystemInfo | null
+  /** Windows 桌面端数据目录纯英文无空格路径校验 */
+  desktopPathCheck?: { path: string, ok: boolean } | null
 }
 
 function countByStatus(items: SelfCheckItem[]): SelfCheckReport['summary'] {
@@ -99,6 +115,16 @@ export function buildSelfCheckReport(input: SelfCheckInput, now = new Date()): S
       status: active ? 'ok' : 'fail',
       detail: active ? '单容器直管模式运行中，游戏实例以容器内子进程运行' : `运行环境异常（${input.runtimeStatus}）`,
       hint: active ? null : '确认容器运行正常且工作目录可访问。',
+    })
+  }
+  else if (input.runtimeMode === 'desktop') {
+    const active = input.runtimeStatus === 'running'
+    items.push({
+      id: 'runtime',
+      label: '运行环境',
+      status: active ? 'ok' : 'fail',
+      detail: active ? '桌面直管模式运行中，游戏实例以本机子进程运行' : `运行环境异常（${input.runtimeStatus}）`,
+      hint: active ? null : '确认桌面端运行正常且数据目录可访问。',
     })
   }
   else {
@@ -264,6 +290,20 @@ export function buildSelfCheckReport(input: SelfCheckInput, now = new Date()): S
     })
   }
 
+  if (input.desktopPathCheck) {
+    items.push({
+      id: 'desktop-path',
+      label: '数据目录路径规范',
+      status: input.desktopPathCheck.ok ? 'ok' : 'fail',
+      detail: input.desktopPathCheck.ok
+        ? `纯英文无空格路径（${input.desktopPathCheck.path}）`
+        : `路径包含中文、空格或特殊字符（${input.desktopPathCheck.path}）`,
+      hint: input.desktopPathCheck.ok
+        ? null
+        : 'Windows 下 SteamCMD 与饥荒服务端不支持中文或空格路径，请切换到纯英文目录（如 D:\\BubbleSharkData）。',
+    })
+  }
+
   return {
     generatedAt: now.toISOString(),
     releaseVersion: input.releaseVersion,
@@ -369,7 +409,7 @@ export async function collectSelfCheckReport(releaseVersion: string): Promise<Se
       probeWritable('实例目录', config.instancesRoot),
       probeWritable('备份目录', config.backupsRoot),
       probeWritable('日志目录', resolveConsoleLogsDir(config.dbPath)),
-      ...(config.runtimeMode === 'embedded' && config.steamcmdRoot
+      ...(isPanelManagedProcessRuntimeMode(config.runtimeMode) && config.steamcmdRoot
         ? [probeWritable('SteamCMD 目录', config.steamcmdRoot)]
         : []),
     ],
@@ -379,6 +419,14 @@ export async function collectSelfCheckReport(releaseVersion: string): Promise<Se
     failingChannelCount: channels.filter(channel => channel.healthStatus === 'failing').length,
     steamUpstream: collectSteamUpstreamProbe(),
     storageFs: detectPathFilesystemType(config.dbPath),
+    ...(config.runtimeMode === 'desktop' && process.platform === 'win32'
+      ? {
+          desktopPathCheck: {
+            path: config.dataRoot,
+            ok: isWindowsAsciiNoSpacePath(config.dataRoot),
+          },
+        }
+      : {}),
   }
   return buildSelfCheckReport(input)
 }

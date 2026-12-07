@@ -20,6 +20,7 @@ import {
   resolveUpdateKind,
   resolveUpdaterImage,
 } from './panel-update'
+import { buildApplyFields, buildManualUpdateCommand } from './panel-update-planner'
 
 const tempDirs: string[] = []
 
@@ -57,6 +58,8 @@ function buildConfig(partial: Partial<ServerConfig>): ServerConfig {
     imageMirrors: [],
     edition: 'community',
     runtimeMode: 'docker',
+    desktopShell: false,
+    desktopLanAccess: false,
     networkProfile: 'auto',
     nativeRuntimeDir: '/tmp/runtime',
     nativeSteamcmdPath: '/opt/bubblesharkpanel/runtime/steamcmd/steamcmd.sh',
@@ -540,6 +543,51 @@ describe('updater 容器镜像选择', () => {
       currentVersion: 'v0.24.4',
       latestVersion: 'v0.24.5',
     }), 'newer')
+  })
+
+  it('disables in-panel apply and returns desktop release guidance in desktop mode', () => {
+    const support = resolveApplySupport(buildConfig({ runtimeMode: 'desktop' }))
+    assert.equal(support.supported, false)
+    assert.equal(support.imageSupported, false)
+    assert.equal(support.nativeSupported, false)
+    assert.match(support.hint ?? '', /桌面端更新由应用内自动更新管理/)
+    assert.equal(resolveUpdateKind({
+      runtimeMode: 'desktop',
+      updateAvailable: true,
+      currentVersion: 'v1.1.0',
+      latestVersion: 'v1.2.0',
+    }), 'newer')
+
+    const prevMode = process.env.BSP_RUNTIME_MODE
+    const prevRepo = process.env.BSP_GITHUB_REPO
+    process.env.BSP_RUNTIME_MODE = 'desktop'
+    process.env.BSP_GITHUB_REPO = 'PMAT77/bubble-shark-panel'
+    try {
+      const manual = buildManualUpdateCommand(null, 'v1.2.0')
+      assert.match(manual, /releases\/latest/)
+      assert.doesNotMatch(manual, /docker compose|install\.linux\.sh/)
+
+      const fields = buildApplyFields(support, 'v1.2.0')
+      assert.equal(fields.applySupported, false)
+      assert.equal(fields.imageApplySupported, false)
+      assert.equal(fields.nativeUpdateSupported, false)
+      assert.equal(fields.offlineImageCommand, null)
+      assert.match(fields.manualUpdateCommand, /releases\/latest/)
+    }
+    finally {
+      if (prevMode === undefined) {
+        delete process.env.BSP_RUNTIME_MODE
+      }
+      else {
+        process.env.BSP_RUNTIME_MODE = prevMode
+      }
+      if (prevRepo === undefined) {
+        delete process.env.BSP_GITHUB_REPO
+      }
+      else {
+        process.env.BSP_GITHUB_REPO = prevRepo
+      }
+    }
   })
 })
 

@@ -3,8 +3,7 @@ import path from 'node:path'
 import { releaseBrandName } from '../../../../shared/release-brand'
 import { buildImageRef, formatPullError } from '../../infra/container/image-candidates'
 import { parseImageRef } from '../../infra/container/image-ref'
-import type { RuntimeMode, ServerConfig } from '../../shared/config'
-import { loadServerConfig } from '../../shared/config'
+import { isDirectProcessRuntimeMode, loadServerConfig, type RuntimeMode, type ServerConfig } from '../../shared/config'
 import { NATIVE_UPDATE_INSTALLER_HINT, resolveNativeUpdateSupport } from './panel-update-native'
 import { GITHUB_PROXY_SITES } from './panel-update-offline'
 
@@ -210,7 +209,7 @@ export function resolveUpdateKind(input: {
   if (!input.updateAvailable) {
     return 'none'
   }
-  if (input.runtimeMode === 'native' || input.runtimeMode === 'embedded') {
+  if (isDirectProcessRuntimeMode(input.runtimeMode)) {
     return 'newer'
   }
   if (!input.latestVersion) {
@@ -234,6 +233,10 @@ export function buildManualUpdateCommand(stackPaths: StackPaths | null, releaseT
       '# 在 NAS Compose 项目目录执行，或在 NAS Docker 管理界面拉取新镜像后重建容器：',
       'docker compose -f docker-compose.nas.yml pull && docker compose -f docker-compose.nas.yml up -d',
     ].join('\n')
+  }
+  if (config.runtimeMode === 'desktop') {
+    const repo = config.githubRepo || 'PMAT77/bubble-shark-panel'
+    return `# 桌面端由应用内自动更新管理；如需手动下载安装包请前往：\n# https://github.com/${repo}/releases/latest`
   }
   if (config.runtimeMode === 'native') {
     const currentTag = normalizeReleaseTag(config.releaseVersion, 'v0.3.10')
@@ -264,6 +267,15 @@ export function resolveApplySupport(
       nativeSupported: false,
       supported: false,
       hint: '单容器（NAS）模式不支持面板内自更新，请在 NAS Docker 管理界面拉取新镜像并重建容器（/data 数据与缓存自动保留）。',
+      stackPaths: null,
+    }
+  }
+  if (config.runtimeMode === 'desktop') {
+    return {
+      imageSupported: false,
+      nativeSupported: false,
+      supported: false,
+      hint: '桌面端更新由应用内自动更新管理，请点击桌面顶部或设置中的更新按钮检查安装包。',
       stackPaths: null,
     }
   }
@@ -325,7 +337,7 @@ export function buildApplyFields(applySupport: ApplySupport, releaseTag?: string
     nativeUpdateSupported: applySupport.nativeSupported,
     applyHint: applySupport.hint,
     manualUpdateCommand: buildManualUpdateCommand(applySupport.stackPaths, releaseTag),
-    offlineImageCommand: config.runtimeMode === 'native'
+    offlineImageCommand: config.runtimeMode === 'native' || config.runtimeMode === 'desktop'
       ? null
       : buildOfflineImageCommand(config.githubRepo, releaseTag ?? null),
   }

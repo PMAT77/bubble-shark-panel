@@ -10,11 +10,13 @@
  * 机制这类实现细节。
  */
 
+import type { RuntimeModeDto } from '../../../../shared/contracts/system'
+
 export type RuntimeEnvironmentTagType = 'success' | 'error' | 'warning' | 'default' | 'info'
 
 export interface RuntimeEnvironmentInput {
   isNativeMode?: boolean
-  runtimeMode?: 'docker' | 'native' | 'embedded'
+  runtimeMode?: RuntimeModeDto
   runtimeAvailable: boolean
   steamcmdInstalled: boolean
   gameDstInstalled: boolean
@@ -58,6 +60,7 @@ export interface RuntimeEnvironmentView {
 const DOCKER_UNAVAILABLE_HINT = '面板未连上 Docker，请确认 Docker 已启动。'
 const NATIVE_UNAVAILABLE_HINT = '运行环境不可用，请确认系统服务已启动。'
 const EMBEDDED_UNAVAILABLE_HINT = '单容器运行环境异常，请确认容器目录权限与 /data 挂载正常。'
+const DESKTOP_UNAVAILABLE_HINT = '桌面运行环境异常，请确认数据目录读写权限正常。'
 const IMAGE_MISSING_HINT = '提前准备可缩短创建实例的等待。'
 
 /**
@@ -72,7 +75,7 @@ function isUnifiedImageRef(steamcmdImage: string, gameDstImage: string): boolean
 
 export function resolveRuntimeEnvironmentView(input: RuntimeEnvironmentInput): RuntimeEnvironmentView {
   const mode = input.runtimeMode ?? (input.isNativeMode ? 'native' : 'docker')
-  const isDirectMode = mode === 'native' || mode === 'embedded'
+  const isDirectMode = mode === 'native' || mode === 'embedded' || mode === 'desktop'
   const { runtimeAvailable } = input
   const imageReady = input.steamcmdInstalled && input.gameDstInstalled
   const imageUnified = !isDirectMode && isUnifiedImageRef(input.steamcmdImage, input.gameDstImage)
@@ -86,7 +89,11 @@ export function resolveRuntimeEnvironmentView(input: RuntimeEnvironmentInput): R
           { label: '运行镜像', value: input.gameDstImage },
         ]
 
-  const directRunningLabel = mode === 'embedded' ? '单容器运行中' : '运行环境正常'
+  const directRunningLabel = mode === 'embedded'
+    ? '单容器运行中'
+    : mode === 'desktop'
+      ? '桌面模式运行中'
+      : '运行环境正常'
   const tags: RuntimeEnvironmentTagView[] = [isDirectMode
     ? { text: runtimeAvailable ? directRunningLabel : '运行环境异常', type: runtimeAvailable ? 'success' : 'error' }
     : { text: runtimeAvailable ? 'Docker 可用' : 'Docker 不可用', type: runtimeAvailable ? 'success' : 'error' }]
@@ -119,9 +126,11 @@ export function resolveRuntimeEnvironmentView(input: RuntimeEnvironmentInput): R
   if (!runtimeAvailable) {
     const unavailableText = mode === 'embedded'
       ? EMBEDDED_UNAVAILABLE_HINT
-      : isDirectMode
-        ? NATIVE_UNAVAILABLE_HINT
-        : DOCKER_UNAVAILABLE_HINT
+      : mode === 'desktop'
+        ? DESKTOP_UNAVAILABLE_HINT
+        : isDirectMode
+          ? NATIVE_UNAVAILABLE_HINT
+          : DOCKER_UNAVAILABLE_HINT
     hint = { tone: 'error', text: unavailableText }
   }
   else if (!isDirectMode && !imageReady) {

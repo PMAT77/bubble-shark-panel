@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { readBrandEnv } from '../../../../shared/brand-env'
+import { getServerContainerConfig } from '../../shared/config/container'
 import { diagnoseDstInstallReadiness } from '../../infra/game-adapter/dst/install-readiness'
 import { abortableDelay } from '../../shared/abort'
 import { listGameInstances, updateGameInstanceRuntime, type DbGameInstance } from '../../shared/db'
@@ -62,8 +63,8 @@ function resetStartupReportForBoot(instance: DbGameInstance) {
 }
 
 /**
- * `embedded` 模式启动期一次性静默状态对齐（Reconcile）：
- * 单容器内面板退出意味着所有 DST 子进程均已随容器终止，因此启动时须把库里残留的
+ * `embedded` / `desktop` 模式启动期一次性静默状态对齐（Reconcile）：
+ * 面板退出意味着所有直管 DST 子进程均已随面板终止，因此启动时须把库里残留的
  * `running` / 启动中 / 安装中状态静默重置，绝不能误报「异常退出」通知告警。
  */
 export async function reconcileEmbeddedInstancesOnBoot(
@@ -71,6 +72,7 @@ export async function reconcileEmbeddedInstancesOnBoot(
   nodeId: string = LOCAL_NODE_ID,
 ): Promise<number> {
   const instances = await listGameInstances({ nodeId })
+  const isDesktop = getServerContainerConfig().runtimeMode === 'desktop'
   let reconciled = 0
 
   for (const instance of instances) {
@@ -79,7 +81,9 @@ export async function reconcileEmbeddedInstancesOnBoot(
         status: 'error',
         installLogStatus: 'failed',
         lastErrorPhase: 'install',
-        lastError: '容器重启导致安装中断，请点击「更新服务端」重新拉取。',
+        lastError: isDesktop
+          ? '桌面端重启导致安装中断，请点击「更新服务端」重新拉取。'
+          : '容器重启导致安装中断，请点击「更新服务端」重新拉取。',
         installPercent: null,
         lastCommand: null,
       })
@@ -101,9 +105,12 @@ export async function reconcileEmbeddedInstancesOnBoot(
       runtimeReadyAt: null,
       ...(resetReport ? { lastStartupReport: resetReport } : {}),
     })
-    instanceConsoleLogStore.appendSystem(instance.id, '容器已重启，运行状态已重置')
+    instanceConsoleLogStore.appendSystem(
+      instance.id,
+      isDesktop ? '桌面端已重启，运行状态已重置' : '容器已重启，运行状态已重置',
+    )
     reconciled += 1
-    app.log.info({ instanceId: instance.id }, 'embedded 启动期已静默重置残留运行状态')
+    app.log.info({ instanceId: instance.id, runtimeMode: isDesktop ? 'desktop' : 'embedded' }, '直管模式启动期已静默重置残留运行状态')
   }
 
   return reconciled

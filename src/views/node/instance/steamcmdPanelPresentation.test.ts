@@ -155,4 +155,30 @@ describe('resolveRuntimeEnvironmentView', () => {
     assert.match(unhealthy.hint?.text ?? '', /单容器运行环境异常/)
     assert.equal(unhealthy.secondaryPullVisible, false)
   })
+
+  it('Desktop 桌面模式：显示桌面模式运行中与 SteamCMD 检查按钮，隐藏拉取镜像入口', () => {
+    const input = baseInput({
+      runtimeMode: 'desktop',
+      steamcmdImage: 'D:\\BubbleSharkData\\steamcmd\\runtime\\steamcmd.exe',
+      gameDstImage: '',
+    })
+    const view = resolveRuntimeEnvironmentView(input)
+
+    assert.equal(view.imageUnified, false)
+    assert.deepEqual(view.imageRows, [{ label: 'SteamCMD 路径', value: 'D:\\BubbleSharkData\\steamcmd\\runtime\\steamcmd.exe' }])
+    assert.deepEqual(tagsOf(input), ['桌面模式运行中', 'SteamCMD 已就绪'])
+    assert.equal(view.primaryActionLabel, '检查 SteamCMD')
+    assert.equal(view.secondaryPullVisible, false)
+    assert.equal(view.hint, null)
+
+    const unhealthy = resolveRuntimeEnvironmentView(baseInput({
+      runtimeMode: 'desktop',
+      runtimeAvailable: false,
+      steamcmdInstalled: false,
+      gameDstInstalled: false,
+    }))
+    assert.equal(unhealthy.hint?.tone, 'error')
+    assert.match(unhealthy.hint?.text ?? '', /桌面运行环境异常/)
+    assert.equal(unhealthy.secondaryPullVisible, false)
+  })
 })

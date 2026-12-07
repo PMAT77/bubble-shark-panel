@@ -2,6 +2,7 @@
 import { NTag } from 'naive-ui'
 import { computed, onMounted, shallowRef } from 'vue'
 import apiSystem from '@/api/modules/system'
+import type { RuntimeModeDto } from '../../../../../shared/contracts/system'
 import { resolveRuntimeEnvironmentView } from '../steamcmdPanelPresentation'
 
 defineOptions({
@@ -19,7 +20,7 @@ const steamcmdInstalling = shallowRef(false)
 const gameDstPulling = shallowRef(false)
 const steamcmdInstalled = shallowRef(false)
 const gameDstInstalled = shallowRef(false)
-const runtimeMode = shallowRef<'docker' | 'native' | 'embedded'>('docker')
+const runtimeMode = shallowRef<RuntimeModeDto>('docker')
 const runtimeStatus = shallowRef<'running' | 'stopped'>('stopped')
 const steamcmdImage = shallowRef('')
 const gameDstImage = shallowRef('')

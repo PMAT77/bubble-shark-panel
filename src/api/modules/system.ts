@@ -9,6 +9,8 @@ import type {
   PanelUpdateApplyRequest,
   PanelUpdateApplyResponse,
   PanelUpdateStatus,
+  RuntimeModeDto,
+  RuntimePlatformDto,
   SteamcmdConfigResponse,
   SelfCheckItem,
   SelfCheckReport,
@@ -106,8 +108,10 @@ export default {
   }>,
   getRuntimeMeta: () => api.get('api/meta/runtime') as Promise<{
     data: {
-      runtimeMode: 'docker' | 'native' | 'embedded'
+      runtimeMode: RuntimeModeDto
       runtimeStatus: 'running' | 'stopped'
+      platform?: RuntimePlatformDto
+      desktopShell?: boolean
     }
   }>,
 }

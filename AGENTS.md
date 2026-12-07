@@ -34,7 +34,7 @@
 ## 边界
 
 - 不要提交 `panel.env`、`.env*` 凭据、本地 SQLite、`docs_local/`、密钥文件；`*.example` 模板可以提交。
-- Windows 仅用于本机开发，生产目标是 Linux，不要为 Windows 部署加兼容代码。
+- 支持 Linux（Docker / Native / Embedded NAS）与 Windows 桌面端（Desktop）双目标；Windows 生产适配须隔离在 desktop 运行模式或显式 win32 平台边界内，严禁引入 Linux 生产回归。
 - 表结构变更必须用 `pnpm run db:generate` 生成迁移，不能只改 schema。
 
 以上是仓库约定，不是需要逐次批准的事项。

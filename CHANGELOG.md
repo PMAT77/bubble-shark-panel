@@ -4,15 +4,19 @@
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-07
+
 ### Added
 
 - 新增 `BSP_RUNTIME_MODE=embedded` 单容器（NAS）直管运行模式、[`docker-compose.nas.yml`](docker-compose.nas.yml) 模板与 [NAS 单容器安装指南](docs/install-nas.md)，无需挂载宿主机 `/var/run/docker.sock` 即可在飞牛、群晖、绿联、极空间、Unraid 等 NAS 托管面板、SteamCMD 与游戏进程。
-- 新增实例「随面板自启」（`auto_start`）开关，支持容器启动后按错峰队列自动拉起已启用实例，并在启动阶段静默对账残留运行状态。
+- 新增实例「随面板自启」（`auto_start`）开关（仅在 `embedded` 模式下显示），支持容器启动后按错峰队列自动拉起已启用实例，并在启动阶段静默对账残留运行状态。
 - 新增容器 cgroup v2/v1 内存限额探测、`/proc/self/mountinfo` 网络文件系统识别与 `BSP_NETWORK_PROFILE=cn`（SteamCMD 默认 8 轮重试）支持。
+- Release 发布资产附带 [`docker-compose.nas.yml`](docker-compose.nas.yml) 与对应 `.sha256` 校验文件。
 
 ### Changed
 
 - 统一镜像接入 `tini` 与条件降权入口（`PUID` / `PGID`），单容器模式默认监听 `::`（不支持 IPv6 时自动回退 `0.0.0.0`）、首次生成的管理员密码仅写入 `0600` 凭证文件而不再打印至容器日志，内存守卫默认改为仅告警提示。
+- 单容器模式下执行「恢复面板数据」退出前先取消待执行自启队列，并向运行中 DST 分片发送 `c_shutdown(true)` 优雅停服存盘后再重启加载新数据库。
 - 系统设置、运行环境卡片与实例详情页适配单容器（`embedded`）展示与更新引导。
 
 ## [1.0.0] - 2026-12-07

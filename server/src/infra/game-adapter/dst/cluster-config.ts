@@ -37,8 +37,11 @@ function writeFileIfMissing(filePath: string, content: string) {
   fs.writeFileSync(filePath, content, 'utf8')
 }
 
-export function findDstServerBinary(installPath: string): DstServerBinary | undefined {
-  const candidates = listDstServerBinaryCandidates()
+export function findDstServerBinary(
+  installPath: string,
+  platform: NodeJS.Platform = process.platform,
+): DstServerBinary | undefined {
+  const candidates = listDstServerBinaryCandidates(platform)
   for (const candidate of candidates) {
     const executablePath = path.join(installPath, candidate.binDir, candidate.executable)
     if (fs.existsSync(executablePath)) {
@@ -47,7 +50,13 @@ export function findDstServerBinary(installPath: string): DstServerBinary | unde
   }
 }
 
-function listDstServerBinaryCandidates(): DstServerBinary[] {
+export function listDstServerBinaryCandidates(platform: NodeJS.Platform = process.platform): DstServerBinary[] {
+  if (platform === 'win32') {
+    return [
+      { binDir: 'bin64', executable: 'dontstarve_dedicated_server_nullrenderer_x64.exe' },
+      { binDir: 'bin', executable: 'dontstarve_dedicated_server_nullrenderer.exe' },
+    ]
+  }
   return [
     { binDir: 'bin64', executable: 'dontstarve_dedicated_server_x64' },
     { binDir: 'bin64', executable: 'dontstarve_dedicated_server_nullrenderer_x64' },
@@ -55,9 +64,15 @@ function listDstServerBinaryCandidates(): DstServerBinary[] {
   ]
 }
 
-/** SteamCMD 安装后或权限修复流程可能去掉 +x，启动前补齐可执行位。 */
-export function ensureDstServerBinaryExecutable(installPath: string): void {
-  for (const candidate of listDstServerBinaryCandidates()) {
+/** SteamCMD 安装后或权限修复流程可能去掉 +x，启动前补齐可执行位（Windows 跳过）。 */
+export function ensureDstServerBinaryExecutable(
+  installPath: string,
+  platform: NodeJS.Platform = process.platform,
+): void {
+  if (platform === 'win32') {
+    return
+  }
+  for (const candidate of listDstServerBinaryCandidates(platform)) {
     const executablePath = path.join(installPath, candidate.binDir, candidate.executable)
     if (!fs.existsSync(executablePath)) {
       continue

@@ -40,6 +40,13 @@ export async function shutdownEmbeddedRuntime(timeoutMs = 25_000): Promise<void>
   }
 }
 
+export function getEmbeddedProcessRuntime(): EmbeddedProcessRuntime | null {
+  const current = getContainerRuntime()
+  return current instanceof EmbeddedProcessRuntime ? current : null
+}
+
+export type { RunningInstanceActivity } from './embedded-process-runtime'
+
 export * from './types'
 export * from './naming'
 export {

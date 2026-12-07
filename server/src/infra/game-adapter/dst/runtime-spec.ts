@@ -61,13 +61,29 @@ interface DstRuntimeInput {
   hostInstallPath: string
   image: string
   containerGameRoot?: string
+  platform?: NodeJS.Platform
+}
+
+function isWindowsStylePath(targetPath: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(targetPath) || targetPath.startsWith('\\\\') || targetPath.includes('\\')
+}
+
+function resolveBinaryPlatform(input: DstRuntimeInput): NodeJS.Platform {
+  if (input.platform) {
+    return input.platform
+  }
+  if (input.containerGameRoot) {
+    return isWindowsStylePath(input.containerGameRoot) ? 'win32' : 'linux'
+  }
+  return process.platform
 }
 
 function assembleWorldSpec(input: DstRuntimeInput, worldId: WorldId, directory: string, fields: Pick<ServerIniFields, 'serverPort' | 'steamAuthPort' | 'steamMasterPort'>, binary: DstServerBinary): ShardContainerSpec {
   const containerGameRoot = input.containerGameRoot ?? DST_CONTAINER_GAME_ROOT
-  const containerStorageRoot = path.posix.join(containerGameRoot, DST_STORAGE_DIR)
-  const executable = path.posix.join(containerGameRoot, binary.binDir, binary.executable)
-  const workingDir = path.posix.join(containerGameRoot, binary.binDir)
+  const pathOps = isWindowsStylePath(containerGameRoot) ? path.win32 : path.posix
+  const containerStorageRoot = pathOps.join(containerGameRoot, DST_STORAGE_DIR)
+  const executable = pathOps.join(containerGameRoot, binary.binDir, binary.executable)
+  const workingDir = pathOps.join(containerGameRoot, binary.binDir)
   return {
     instanceId: input.instanceId,
     shard: worldId,
@@ -82,7 +98,7 @@ function assembleWorldSpec(input: DstRuntimeInput, worldId: WorldId, directory: 
 }
 
 function buildDstShardContainerSpec(input: DstRuntimeInput & { shardId: ShardId, shardFolder: 'Master' | 'Caves', clusterInput: EnsureDstClusterInput }): ShardContainerSpec | undefined {
-  const binary = findDstServerBinary(input.hostInstallPath)
+  const binary = findDstServerBinary(input.hostInstallPath, resolveBinaryPlatform(input))
   if (!binary) return undefined
   ensureDstClusterConfig(input.hostInstallPath, input.clusterInput)
   const fields = readShardPortsFromDisk(input.hostInstallPath, input.shardId, input.clusterInput.gamePort ?? DST_DEFAULT_GAME_PORT)
@@ -97,7 +113,7 @@ export function buildDstWorldContainerSpec(input: DstRuntimeInput & { worldId: W
   const world = manifest.worlds.find(item => item.id === input.worldId)
   if (!world) throw new Error('该实例不存在指定世界')
   if (!world.enabled) throw new Error('该世界已停用')
-  const binary = findDstServerBinary(input.hostInstallPath)
+  const binary = findDstServerBinary(input.hostInstallPath, resolveBinaryPlatform(input))
   if (!binary) return undefined
   const fields = readServerIni(fs.readFileSync(path.join(resolveWorldDirectory(input.hostInstallPath, world), 'server.ini'), 'utf8'))
   if (fields.serverPort === null || fields.steamAuthPort === null || fields.steamMasterPort === null) throw new Error('世界端口未配置完整')
@@ -110,6 +126,7 @@ export function buildDstMasterShardContainerSpec(input: {
   image: string
   clusterInput: EnsureDstClusterInput
   containerGameRoot?: string
+  platform?: NodeJS.Platform
 }): ShardContainerSpec | undefined {
   return buildDstShardContainerSpec({
     ...input,
@@ -124,6 +141,7 @@ export function buildDstCavesShardContainerSpec(input: {
   image: string
   clusterInput: EnsureDstClusterInput
   containerGameRoot?: string
+  platform?: NodeJS.Platform
 }): ShardContainerSpec | undefined {
   return buildDstShardContainerSpec({
     ...input,

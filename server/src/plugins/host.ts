@@ -9,6 +9,7 @@ import { loadPluginDirectory, summarizePluginCapabilities } from './manifest'
 import { resolvePluginsRoot } from './registry'
 import { startCapabilityServer } from './capability-server'
 import type { CapabilityContext, CapabilityServerHandle } from './capability-server'
+import { buildNodeChildEnv } from '../shared/node-child-env'
 
 /**
  * 插件进程的生命周期管理。
@@ -147,7 +148,7 @@ function spawnPluginProcess(input: {
 
   const child = spawn(process.execPath, [entryPath], {
     cwd: input.pluginDir,
-    env: {
+    env: buildNodeChildEnv({
       ...process.env,
       GSH_PLUGIN_ID: input.manifest.id,
       GSH_PLUGIN_DIR: input.pluginDir,
@@ -159,7 +160,7 @@ function spawnPluginProcess(input: {
       BSP_PLUGIN_API_VERSION: String(input.hostApiVersion),
       BSP_CAPABILITY_URL: input.capabilityUrl,
       BSP_PLUGIN_TOKEN: input.token,
-    },
+    }),
     /**
      * 插件的输出接到它自己目录下的日志文件：既不在面板日志里制造噪音，
      * 也保证插件日志能随插件目录一起被打包反馈；用文件描述符而不是管道，

@@ -2,6 +2,7 @@ import { fork, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import type { ModDownloadFailureStage, ModDownloadProgress, ModInstallJobPhase } from '../../../../../shared/contracts/mod'
+import { buildNodeChildEnv } from '../../../shared/node-child-env'
 
 export interface WorkshopContentResult {
   workshopId: string
@@ -42,6 +43,7 @@ export class WorkshopWorker {
   constructor(config: { cacheRoot: string, httpProxy?: string, noProxy?: string[], maxCacheBytes: number }, onDiagnostic: (message: string) => void = () => {}, workerFile?: string) {
     const worker = new URL(import.meta.url.endsWith('.js') ? './mod-download-worker.js' : './mod-download-worker.mjs', import.meta.url)
     this.child = fork(workerFile ?? fileURLToPath(worker), [], {
+      env: buildNodeChildEnv(process.env),
       execArgv: [...(import.meta.url.endsWith('.ts') ? ['--import', import.meta.resolve('tsx')] : []), '--max-old-space-size=256'],
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     })

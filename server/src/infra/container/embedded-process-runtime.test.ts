@@ -140,4 +140,46 @@ describe('EmbeddedProcessRuntime', () => {
     assert.equal((await runtime.inspect(master)).running, false)
     assert.equal((await runtime.inspect(caves)).running, false)
   })
+
+  it('emits running state changes and reports desktop host resources', async () => {
+    const root = makeTempDir()
+    const script = path.join(root, 'notify.mjs')
+    fs.writeFileSync(script, [
+      'process.stdin.setEncoding("utf8");',
+      'process.stdin.on("data", (d) => { if (d.includes("c_shutdown(true)")) process.exit(0); });',
+      'setInterval(() => {}, 1000);',
+    ].join('\n'))
+
+    const events: number[] = []
+    const runtime = new EmbeddedProcessRuntime({
+      runtimeDir: root,
+      deploymentKind: 'desktop',
+      onRunningStateChanged: list => events.push(list.length),
+    })
+
+    const ref = await runtime.createShardContainer({
+      instanceId: 'inst-desktop',
+      shard: 'master',
+      image: '',
+      name: 'bsp-inst-desktop-master',
+      hostInstallPath: root,
+      cmd: [process.execPath, script],
+      workingDir: root,
+    })
+    await runtime.start(ref)
+    assert.deepEqual(runtime.listRunningInstances(), [{
+      instanceId: 'inst-desktop',
+      shards: ['master'],
+      runningShardCount: 1,
+    }])
+
+    const host = await runtime.hostResources()
+    assert.equal(host.source, 'desktop-host')
+    assert.ok((host.totalMb ?? 0) > 0)
+    assert.ok((host.availableMb ?? 0) > 0)
+
+    await runtime.stop(ref, 10)
+    assert.deepEqual(runtime.listRunningInstances(), [])
+    assert.deepEqual(events, [1, 0])
+  })
 })

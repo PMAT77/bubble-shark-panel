@@ -315,11 +315,26 @@ describe('mods 接入（DST 实际读取的布局）', () => {
     const legacyDir = resolveDstLegacyModDir(installPath, '3793502052')
     assert.equal(fs.readFileSync(path.join(legacyDir, 'modinfo.lua'), 'utf8').includes('Mod 3793502052'), true)
     assert.equal(fs.existsSync(path.join(legacyDir, 'modmain.lua')), true)
-    // 生产环境（Linux）用相对软链接：同一份内容不占两份磁盘
-    if (process.platform !== 'win32') {
-      assert.equal(fs.lstatSync(legacyDir).isSymbolicLink(), true)
-    }
+    // 生产环境（Linux）用相对软链接，Windows 用 NTFS Junction：同一份内容不占两份磁盘
+    assert.equal(fs.lstatSync(legacyDir).isSymbolicLink(), true)
     assert.deepEqual(listTempResidue(installPath), [])
+  })
+
+  it('Windows Junction 删除与更新只解除联接点本身，绝不删空 ugc_mods 源目录', { skip: process.platform !== 'win32' }, async () => {
+    const installPath = createInstallPath()
+    writeSteamappsSource(installPath, '9001')
+    await ensureDstUgcModLayout(installPath, ['9001'])
+
+    const ugcDir = resolveDstUgcModDir(installPath, 'Master', '9001')
+    const legacyDir = resolveDstLegacyModDir(installPath, '9001')
+    assert.equal(fs.lstatSync(legacyDir).isSymbolicLink(), true)
+    assert.equal(fs.existsSync(path.join(ugcDir, 'modinfo.lua')), true)
+
+    removeDstLegacyModLinks(installPath, ['9001'])
+
+    assert.equal(fs.existsSync(legacyDir), false)
+    assert.equal(fs.existsSync(path.join(ugcDir, 'modinfo.lua')), true)
+    assert.equal(fs.existsSync(path.join(ugcDir, 'modmain.lua')), true)
   })
 
   it('已就绪（skipped 分支）的 Mod 也会补上接入', async () => {

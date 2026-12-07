@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import type { ModConfigDefinitionResult, ModConfigDefinitionStatus } from '../../../../../shared/contracts/mod'
 import { resolveDstModInfoPath } from './mod-config'
+import { buildNodeChildEnv } from '../../../shared/node-child-env'
 
 const MAX_BYTES = 1024 * 1024
 const READ_TIMEOUT_MS = 2000
@@ -50,7 +51,7 @@ export async function readModInfoConfigurations(installPath: string, workshopId:
     // Docker emits .js entries; Native emits .mjs entries. Source worker is also .mjs.
     const worker = new URL(import.meta.url.endsWith('.js') ? './modinfo-reader-worker.js' : './modinfo-reader-worker.mjs', import.meta.url)
     const child = spawn(process.execPath, ['--max-old-space-size=64', fileURLToPath(worker), workshopId], {
-      env: {}, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+      env: buildNodeChildEnv({}), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
     })
     const chunks: Buffer[] = []
     let bytes = 0

@@ -104,7 +104,11 @@ function isLegacyEntryToUgcLayout(installPath: string, dir: string): boolean {
 function isInsideUgcMods(installPath: string, target: string): boolean {
   try {
     const real = fs.realpathSync(target)
-    const rel = path.relative(path.resolve(installPath, 'ugc_mods'), path.resolve(real))
+    const base = path.resolve(installPath, 'ugc_mods')
+    const resolvedReal = path.resolve(real)
+    const rel = process.platform === 'win32'
+      ? path.relative(base.toLowerCase(), resolvedReal.toLowerCase())
+      : path.relative(base, resolvedReal)
     return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
   }
   catch {
@@ -410,12 +414,31 @@ function readDirMtimeMs(dir: string): number {
 }
 
 /**
- * 删掉一个接入产物：软链接按链接删（不让 recursive 误删链接指向的落位内容），
- * 真实目录才递归删。断链的链接同样走 unlink。
+ * 删掉一个接入产物：软链接 / Windows NTFS Junction 按链接删（绝不走 recursive 递归误删源目录），
+ * 真实目录才递归删。断链的链接同样只解除链接本身。
  */
 function removeLegacyEntry(targetPath: string): void {
-  if (readSymlinkTarget(targetPath)) {
-    fs.unlinkSync(targetPath)
+  let isSymlink = Boolean(readSymlinkTarget(targetPath))
+  if (!isSymlink) {
+    try {
+      isSymlink = fs.lstatSync(targetPath).isSymbolicLink()
+    }
+    catch {
+      isSymlink = false
+    }
+  }
+  if (isSymlink) {
+    try {
+      fs.unlinkSync(targetPath)
+    }
+    catch (error) {
+      if (process.platform === 'win32') {
+        fs.rmdirSync(targetPath)
+      }
+      else {
+        throw error
+      }
+    }
     return
   }
   fs.rmSync(targetPath, { recursive: true, force: true })
@@ -423,25 +446,39 @@ function removeLegacyEntry(targetPath: string): void {
 
 function isSameRealPath(a: string, b: string): boolean {
   try {
-    return fs.realpathSync(a) === fs.realpathSync(b)
+    const realA = path.resolve(fs.realpathSync(a))
+    const realB = path.resolve(fs.realpathSync(b))
+    return process.platform === 'win32'
+      ? realA.toLowerCase() === realB.toLowerCase()
+      : realA === realB
   }
   catch {
     return false
   }
 }
 
-/** 先建临时链接再原子改名，DST 不会读到半成品 */
+/** 先建临时链接（Windows 用免管理员权限 NTFS Junction）再原子改名，DST 不会读到半成品 */
 function writeSymlinkAtomically(targetDir: string, sourceDir: string): void {
-  const relativeSource = path.relative(path.dirname(targetDir), sourceDir)
   const tempLink = `${targetDir}.link-${process.pid}-${Date.now().toString(36)}`
   removeLegacyEntry(tempLink)
   try {
-    fs.symlinkSync(relativeSource, tempLink, 'dir')
+    if (process.platform === 'win32') {
+      fs.symlinkSync(path.resolve(sourceDir), tempLink, 'junction')
+    }
+    else {
+      const relativeSource = path.relative(path.dirname(targetDir), sourceDir)
+      fs.symlinkSync(relativeSource, tempLink, 'dir')
+    }
     removeLegacyEntry(targetDir)
     fs.renameSync(tempLink, targetDir)
   }
   catch (error) {
-    removeLegacyEntry(tempLink)
+    try {
+      removeLegacyEntry(tempLink)
+    }
+    catch {
+      // ignore cleanup failure
+    }
     throw error
   }
 }

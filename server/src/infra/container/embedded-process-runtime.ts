@@ -27,9 +27,16 @@ const DEFAULT_STOP_TIMEOUT_SEC = 25
 const SIGTERM_WAIT_MS = 5_000
 const SIGKILL_WAIT_MS = 3_000
 
+export interface RunningInstanceActivity {
+  instanceId: string
+  shards: string[]
+  runningShardCount: number
+}
+
 export interface EmbeddedProcessRuntimeOptions {
   runtimeDir: string
   deploymentKind?: 'embedded-container' | 'desktop'
+  onRunningStateChanged?: (runningInstances: RunningInstanceActivity[]) => void
 }
 
 interface LogSubscription {
@@ -90,7 +97,11 @@ function killProcessGroup(pid: number | undefined, signal: NodeJS.Signals): bool
   }
   catch (error) {
     const code = (error as NodeJS.ErrnoException).code
-    if (code === 'ESRCH') {
+    const status = (error as { status?: number }).status
+    if (code === 'ESRCH' || (process.platform === 'win32' && status === 128)) {
+      return false
+    }
+    if (process.platform === 'win32' && signal === 'SIGKILL') {
       return false
     }
     try {
@@ -136,9 +147,48 @@ export class EmbeddedProcessRuntime implements ContainerRuntime {
   private readonly operations = new Map<string, Promise<void>>()
   private readonly refGenerations = new WeakMap<ContainerRef, number>()
   private generationSeq = 0
+  private onRunningStateChanged?: (runningInstances: RunningInstanceActivity[]) => void
 
   constructor(options: EmbeddedProcessRuntimeOptions) {
     this.options = options
+    this.onRunningStateChanged = options.onRunningStateChanged
+  }
+
+  private get logTag(): string {
+    return this.options.deploymentKind === 'desktop' ? '[desktop]' : '[embedded]'
+  }
+
+  setOnRunningStateChanged(listener?: (runningInstances: RunningInstanceActivity[]) => void): void {
+    this.onRunningStateChanged = listener
+  }
+
+  listRunningInstances(): RunningInstanceActivity[] {
+    const grouped = new Map<string, Set<string>>()
+    for (const entry of this.processes.values()) {
+      if (!entry.running) {
+        continue
+      }
+      const shards = grouped.get(entry.spec.instanceId) ?? new Set<string>()
+      shards.add(entry.spec.shard)
+      grouped.set(entry.spec.instanceId, shards)
+    }
+    return [...grouped.entries()].map(([instanceId, shards]) => ({
+      instanceId,
+      shards: [...shards],
+      runningShardCount: shards.size,
+    }))
+  }
+
+  private notifyRunningStateChanged(): void {
+    if (!this.onRunningStateChanged) {
+      return
+    }
+    try {
+      this.onRunningStateChanged(this.listRunningInstances())
+    }
+    catch {
+      // 状态回调异常不阻塞子进程生命周期
+    }
   }
 
   private resolveConsoleLogPath(name: string): string {
@@ -298,6 +348,7 @@ export class EmbeddedProcessRuntime implements ContainerRuntime {
       entry.running = true
       entry.startedAt = new Date().toISOString()
       entry.startedMonotonicMs = Date.now()
+      this.notifyRunningStateChanged()
 
       let stdoutCarry = ''
       let stderrCarry = ''
@@ -338,6 +389,7 @@ export class EmbeddedProcessRuntime implements ContainerRuntime {
         entry.exitCode = code ?? (signal ? 128 : 0)
         entry.exitSignal = signal ?? undefined
         this.closeEntryLogResources(entry)
+        this.notifyRunningStateChanged()
         entry.resolveExit?.()
       })
 
@@ -348,6 +400,7 @@ export class EmbeddedProcessRuntime implements ContainerRuntime {
         entry.running = false
         entry.exitCode = 1
         this.closeEntryLogResources(entry)
+        this.notifyRunningStateChanged()
         entry.resolveExit?.()
         throw spawnError ?? err
       }
@@ -375,10 +428,10 @@ export class EmbeddedProcessRuntime implements ContainerRuntime {
     }
     const graceBudgetMs = timeoutSec <= 10
       ? Math.max(2_000, timeoutSec * 700)
-      : Math.max(5_000, Math.min(20_000, (timeoutSec - 5) * 1000))
+      : Math.max(5_000, Math.min(25_000, (timeoutSec - 5) * 1000))
 
     if (this.writeStdinLine(entry, 'c_shutdown(true)')) {
-      this.appendLogLine(entry, 'stdout', '[embedded] 已向分片发送 c_shutdown(true) 优雅停服指令')
+      this.appendLogLine(entry, 'stdout', `${this.logTag} 已向分片发送 c_shutdown(true) 优雅停服指令`)
     }
 
     await Promise.race([entry.exitPromise, sleepMs(graceBudgetMs)])
@@ -386,10 +439,13 @@ export class EmbeddedProcessRuntime implements ContainerRuntime {
       return
     }
 
-    killProcessGroup(entry.pid, 'SIGTERM')
-    await Promise.race([entry.exitPromise, sleepMs(SIGTERM_WAIT_MS)])
-    if (!entry.running) {
-      return
+    // Windows 不支持 POSIX SIGTERM 优雅信号，超时后直接用 taskkill /T /F 结束进程树。
+    if (process.platform !== 'win32') {
+      killProcessGroup(entry.pid, 'SIGTERM')
+      await Promise.race([entry.exitPromise, sleepMs(SIGTERM_WAIT_MS)])
+      if (!entry.running) {
+        return
+      }
     }
 
     killProcessGroup(entry.pid, 'SIGKILL')
@@ -428,8 +484,10 @@ export class EmbeddedProcessRuntime implements ContainerRuntime {
         throw new Error('分片运行身份已变化，保护清理已取消')
       }
       if (entry.running && entry.exitPromise) {
-        killProcessGroup(entry.pid, 'SIGTERM')
-        await Promise.race([entry.exitPromise, sleepMs(SIGTERM_WAIT_MS)])
+        if (process.platform !== 'win32') {
+          killProcessGroup(entry.pid, 'SIGTERM')
+          await Promise.race([entry.exitPromise, sleepMs(SIGTERM_WAIT_MS)])
+        }
         if (entry.running) {
           killProcessGroup(entry.pid, 'SIGKILL')
           await Promise.race([entry.exitPromise, sleepMs(SIGKILL_WAIT_MS)])
@@ -454,7 +512,7 @@ export class EmbeddedProcessRuntime implements ContainerRuntime {
 
     for (const entry of active) {
       if (this.writeStdinLine(entry, 'c_shutdown(true)')) {
-        this.appendLogLine(entry, 'stdout', '[embedded] 容器即将停止，已发送 c_shutdown(true) 保存存档')
+        this.appendLogLine(entry, 'stdout', `${this.logTag} 容器/面板即将停止，已发送 c_shutdown(true) 保存存档`)
       }
     }
 
@@ -462,12 +520,14 @@ export class EmbeddedProcessRuntime implements ContainerRuntime {
     const waitAll = () => Promise.all(active.map(entry => entry.exitPromise ?? Promise.resolve()))
     await Promise.race([waitAll(), sleepMs(graceMs)])
 
-    const stillRunningAfterGrace = active.filter(entry => entry.running)
-    if (stillRunningAfterGrace.length > 0) {
-      for (const entry of stillRunningAfterGrace) {
-        killProcessGroup(entry.pid, 'SIGTERM')
+    if (process.platform !== 'win32') {
+      const stillRunningAfterGrace = active.filter(entry => entry.running)
+      if (stillRunningAfterGrace.length > 0) {
+        for (const entry of stillRunningAfterGrace) {
+          killProcessGroup(entry.pid, 'SIGTERM')
+        }
+        await Promise.race([waitAll(), sleepMs(Math.min(4_000, Math.max(1_000, totalTimeoutMs - graceMs - 1_000)))])
       }
-      await Promise.race([waitAll(), sleepMs(Math.min(4_000, Math.max(1_000, totalTimeoutMs - graceMs - 1_000)))])
     }
 
     const stillRunningAfterTerm = active.filter(entry => entry.running)
@@ -629,18 +689,20 @@ export class EmbeddedProcessRuntime implements ContainerRuntime {
   }
 
   async hostResources() {
+    const isDesktop = this.options.deploymentKind === 'desktop'
     const effective = readEffectiveMemoryReading()
+    const totalMb = effective.totalMb ?? Math.round(os.totalmem() / (1024 * 1024))
+    const availableMb = effective.availableMb ?? (isDesktop ? Math.round(os.freemem() / (1024 * 1024)) : null)
     const meminfoLines = [
-      effective.totalMb != null ? `MemTotal: ${effective.totalMb * 1024} kB` : '',
-      effective.availableMb != null ? `MemAvailable: ${effective.availableMb * 1024} kB` : '',
+      totalMb != null ? `MemTotal: ${totalMb * 1024} kB` : '',
+      availableMb != null ? `MemAvailable: ${availableMb * 1024} kB` : '',
       effective.swapFreeMb != null ? `SwapFree: ${effective.swapFreeMb * 1024} kB` : '',
       effective.swapTotalMb != null ? `SwapTotal: ${effective.swapTotalMb * 1024} kB` : '',
     ].filter(Boolean).join('\n')
 
-    const isDesktop = this.options.deploymentKind === 'desktop'
     return buildHostResourceSnapshot({
       meminfo: meminfoLines,
-      psi: readText('/proc/pressure/memory'),
+      psi: process.platform === 'linux' ? (readText('/proc/pressure/memory') ?? undefined) : undefined,
       source: isDesktop ? 'desktop-host' : 'embedded-container',
       verified: false,
       reason: isDesktop

@@ -6,14 +6,17 @@ const POWERSHELL_PROBE_TIMEOUT_MS = 1_200
 
 const execFileAsync = promisify(execFile)
 
-export async function execPowerShellAsync(command: string): Promise<string | null> {
+export async function execPowerShellAsync(
+  command: string,
+  timeoutMs = POWERSHELL_PROBE_TIMEOUT_MS,
+): Promise<string | null> {
   try {
     const { stdout } = await execFileAsync(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-Command', command],
       {
         encoding: 'utf8',
-        timeout: POWERSHELL_PROBE_TIMEOUT_MS,
+        timeout: timeoutMs,
         windowsHide: true,
         maxBuffer: EXEC_FILE_MAX_BUFFER,
       },

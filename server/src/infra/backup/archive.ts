@@ -5,7 +5,7 @@ import { ArchiveEntries, type ArchiveExtractLimits } from './archive-entries'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { createGunzip } from 'node:zlib'
+import { createGunzip, createGzip } from 'node:zlib'
 
 /**
  * 备份归档：系统 tar 打包，流式解析器安全解包 tar.gz。
@@ -41,10 +41,127 @@ export interface TarArchiveOptions {
   allowFileChanged?: boolean
 }
 
+/** Windows 下定位系统内置 bsdtar，规避 Git Bash / MSYS tar 把 D:\ 盘符误判成远程主机名。 */
+export function resolveWindowsSystemTarPath(
+  env: NodeJS.ProcessEnv = process.env,
+  existsSync: (targetPath: string) => boolean = fs.existsSync,
+): string | null {
+  const systemRoot = env.SystemRoot?.trim() || env.WINDIR?.trim() || 'C:\\Windows'
+  const candidate = path.win32.join(systemRoot, 'System32', 'tar.exe')
+  return existsSync(candidate) ? candidate : null
+}
+
+function resolveTarExecutable(): string {
+  if (process.platform === 'win32') {
+    return resolveWindowsSystemTarPath() ?? 'tar'
+  }
+  return 'tar'
+}
+
+/** 纯 Node tar-stream + zlib 打包回退，确保无系统 tar.exe 时依然可导出合规 tar.gz。 */
+export async function createTarGzWithTarStream(
+  baseDir: string,
+  entryNames: string[],
+  targetPath: string,
+  signal?: AbortSignal,
+  options?: TarArchiveOptions,
+): Promise<void> {
+  signal?.throwIfAborted()
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true })
+  const pack = tar.pack()
+  const gzip = createGzip()
+  const out = fs.createWriteStream(targetPath)
+  const done = pipeline(pack, gzip, out, { signal })
+
+  const appendEntry = async (absPath: string, relPosixPath: string): Promise<void> => {
+    signal?.throwIfAborted()
+    let lstat: fs.Stats
+    try {
+      lstat = fs.lstatSync(absPath)
+    }
+    catch (error) {
+      if (options?.allowFileChanged && (error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return
+      }
+      throw error
+    }
+    if (lstat.isSymbolicLink()) {
+      return
+    }
+    if (lstat.isDirectory()) {
+      const dirName = relPosixPath.endsWith('/') ? relPosixPath : `${relPosixPath}/`
+      await new Promise<void>((resolve, reject) => {
+        pack.entry({ name: dirName, type: 'directory', mode: lstat.mode & 0o777, mtime: lstat.mtime }, (err) => {
+          if (err) reject(err)
+          else resolve()
+        })
+      })
+      let children: fs.Dirent[]
+      try {
+        children = fs.readdirSync(absPath, { withFileTypes: true })
+      }
+      catch (error) {
+        if (options?.allowFileChanged && (error as NodeJS.ErrnoException).code === 'ENOENT') {
+          return
+        }
+        throw error
+      }
+      for (const child of children) {
+        await appendEntry(path.join(absPath, child.name), `${relPosixPath}/${child.name}`)
+      }
+      return
+    }
+    if (lstat.isFile()) {
+      let data: Buffer
+      try {
+        data = fs.readFileSync(absPath)
+      }
+      catch (error) {
+        if (options?.allowFileChanged && (error as NodeJS.ErrnoException).code === 'ENOENT') {
+          return
+        }
+        throw error
+      }
+      await new Promise<void>((resolve, reject) => {
+        pack.entry({
+          name: relPosixPath,
+          type: 'file',
+          size: data.length,
+          mode: lstat.mode & 0o777,
+          mtime: lstat.mtime,
+        }, data, (err) => {
+          if (err) reject(err)
+          else resolve()
+        })
+      })
+    }
+  }
+
+  try {
+    for (const rawName of entryNames) {
+      const cleanName = rawName.replace(/^[\\/]+/, '')
+      if (!cleanName) {
+        continue
+      }
+      await appendEntry(path.join(baseDir, cleanName), cleanName.split(path.sep).join('/'))
+    }
+    pack.finalize()
+    await done
+  }
+  catch (error) {
+    pack.destroy(error instanceof Error ? error : new Error(String(error)))
+    fs.rmSync(targetPath, { force: true })
+    throw error
+  }
+}
+
+class TarUnavailableError extends Error {}
+
 function runTar(args: string[], signal?: AbortSignal, options?: TarArchiveOptions): Promise<void> {
   signal?.throwIfAborted()
   return new Promise((resolve, reject) => {
-    const child = spawn('tar', args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
+    const tarExe = resolveTarExecutable()
+    const child = spawn(tarExe, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
     let stderrText = ''
     child.stderr?.on('data', (chunk: Buffer) => {
       if (stderrText.length < TAR_STDERR_MAX_BYTES) {
@@ -59,7 +176,7 @@ function runTar(args: string[], signal?: AbortSignal, options?: TarArchiveOption
     signal?.addEventListener('abort', cancel, { once: true })
     if (signal?.aborted) cancel()
     child.on('error', (error) => {
-      reject(new Error(`tar 命令不可用: ${error.message}`))
+      reject(new TarUnavailableError(`tar 命令不可用: ${error.message}`))
     })
     child.on('close', (code) => {
       signal?.removeEventListener('abort', cancel)
@@ -88,7 +205,20 @@ export async function createDirectoryArchive(
   fs.mkdirSync(path.dirname(targetPath), { recursive: true })
   const parent = path.dirname(sourceDir)
   const base = path.basename(sourceDir)
-  await runTar(['-czf', targetPath, '-C', parent, base], signal, options)
+  if (process.platform === 'win32' && !resolveWindowsSystemTarPath()) {
+    await createTarGzWithTarStream(parent, [base], targetPath, signal, options)
+    return
+  }
+  try {
+    await runTar(['-czf', targetPath, '-C', parent, base], signal, options)
+  }
+  catch (error) {
+    if (process.platform === 'win32' && error instanceof TarUnavailableError) {
+      await createTarGzWithTarStream(parent, [base], targetPath, signal, options)
+      return
+    }
+    throw error
+  }
 }
 
 /** tar.gz 与 ZIP 共用路径、类型和资源限制。 */
@@ -100,7 +230,20 @@ export const DEFAULT_TAR_EXTRACT_LIMITS: TarExtractLimits = {
 
 export async function createArchiveFromEntries(root: string, names: string[], targetPath: string): Promise<void> {
   fs.mkdirSync(path.dirname(targetPath), { recursive: true })
-  await runTar(['-czf', targetPath, '-C', root, '--', ...names])
+  if (process.platform === 'win32' && !resolveWindowsSystemTarPath()) {
+    await createTarGzWithTarStream(root, names, targetPath)
+    return
+  }
+  try {
+    await runTar(['-czf', targetPath, '-C', root, '--', ...names])
+  }
+  catch (error) {
+    if (process.platform === 'win32' && error instanceof TarUnavailableError) {
+      await createTarGzWithTarStream(root, names, targetPath)
+      return
+    }
+    throw error
+  }
 }
 
 /** 先流式体检，再逐条目落盘；不把不可信路径或类型交给系统 tar。 */

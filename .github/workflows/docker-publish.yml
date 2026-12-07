@@ -251,6 +251,53 @@ jobs:
             done
           done
 
+  mirror-cn-registry:
+    name: Mirror image to CN registry (optional)
+    needs: promote-images
+    if: ${{ vars.CN_REGISTRY_IMAGE != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check registry credentials
+        id: check_creds
+        shell: bash
+        env:
+          CN_USERNAME: ${{ secrets.CN_REGISTRY_USERNAME }}
+          CN_PASSWORD: ${{ secrets.CN_REGISTRY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${CN_USERNAME}" || -z "${CN_PASSWORD}" ]]; then
+            echo "CN_REGISTRY_USERNAME / CN_REGISTRY_PASSWORD not configured; skipping CN mirror sync."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Log in to CN registry
+        if: steps.check_creds.outputs.enabled == 'true'
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ${{ vars.CN_REGISTRY_HOST || 'registry.cn-hangzhou.aliyuncs.com' }}
+          username: ${{ secrets.CN_REGISTRY_USERNAME }}
+          password: ${{ secrets.CN_REGISTRY_PASSWORD }}
+
+      - name: Push tag and latest to CN registry
+        if: steps.check_creds.outputs.enabled == 'true'
+        shell: bash
+        env:
+          SRC_IMAGE: ${{ env.IMAGE_PREFIX }}/bubblesharkpanel:${{ github.ref_name }}
+          CN_IMAGE: ${{ vars.CN_REGISTRY_IMAGE }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          docker pull "${SRC_IMAGE}"
+          docker tag "${SRC_IMAGE}" "${CN_IMAGE}:${TAG}"
+          docker push "${CN_IMAGE}:${TAG}"
+          if [[ "${TAG}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            docker tag "${SRC_IMAGE}" "${CN_IMAGE}:latest"
+            docker push "${CN_IMAGE}:latest"
+          fi
+
   release:
     name: Create GitHub Release
     needs: promote-images
@@ -344,6 +391,7 @@ jobs:
           set -euo pipefail
           cp scripts/install.linux.sh "install-${GITHUB_REF_NAME}.sh"
           sha256sum "install-${GITHUB_REF_NAME}.sh" > "install-${GITHUB_REF_NAME}.sh.sha256"
+          sha256sum docker-compose.nas.yml > docker-compose.nas.yml.sha256
       - name: Prepare release notes
         shell: bash
         run: |
@@ -375,6 +423,8 @@ jobs:
             bubblesharkpanel-*-docker-image.tar.gz.sha256
             install-*.sh
             install-*.sh.sha256
+            docker-compose.nas.yml
+            docker-compose.nas.yml.sha256
           body_path: release-notes.md
 
   notify-nexus:

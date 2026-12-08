@@ -10,16 +10,9 @@ const remoteUrl = ref('')
 const addError = ref('')
 const adding = ref(false)
 const restarting = ref(false)
+const checkingUpdate = ref(false)
 
 let unsubscribe: (() => void) | null = null
-
-const activeWorkspaceLabel = computed(() => {
-  if (!state.value || state.value.activeWorkspaceId === 'local') {
-    return '本机主机'
-  }
-  const found = state.value.remoteWorkspaces.find(w => w.id === state.value?.activeWorkspaceId)
-  return found?.name || '远程服务器'
-})
 
 const isLocalWorkspace = computed(() => !state.value || state.value.activeWorkspaceId === 'local')
 
@@ -106,8 +99,15 @@ async function handleInstallUpdate() {
   await window.bspShell.installUpdate()
 }
 
-function getWorkspaceInitial(name: string): string {
-  return name.trim().slice(0, 1).toUpperCase() || 'R'
+async function handleCheckForUpdates() {
+  if (checkingUpdate.value) return
+  checkingUpdate.value = true
+  try {
+    await window.bspShell.checkForUpdates()
+  }
+  finally {
+    checkingUpdate.value = false
+  }
 }
 </script>
 
@@ -115,17 +115,63 @@ function getWorkspaceInitial(name: string): string {
   <div class="shell-root">
     <!-- 顶部 40px 无边框标题栏 -->
     <header class="titlebar">
-      <div class="titlebar-brand">
-        <span class="flame-dot" />
-        <span class="brand-name">BubbleSharkPanel</span>
-        <span class="workspace-pill">{{ activeWorkspaceLabel }}</span>
+      <div class="titlebar-left">
+        <div class="titlebar-brand">
+          <span class="flame-dot" />
+          <span class="brand-name">BubbleSharkPanel</span>
+        </div>
+
+        <nav class="workspace-capsules" aria-label="工作区切换">
+          <button
+            class="capsule-btn"
+            :class="{ active: isLocalWorkspace }"
+            type="button"
+            title="本机电脑桌面服务端"
+            @click="selectWorkspace('local')"
+          >
+            本机电脑
+          </button>
+
+          <div
+            v-for="remote in state?.remoteWorkspaces ?? []"
+            :key="remote.id"
+            class="capsule-remote-wrap"
+          >
+            <button
+              class="capsule-btn capsule-remote-btn"
+              :class="{ active: state?.activeWorkspaceId === remote.id }"
+              type="button"
+              :title="`${remote.name} (${remote.url})`"
+              @click="selectWorkspace(remote.id)"
+            >
+              <span class="capsule-label">{{ remote.name }}</span>
+            </button>
+            <button
+              class="capsule-remove"
+              type="button"
+              title="移除此远程服务器"
+              @click.stop="removeRemote(remote.id)"
+            >
+              ×
+            </button>
+          </div>
+
+          <button
+            class="capsule-add"
+            type="button"
+            title="连接远程 Linux / NAS 面板"
+            @click="openAddModal"
+          >
+            +
+          </button>
+        </nav>
+      </div>
+
+      <div class="titlebar-actions">
         <span v-if="state?.runningInstanceCount" class="running-pill">
           <span class="running-dot" />
           {{ state.runningInstanceCount }} 个世界运行中
         </span>
-      </div>
-
-      <div class="titlebar-actions">
         <button
           v-if="state?.updateStatus.updateAvailable"
           class="update-badge-btn"
@@ -134,6 +180,16 @@ function getWorkspaceInitial(name: string): string {
           @click="handleInstallUpdate"
         >
           新版本 {{ state.updateStatus.latestVersion || '' }}
+        </button>
+        <button
+          v-else
+          class="version-btn"
+          type="button"
+          :disabled="checkingUpdate"
+          title="检查桌面端更新"
+          @click="handleCheckForUpdates"
+        >
+          v{{ state?.version || '1.1.0' }}
         </button>
         <button
           class="icon-btn"
@@ -171,55 +227,6 @@ function getWorkspaceInitial(name: string): string {
     </header>
 
     <div class="shell-body">
-      <!-- 左侧 56px 工作区切换栏 -->
-      <aside class="workspace-rail">
-        <div class="rail-list">
-          <button
-            class="rail-item"
-            :class="{ active: isLocalWorkspace }"
-            type="button"
-            title="本机桌面服务端"
-            @click="selectWorkspace('local')"
-          >
-            <span class="rail-icon">本机</span>
-            <span v-if="state?.runningInstanceCount" class="rail-badge">{{ state.runningInstanceCount }}</span>
-          </button>
-
-          <div
-            v-for="remote in state?.remoteWorkspaces ?? []"
-            :key="remote.id"
-            class="rail-remote-wrap"
-          >
-            <button
-              class="rail-item"
-              :class="{ active: state?.activeWorkspaceId === remote.id }"
-              type="button"
-              :title="`${remote.name} (${remote.url})`"
-              @click="selectWorkspace(remote.id)"
-            >
-              <span class="rail-icon">{{ getWorkspaceInitial(remote.name) }}</span>
-            </button>
-            <button
-              class="rail-remove"
-              type="button"
-              title="移除此远程服务器"
-              @click.stop="removeRemote(remote.id)"
-            >
-              ×
-            </button>
-          </div>
-        </div>
-
-        <button
-          class="rail-add"
-          type="button"
-          title="连接远程 Linux / NAS 面板"
-          @click="openAddModal"
-        >
-          +
-        </button>
-      </aside>
-
       <!-- 内容主区域：正常时由 WebContentsView 覆盖；启动中/错误/弹窗时由底板承载 -->
       <main class="stage">
         <div v-if="isLocalWorkspace && state?.backend.phase !== 'ready'" class="status-panel">
@@ -290,25 +297,35 @@ function getWorkspaceInitial(name: string): string {
   flex-direction: column;
   width: 100%;
   height: 100%;
-  background: #161412;
+  background: #141210;
 }
 
 .titlebar {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   height: 40px;
-  padding: 0 8px 0 14px;
-  background: #1d1a17;
-  border-bottom: 1px solid #2b2621;
+  padding: 0 8px 0 12px;
+  background: #1b1714;
+  border-bottom: 1px solid #2b251f;
   -webkit-app-region: drag;
+  user-select: none;
+}
+
+.titlebar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
 }
 
 .titlebar-brand {
   display: flex;
   align-items: center;
-  gap: 10px;
-  font-size: 13px;
+  gap: 8px;
+  font-size: 12px;
+  flex-shrink: 0;
 }
 
 .flame-dot {
@@ -316,7 +333,7 @@ function getWorkspaceInitial(name: string): string {
   height: 10px;
   border-radius: 50%;
   background: #e8923a;
-  box-shadow: 0 0 8px rgba(232, 146, 58, 0.7);
+  box-shadow: 0 0 8px rgba(232, 146, 58, 0.75);
 }
 
 .brand-name {
@@ -325,23 +342,124 @@ function getWorkspaceInitial(name: string): string {
   color: #f6efe8;
 }
 
-.workspace-pill {
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: #2a241f;
-  color: #e8923a;
+.workspace-capsules {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 52vw;
+  padding: 2px;
+  border: 1px solid #2c251f;
+  border-radius: 8px;
+  background: #13100e;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-app-region: no-drag;
+}
+
+.workspace-capsules::-webkit-scrollbar {
+  display: none;
+}
+
+.capsule-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #aba095;
   font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.capsule-btn:hover {
+  color: #f3ede6;
+}
+
+.capsule-btn.active {
+  background: rgba(232, 146, 58, 0.2);
+  color: #f5b36b;
+  font-weight: 600;
+}
+
+.capsule-remote-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.capsule-remote-btn {
+  padding-right: 18px;
+}
+
+.capsule-label {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.capsule-remove {
+  position: absolute;
+  top: 50%;
+  right: 3px;
+  transform: translateY(-50%);
+  width: 14px;
+  height: 14px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: #8f8479;
+  font-size: 11px;
+  line-height: 14px;
+  padding: 0;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s, background-color 0.15s, color 0.15s;
+}
+
+.capsule-remote-wrap:hover .capsule-remove,
+.capsule-remove:focus-visible {
+  opacity: 1;
+}
+
+.capsule-remove:hover {
+  background: #c74747;
+  color: #fff;
+}
+
+.capsule-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #8f8479;
+  font-size: 14px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.capsule-add:hover {
+  color: #f5b36b;
+  background: rgba(232, 146, 58, 0.12);
 }
 
 .running-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 8px;
+  padding: 2px 10px;
   border-radius: 999px;
-  background: rgba(74, 173, 108, 0.16);
+  background: rgba(71, 181, 107, 0.16);
   color: #82d99d;
   font-size: 12px;
+  white-space: nowrap;
 }
 
 .running-dot {
@@ -355,7 +473,29 @@ function getWorkspaceInitial(name: string): string {
   display: flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
   -webkit-app-region: no-drag;
+}
+
+.version-btn {
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #aba095;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.version-btn:hover:not(:disabled) {
+  background: #2a241f;
+  color: #f3ede6;
+}
+
+.version-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
 }
 
 .update-badge-btn {
@@ -401,114 +541,13 @@ function getWorkspaceInitial(name: string): string {
   min-height: 0;
 }
 
-.workspace-rail {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: space-between;
-  width: 56px;
-  padding: 10px 0 12px;
-  background: #1a1714;
-  border-right: 1px solid #2b2621;
-}
-
-.rail-list {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  overflow-y: auto;
-}
-
-.rail-remote-wrap {
-  position: relative;
-}
-
-.rail-remote-wrap:hover .rail-remove {
-  opacity: 1;
-}
-
-.rail-remove {
-  position: absolute;
-  top: -4px;
-  right: -4px;
-  width: 16px;
-  height: 16px;
-  border: none;
-  border-radius: 50%;
-  background: #463a31;
-  color: #f3ede6;
-  font-size: 11px;
-  line-height: 16px;
-  padding: 0;
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.15s;
-}
-
-.rail-remove:hover {
-  background: #c74747;
-}
-
-.rail-item,
-.rail-add {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  border: 1px solid #302a24;
-  border-radius: 10px;
-  background: #231f1b;
-  color: #c8beb2;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.15s;
-}
-
-.rail-item:hover,
-.rail-add:hover {
-  border-color: #e8923a;
-  color: #fff;
-}
-
-.rail-item.active {
-  border-color: #e8923a;
-  background: rgba(232, 146, 58, 0.18);
-  color: #f5b36b;
-}
-
-.rail-badge {
-  position: absolute;
-  right: -4px;
-  bottom: -4px;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: #47b56b;
-  color: #0e1a11;
-  font-size: 10px;
-  line-height: 16px;
-  text-align: center;
-}
-
-.rail-add {
-  font-size: 20px;
-  font-weight: 400;
-  border-style: dashed;
-}
-
 .stage {
   position: relative;
   flex: 1;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: radial-gradient(circle at 50% 35%, #221c17 0%, #161412 70%);
+  background: radial-gradient(circle at 50% 35%, #221c17 0%, #141210 70%);
 }
 
 .status-panel {

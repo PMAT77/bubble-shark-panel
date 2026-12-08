@@ -440,7 +440,7 @@ watch(() => props.show, (visible) => {
 
 .importer-label {
   font-size: 12px;
-  color: #909090;
+  color: oklch(var(--muted-foreground));
   flex-shrink: 0;
 }
 
@@ -456,13 +456,13 @@ watch(() => props.show, (visible) => {
 
 .importer-file-name {
   font-size: 12px;
-  color: #606070;
+  color: oklch(var(--foreground));
   word-break: break-all;
 }
 
 .importer-hint {
   font-size: 12px;
-  color: #b8b8c0;
+  color: oklch(var(--muted-foreground));
 }
 
 .importer-candidate {
@@ -470,8 +470,9 @@ watch(() => props.show, (visible) => {
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
-  border: 1px solid var(--custom-border-color, #efeff5);
+  border: 1px solid oklch(var(--border));
   border-radius: 6px;
+  background: oklch(var(--secondary));
 }
 
 .importer-candidate-row {
@@ -490,7 +491,7 @@ watch(() => props.show, (visible) => {
 
 .importer-warn {
   font-size: 12px;
-  color: #d48806;
+  color: var(--n-warning-color, #f0a020);
 }
 
 .importer-result {

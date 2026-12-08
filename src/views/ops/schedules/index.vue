@@ -17,11 +17,23 @@ defineOptions({
   name: 'OpsSchedules',
 })
 
+const props = withDefaults(defineProps<{
+  lockedInstanceId?: string
+  hideDbSnapshots?: boolean
+  embedded?: boolean
+}>(), {
+  lockedInstanceId: undefined,
+  hideDbSnapshots: false,
+  embedded: false,
+})
+
 const dialog = useDialog()
 const appSettingsStore = useAppSettingsStore()
 const route = useRoute()
 const router = useRouter()
 
+const effectiveLockedInstanceId = computed(() => props.lockedInstanceId?.trim() || '')
+const isInstanceLocked = computed(() => Boolean(effectiveLockedInstanceId.value))
 const rows = ref<ScheduleTaskItem[]>([])
 const instances = ref<InstanceSummaryItem[]>([])
 const isMobileMode = computed(() => appSettingsStore.mode === 'mobile')
@@ -90,24 +102,42 @@ function focusTaskFromQuery() {
     return
   }
   highlightTaskRow(taskId)
-  void router.replace({ path: route.path, query: {} })
+  const nextQuery = { ...route.query }
+  delete nextQuery.taskId
+  void router.replace({ path: route.path, query: nextQuery })
 }
 
 function scheduleRowClassName(row: ScheduleTaskItem): string {
   return row.id === highlightedTaskId.value ? 'schedule-row-highlight' : ''
 }
 
+function filterLoadedSchedules(list: ScheduleTaskItem[]): ScheduleTaskItem[] {
+  return list.filter((item) => {
+    if (props.hideDbSnapshots && item.kind === 'db_snapshot') {
+      return false
+    }
+    if (effectiveLockedInstanceId.value && item.instanceId !== effectiveLockedInstanceId.value) {
+      return false
+    }
+    return true
+  })
+}
+
 function triggerLoad() {
   if (!active || document.visibilityState === 'hidden' || !hasPermission('schedule:read')) return
   runPoller.stop()
+  const targetInstanceId = effectiveLockedInstanceId.value || undefined
   // 列表就绪后再定位（行必须已经渲染才能滚动）
   void loadLatest(async (signal) => {
     const [scheduleResponse, instanceResponse] = await Promise.all([
-      apiSchedule.getScheduleList(undefined, { signal }),
+      apiSchedule.getScheduleList(targetInstanceId, { signal }),
       apiInstance.getInstanceOptions(undefined, { signal }).catch(() => ({ data: [] as InstanceSummaryItem[] })),
     ])
     signal.throwIfAborted()
-    return { rows: scheduleResponse.data ?? [], instances: instanceResponse.data ?? [] }
+    return {
+      rows: filterLoadedSchedules(scheduleResponse.data ?? []),
+      instances: instanceResponse.data ?? [],
+    }
   }).then((result) => {
     if (!result || !active || document.visibilityState === 'hidden') return
     rows.value = result.rows
@@ -119,9 +149,10 @@ function triggerLoad() {
 /** 存在执行中的任务时按 5s 刷新列表，让「执行中」自动滚动到终态 */
 const hasRunningTask = computed(() => rows.value.some(row => row.lastRunStatus === 'running'))
 const runPoller = usePollingTask(async (signal) => {
-  const response = await apiSchedule.getScheduleList(undefined, { signal })
+  const targetInstanceId = effectiveLockedInstanceId.value || undefined
+  const response = await apiSchedule.getScheduleList(targetInstanceId, { signal })
   signal.throwIfAborted()
-  rows.value = response.data ?? []
+  rows.value = filterLoadedSchedules(response.data ?? [])
 }, { intervalMs: 5000, immediate: false, pauseWhenHidden: true })
 
 function syncRunPoller() {
@@ -170,6 +201,11 @@ watch(() => hasPermission('schedule:read'), (allowed) => {
   }
 }, { flush: 'sync' })
 
+watch(effectiveLockedInstanceId, () => {
+  rows.value = []
+  triggerLoad()
+})
+
 // 已在计划任务页时再次点击通知（路由不变化）也要重新定位
 watch(() => route.query.taskId, (taskId) => {
   if (typeof taskId === 'string' && taskId) {
@@ -215,12 +251,18 @@ function formatTsToHHmm(ts: number): string {
   return hour + ':' + minute
 }
 
-const kindOptions: SelectOption[] = [
+const baseKindOptions: SelectOption[] = [
   { label: '定时备份（实例存档）', value: 'backup' },
   { label: '定时重启', value: 'restart' },
   { label: '定时更新', value: 'update' },
   { label: '面板数据库快照（全局）', value: 'db_snapshot' },
 ]
+
+const kindOptions = computed<SelectOption[]>(() =>
+  props.hideDbSnapshots || isInstanceLocked.value
+    ? baseKindOptions.filter(opt => opt.value !== 'db_snapshot')
+    : baseKindOptions,
+)
 
 const scheduleTypeOptions: SelectOption[] = [
   { label: '每日固定时刻', value: 'daily' },
@@ -239,7 +281,7 @@ const editorRules: FormRules = {
 function openCreateDialog() {
   editorIsEdit.value = false
   editorTaskId.value = ''
-  editorInstanceId.value = instances.value[0]?.id ?? null
+  editorInstanceId.value = effectiveLockedInstanceId.value || instances.value[0]?.id || null
   editorKind.value = 'backup'
   editorScheduleType.value = 'daily'
   editorScheduleTimezone.value = 'beijing'
@@ -400,12 +442,14 @@ const columns = computed<DataTableColumns<ScheduleTaskItem>>(() => {
       width: 110,
       render: row => h(NTag, { type: kindMeta[row.kind].type, size: 'small', bordered: false }, { default: () => kindMeta[row.kind].label }),
     },
-    {
-      title: '目标',
-      key: 'instanceId',
-      minWidth: 140,
-      render: row => instanceName(row.instanceId),
-    },
+    ...(isInstanceLocked.value
+      ? []
+      : [{
+          title: '目标',
+          key: 'instanceId',
+          minWidth: 140,
+          render: (row: ScheduleTaskItem) => instanceName(row.instanceId),
+        }]),
     {
       title: '调度',
       key: 'schedule',
@@ -486,8 +530,8 @@ const columns = computed<DataTableColumns<ScheduleTaskItem>>(() => {
 </script>
 
 <template>
-  <FaPageMain class="gap-4" main-class="flex flex-col gap-4">
-    <div>
+  <FaPageMain :class="['gap-4', { '!m-0': embedded }]" main-class="flex flex-col gap-4">
+    <div v-if="!embedded">
       <h1 class="m-0 text-lg font-semibold">
         计划任务
       </h1>
@@ -506,7 +550,7 @@ const columns = computed<DataTableColumns<ScheduleTaskItem>>(() => {
       :columns="columns"
       :data="rows"
       :loading="loading"
-      :scroll-x="isMobileMode ? 1100 : undefined"
+      :scroll-x="isMobileMode ? 1100 : (isInstanceLocked ? 900 : 1040)"
       :pagination="false"
       :row-class-name="scheduleRowClassName"
       size="small"
@@ -536,7 +580,7 @@ const columns = computed<DataTableColumns<ScheduleTaskItem>>(() => {
           <NSelect
             v-model:value="editorInstanceId"
             :options="instanceOptions"
-            :disabled="editorIsEdit"
+            :disabled="editorIsEdit || isInstanceLocked"
             filterable
             placeholder="选择实例"
           />

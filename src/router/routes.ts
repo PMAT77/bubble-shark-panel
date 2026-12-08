@@ -1,6 +1,7 @@
 import type { RouteRecordMainRaw } from '@fantastic-admin/types'
 import type { RouteRecordRaw } from 'vue-router'
 import pinia from '@/store'
+import { DESKTOP_PATHS, DESKTOP_ROUTE_NAMES } from '@/views/desktop/desktop-routes'
 import { FRONTEND_ROUTE_PATHS } from '../../shared/constants/frontend-routes'
 
 /** 旧路径重定向（书签/外链兼容） */
@@ -56,20 +57,122 @@ const constantRoutes: RouteRecordRaw[] = [
     },
   },
   {
-    path: '/desktop/gallery',
-    name: 'desktopGallery',
-    component: () => import('@/views/desktop/WorldGallery.vue'),
+    path: DESKTOP_PATHS.entry,
+    name: DESKTOP_ROUTE_NAMES.entry,
+    component: () => import('@/views/desktop/DesktopEntryRedirect.vue'),
     meta: {
-      title: '世界画廊',
+      title: '桌面工作台',
     },
   },
   {
-    path: '/desktop/setup',
-    name: 'desktopSetup',
+    path: DESKTOP_PATHS.setup,
+    name: DESKTOP_ROUTE_NAMES.setup,
     component: () => import('@/views/desktop/SetupWizard.vue'),
     meta: {
       title: '初始化向导',
     },
+  },
+  {
+    path: DESKTOP_PATHS.entry,
+    name: DESKTOP_ROUTE_NAMES.workbench,
+    redirect: DESKTOP_PATHS.entry,
+    component: () => import('@/views/desktop/DesktopWorkbenchLayout.vue'),
+    meta: {
+      title: '桌面工作台',
+    },
+    children: [
+      {
+        path: 'gallery',
+        name: DESKTOP_ROUTE_NAMES.gallery,
+        component: () => import('@/views/desktop/WorldGallery.vue'),
+        meta: {
+          title: '全部世界总览',
+        },
+      },
+      {
+        path: 'settings',
+        name: DESKTOP_ROUTE_NAMES.settings,
+        component: () => import('@/views/desktop/DesktopSettings.vue'),
+        meta: {
+          title: '桌面设置',
+        },
+      },
+      {
+        path: 'world/:instanceId',
+        name: DESKTOP_ROUTE_NAMES.worldRoot,
+        redirect: to => ({
+          name: DESKTOP_ROUTE_NAMES.worldOverview,
+          params: { instanceId: String(to.params.instanceId ?? '') },
+        }),
+        meta: {
+          title: '世界工作台',
+        },
+      },
+      {
+        path: 'world/:instanceId/overview',
+        name: DESKTOP_ROUTE_NAMES.worldOverview,
+        component: () => import('@/views/node/instance/detail.vue'),
+        meta: {
+          title: '世界概览',
+        },
+      },
+      {
+        path: 'world/:instanceId/worlds',
+        name: DESKTOP_ROUTE_NAMES.worldSettings,
+        component: () => import('@/views/games/dst/shard/settings.vue'),
+        meta: {
+          title: '世界与地形',
+        },
+      },
+      {
+        path: 'world/:instanceId/room',
+        name: DESKTOP_ROUTE_NAMES.worldRoom,
+        component: () => import('@/views/games/dst/cluster/settings.vue'),
+        meta: {
+          title: '房间设置',
+        },
+      },
+      {
+        path: 'world/:instanceId/mods',
+        name: DESKTOP_ROUTE_NAMES.worldMods,
+        component: () => import('@/views/games/dst/mod/index.vue'),
+        meta: {
+          title: '模组管理',
+        },
+      },
+      {
+        path: 'world/:instanceId/mods/:workshopId',
+        name: DESKTOP_ROUTE_NAMES.worldModDetail,
+        component: () => import('@/views/games/dst/mod/detail.vue'),
+        meta: {
+          title: 'Mod 详情',
+        },
+      },
+      {
+        path: 'world/:instanceId/players',
+        name: DESKTOP_ROUTE_NAMES.worldPlayers,
+        component: () => import('@/views/games/dst/player/manage.vue'),
+        meta: {
+          title: '玩家管理',
+        },
+      },
+      {
+        path: 'world/:instanceId/console',
+        name: DESKTOP_ROUTE_NAMES.worldConsole,
+        component: () => import('@/views/node/instance/console.vue'),
+        meta: {
+          title: '实时控制台',
+        },
+      },
+      {
+        path: 'world/:instanceId/backups',
+        name: DESKTOP_ROUTE_NAMES.worldBackups,
+        component: () => import('@/views/desktop/DesktopBackupsTab.vue'),
+        meta: {
+          title: '备份与定时',
+        },
+      },
+    ],
   },
   {
     path: '/:all(.*)*',

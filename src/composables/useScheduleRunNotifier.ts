@@ -5,7 +5,7 @@ import { h, onMounted, ref, watch } from 'vue'
 import apiInstance from '@/api/modules/instance'
 import apiSchedule from '@/api/modules/schedule'
 import { consumeScheduleNoticeSuppression, createScheduleRunNoticeTracker, defaultScheduleTargetName } from '@/views/ops/schedules/scheduleRunNotification'
-import { FRONTEND_ROUTE_PATHS } from '../../shared/constants/frontend-routes'
+import { routeToOpsSchedules } from '@/navigation/game-routes'
 import { usePollingTask } from './usePollingTask'
 
 /** 可见标签页每 30 秒查询一次，隐藏期间暂停，返回时立即查询。 */
@@ -62,10 +62,7 @@ export function useScheduleRunNotifier(): void {
 
   function showNotice(notice: ScheduleTriggerNotice): void {
     // 带上 taskId：计划任务列表据此滚动并高亮对应的那条任务
-    const target = router.resolve({
-      path: FRONTEND_ROUTE_PATHS.opsSchedules,
-      query: { taskId: notice.taskId },
-    })
+    const target = router.resolve(routeToOpsSchedules(notice.instanceId, { taskId: notice.taskId }))
     const options = {
       title: notice.title,
       content: notice.content,

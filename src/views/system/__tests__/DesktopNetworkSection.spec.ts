@@ -59,6 +59,8 @@ describe('DesktopNetworkSection.vue', () => {
       restartBackend: restartBackendMock,
       checkAppUpdate: vi.fn(),
       downloadAndInstallUpdate: vi.fn(),
+      getDesktopPreferences: vi.fn(),
+      updateDesktopPreferences: vi.fn(),
     }
   })
 

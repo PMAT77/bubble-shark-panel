@@ -107,4 +107,48 @@ describe('desktop config-store', () => {
     })
     expect(validateRemoteWorkspaceUrl('javascript:alert(1)').ok).toBe(false)
   })
+
+  it('persists defaultWorldRoot and lastActiveInstanceId without altering dataRoot', () => {
+    const appRoot = makeTempDir()
+    const legacyConfig = {
+      version: 1,
+      dataRoot: 'D:\\BubbleSharkData',
+      followSystemProxy: true,
+      minimizeToTray: true,
+      autoLaunch: false,
+      activeWorkspaceId: 'local',
+      remoteWorkspaces: [],
+      trustedCerts: {},
+    }
+    fs.writeFileSync(path.join(appRoot, 'desktop-config.json'), JSON.stringify(legacyConfig), 'utf8')
+
+    const store = new DesktopConfigStore({ appRoot, isPortable: false })
+    expect(store.getPreferences()).toEqual({
+      dataRoot: 'D:\\BubbleSharkData',
+      defaultWorldRoot: path.join('D:\\BubbleSharkData', 'instances'),
+      lastActiveInstanceId: null,
+      minimizeToTray: true,
+      followSystemProxy: true,
+    })
+
+    const updated = store.updatePreferences({
+      defaultWorldRoot: 'E:\\DSTWorlds',
+      lastActiveInstanceId: 'inst-2',
+      minimizeToTray: false,
+      followSystemProxy: false,
+    })
+    expect(updated).toEqual({
+      dataRoot: 'D:\\BubbleSharkData',
+      defaultWorldRoot: 'E:\\DSTWorlds',
+      lastActiveInstanceId: 'inst-2',
+      minimizeToTray: false,
+      followSystemProxy: false,
+    })
+
+    const reloaded = new DesktopConfigStore({ appRoot, isPortable: false })
+    expect(reloaded.getPreferences()).toEqual(updated)
+
+    expect(() => store.updatePreferences({ defaultWorldRoot: 'D:\\中文世界' })).toThrow(/中文、空格/)
+    expect(() => store.updatePreferences({ defaultWorldRoot: 'E:\\' })).toThrow(/磁盘根目录/)
+  })
 })

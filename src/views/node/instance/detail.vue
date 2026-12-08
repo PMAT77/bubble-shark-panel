@@ -10,6 +10,7 @@ import { apiErrorMessage } from '@/utils/apiErrorMessage'
 import { NButton, NSpin, NTabPane, NTabs } from 'naive-ui'
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { routeToNodeInstance } from '@/navigation/game-routes'
+import { isDesktopRouteName, isInstanceDetailRouteName } from '@/views/desktop/desktop-routes'
 import { isInstanceWorldReady } from './startupPresentation'
 import { useInstanceStartup } from './composables/useInstanceStartup'
 import { planInstanceDetailRequests } from './detailRequestPermissions'
@@ -104,7 +105,8 @@ let pollTimer: ReturnType<typeof setInterval> | undefined
  * 否则后台轮询会把停在别的页面上的用户强行拉回实例管理列表。
  */
 let pageActive = true
-const isDetailRouteActive = computed(() => route.name === 'nodeInstanceDetail')
+const isDesktopEmbedded = computed(() => isDesktopRouteName(route.name))
+const isDetailRouteActive = computed(() => isInstanceDetailRouteName(route.name))
 
 function ownsCurrentPage() {
   return pageActive && isDetailRouteActive.value
@@ -255,7 +257,7 @@ watch(instanceId, () => {
  * 路由变化是唯一不会漏的信号：当前路由不再是本页，立刻停掉轮询。
  */
 watch(() => route.name, (name) => {
-  if (name !== 'nodeInstanceDetail') {
+  if (!isInstanceDetailRouteName(name)) {
     pageActive = false
     stopPolling()
   }
@@ -285,8 +287,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <FaPageMain main-class="!p-3 sm:!p-5" class="instance-detail-page">
-    <template #title>
+  <FaPageMain main-class="!p-3 sm:!p-5" :class="['instance-detail-page', { '!m-0': isDesktopEmbedded }]">
+    <template v-if="!isDesktopEmbedded" #title>
       <div class="flex flex-wrap items-center gap-3">
         <NButton size="small" quaternary aria-label="返回实例列表" @click="goBack">
           <template #icon><FaIcon name="i-lucide:arrow-left" /></template>
@@ -303,6 +305,12 @@ onBeforeUnmount(() => {
     <div v-else-if="instance" :key="instance.id" class="min-w-0 space-y-4">
       <InstanceControlCard :instance="instance" @refreshed="() => loadDetail({ silent: true })" />
       <NTabs :value="activeTab" type="line" @update:value="changeTab">
+        <template v-if="isDesktopEmbedded" #suffix>
+          <NButton size="small" quaternary :loading="loading" @click="() => loadDetail()">
+            <template #icon><FaIcon name="i-lucide:refresh-cw" /></template>
+            刷新
+          </NButton>
+        </template>
         <NTabPane name="overview" tab="概览" display-directive="show:lazy" :tab-props="keyboardTabProps(activeTab === 'overview')">
           <div class="min-w-0 space-y-4">
             <RoomOverviewCard v-if="instanceSupportsDstRoom(instance)" :instance="instance" :cluster="cluster"

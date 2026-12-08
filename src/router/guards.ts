@@ -4,6 +4,7 @@ import { useNProgress } from '@vueuse/integrations/useNProgress'
 import { warnKeepAliveComponentNameMissing } from 'virtual:fantastic-admin/turbo-console'
 import { ensureDynamicRoutes } from './ensure-dynamic-routes'
 import { isDesktopShell } from '@/utils/desktop-bridge'
+import { DESKTOP_PATHS, mapWebLocationToDesktop } from '@/views/desktop/desktop-routes'
 import '@/assets/styles/nprogress.css'
 
 function setupRoutes(router: Router) {
@@ -33,16 +34,24 @@ function setupRoutes(router: Router) {
       }
       // 是否已根据权限动态生成并注册路由
       if (appRouteStore.isGenerate) {
-        if (!isDesktopShell() && to.path.startsWith('/desktop/')) {
+        if (!isDesktopShell() && (to.path === DESKTOP_PATHS.entry || to.path.startsWith('/desktop/'))) {
           return {
             path: appSettingsStore.settings.app.home.fullPath,
             replace: true,
           }
         }
-        if (isDesktopShell() && (to.name === 'login' || to.name === 'home')) {
-          return {
-            path: '/desktop/gallery',
-            replace: true,
+        if (isDesktopShell()) {
+          if (to.name === 'login' || to.name === 'home' || to.path === '/') {
+            return {
+              path: DESKTOP_PATHS.entry,
+              replace: true,
+            }
+          }
+          const mapped = mapWebLocationToDesktop(to)
+          if (mapped) {
+            return typeof mapped === 'string'
+              ? { path: mapped, replace: true }
+              : { ...mapped, replace: true }
           }
         }
         // 导航菜单如果不是 single 模式，则需要根据 path 定位主导航菜单的选中状态

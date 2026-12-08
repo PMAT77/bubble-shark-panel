@@ -27,6 +27,31 @@
   }
 }
 
+html[data-bsp-desktop="true"],
+html.dark[data-bsp-desktop="true"] {
+  color-scheme: dark;
+  --background: 0.1838 0.0052 67.50;
+  --foreground: 0.9488 0.0114 71.90;
+  --card: 0.2253 0.0098 67.29;
+  --card-foreground: 0.9488 0.0114 71.90;
+  --popover: 0.2253 0.0098 67.29;
+  --popover-foreground: 0.9488 0.0114 71.90;
+  --primary: 0.7339 0.1438 62.30;
+  --primary-foreground: 0.1899 0.0201 66.11;
+  --secondary: 0.2026 0.0076 67.38;
+  --secondary-foreground: 0.9488 0.0114 71.90;
+  --muted: 0.2026 0.0076 67.38;
+  --muted-foreground: 0.7055 0.0204 67.49;
+  --accent: 0.2516 0.0119 67.24;
+  --accent-foreground: 0.9488 0.0114 71.90;
+  --destructive: 0.6885 0.1636 22.33;
+  --border: 0.2814 0.0139 67.21;
+  --input: 0.2814 0.0139 67.21;
+  --ring: 0.7339 0.1438 62.30;
+  --g-main-area-bg: oklch(var(--background));
+  scrollbar-color: #362f28 transparent;
+}
+
 /* 明暗模式过渡动画 */
 ::view-transition-old(root),
 ::view-transition-new(root) {

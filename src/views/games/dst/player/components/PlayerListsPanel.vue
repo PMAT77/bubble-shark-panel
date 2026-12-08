@@ -120,22 +120,35 @@ function isOnline(entry: PlayerListEntry): boolean {
   return onlineSet.value.has(entry.kuId.toLowerCase())
 }
 
+const listVersion = reactive<Record<PlayerListKind, number>>({
+  admin: 0,
+  whitelist: 0,
+  block: 0,
+})
+
 async function loadList(kind: PlayerListKind) {
+  const targetId = props.instanceId
+  if (!targetId) return
+  const version = ++listVersion[kind]
   const state = lists[kind]
   state.loading = true
   state.error = null
   try {
-    const { data } = await apiPlayer.getPlayerList(props.instanceId, kind)
+    const { data } = await apiPlayer.getPlayerList(targetId, kind)
+    if (version !== listVersion[kind] || targetId !== props.instanceId) return
     state.entries = data.entries
     state.fileExists = data.fileExists
     slotsFromApi.value = data.whitelistSlots
   }
   catch {
+    if (version !== listVersion[kind] || targetId !== props.instanceId) return
     state.entries = []
     state.error = '读取失败，请确认实例已安装后重试。'
   }
   finally {
-    state.loading = false
+    if (version === listVersion[kind] && targetId === props.instanceId) {
+      state.loading = false
+    }
   }
 }
 
@@ -397,6 +410,13 @@ function formatLastSeen(iso: string): string {
 }
 
 watch(() => props.instanceId, () => {
+  slotsFromApi.value = null
+  candidates.value = []
+  keyword.value = ''
+  noteTarget.value = null
+  for (const item of LIST_META) {
+    lists[item.kind] = createListState()
+  }
   void loadAll()
 }, { immediate: true })
 

@@ -4,7 +4,8 @@ import { NAlert, NButton, NFormItem, NInputNumber, NSelect, NTabPane, NTabs, NTa
 import apiWorld, { type WorldConfig, type WorldConfigIssue, type WorldConfigList, type WorldConfigSave } from '@/api/modules/world-config'
 import apiInstance from '@/api/modules/instance'
 import { useNarrowFormLayout } from '@/composables/useNarrowFormLayout'
-import { ROUTE_NAMES, routeToInstanceDetail } from '@/navigation/game-routes'
+import { routeToInstanceDetail } from '@/navigation/game-routes'
+import { isWorldSettingsRouteName } from '@/views/desktop/desktop-routes'
 import { keyboardTabProps } from '@/utils/keyboardTab'
 import { dstSeasonLabel } from '@/views/node/instance/instanceCommandShortcuts'
 import { worldConfigSaveSchema } from '../../../../../../shared/contracts/world-config'
@@ -211,7 +212,7 @@ async function readSeed(background = false) {
 
 function refreshSelectedSeed() {
   const route = router.currentRoute.value
-  if (route.name === ROUTE_NAMES.dstWorldSettings && route.params.instanceId === data.value.instanceId
+  if (isWorldSettingsRouteName(route.name) && route.params.instanceId === data.value.instanceId
     && world.value?.worldGenerated && hasPermission('world:read')) void readSeed(true)
 }
 watch([selected, () => world.value?.worldGenerated, () => world.value?.enabled, () => world.value?.containerStatus],

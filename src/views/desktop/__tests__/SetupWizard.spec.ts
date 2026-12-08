@@ -9,6 +9,8 @@ const {
   getInstanceListMock,
   getInstallLogMock,
   importLocalSaveMock,
+  getDesktopPreferencesMock,
+  updateDesktopPreferencesMock,
 } = vi.hoisted(() => ({
   replaceMock: vi.fn(),
   createInstanceMock: vi.fn(),
@@ -16,6 +18,8 @@ const {
   getInstanceListMock: vi.fn(),
   getInstallLogMock: vi.fn(),
   importLocalSaveMock: vi.fn(),
+  getDesktopPreferencesMock: vi.fn(),
+  updateDesktopPreferencesMock: vi.fn(),
 }))
 
 vi.mock('vue-router', () => ({
@@ -119,6 +123,20 @@ describe('SetupWizard.vue', () => {
       restartBackend: vi.fn(),
       checkAppUpdate: vi.fn(),
       downloadAndInstallUpdate: vi.fn(),
+      getDesktopPreferences: getDesktopPreferencesMock.mockResolvedValue({
+        dataRoot: 'E:\\BubbleSharkData',
+        defaultWorldRoot: 'F:\\CustomWorlds',
+        lastActiveInstanceId: null,
+        minimizeToTray: true,
+        followSystemProxy: true,
+      }),
+      updateDesktopPreferences: updateDesktopPreferencesMock.mockResolvedValue({
+        dataRoot: 'E:\\BubbleSharkData',
+        defaultWorldRoot: 'F:\\CustomWorlds',
+        lastActiveInstanceId: 'inst-new',
+        minimizeToTray: true,
+        followSystemProxy: true,
+      }),
     }
   })
 
@@ -169,10 +187,42 @@ describe('SetupWizard.vue', () => {
     expect(createInstanceMock).toHaveBeenCalledWith(expect.objectContaining({
       nodeId: 'local-node',
       gameCode: '343050',
-      installPath: 'E:\\BubbleSharkData\\instances\\MyDSTWorld',
+      installPath: 'F:\\CustomWorlds\\MyDSTWorld',
     }))
     expect(updateInstanceMock).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('Klei 服务器令牌')
+  })
+
+  it('navigates directly to created world workbench upon wizard completion', async () => {
+    createInstanceMock.mockResolvedValue({ data: { id: 'inst-direct' } })
+    getInstanceListMock.mockResolvedValue({
+      data: [{ id: 'inst-direct', status: 'stopped', installPercent: 100, installLogStatus: 'success', lastError: null }],
+    })
+    getInstallLogMock.mockResolvedValue({
+      data: { progress: { phase: '完成', overallPercent: 100 } },
+    })
+
+    const wrapper = mount(SetupWizard, {
+      global: {
+        stubs: { FaIcon: true },
+      },
+    })
+    await flushPromises()
+
+    await wrapper.findAll('button').find(b => b.text().includes('创建并下载服务端'))!.trigger('click')
+    await flushPromises()
+
+    await wrapper.findAll('button').find(b => b.text().includes('稍后配置'))!.trigger('click')
+    await flushPromises()
+
+    await wrapper.findAll('button').find(b => b.text().includes('完成并进入工作台'))!.trigger('click')
+    await flushPromises()
+
+    expect(updateDesktopPreferencesMock).toHaveBeenCalledWith({ lastActiveInstanceId: 'inst-direct' })
+    expect(replaceMock).toHaveBeenCalledWith({
+      name: 'desktopWorldOverview',
+      params: { instanceId: 'inst-direct' },
+    })
   })
 
   it('retries failed install with force update instead of creating duplicate instance', async () => {

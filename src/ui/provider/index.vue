@@ -1,8 +1,15 @@
 <script setup lang="ts">
 import type { GlobalThemeOverrides } from 'naive-ui'
 import { darkTheme, dateZhCN, zhCN } from 'naive-ui'
+import { isDesktopShell } from '@/utils/desktop-bridge'
 
 const appSettingsStore = useAppSettingsStore()
+const desktopShell = isDesktopShell()
+
+if (desktopShell) {
+  document.documentElement.setAttribute('data-bsp-desktop', 'true')
+  appSettingsStore.setColorScheme('dark')
+}
 
 function oklchToRgb(lightness: number, chroma: number, hue: number) {
   const hueInRadians = hue * Math.PI / 180
@@ -47,11 +54,65 @@ const themeOverrides = ref<GlobalThemeOverrides>({
   },
 })
 
+if (desktopShell) {
+  watch(() => appSettingsStore.currentColorScheme, (scheme) => {
+    if (scheme !== 'dark') {
+      appSettingsStore.setColorScheme('dark')
+    }
+  }, { immediate: true })
+}
+
 watch([
-  () => appSettingsStore.settings.theme.colorScheme,
+  () => appSettingsStore.currentColorScheme,
   () => appSettingsStore.settings.theme.radius,
 ], () => {
   const rootStyles = getComputedStyle(document.documentElement)
+  const radiusValue = Number.parseFloat(rootStyles.getPropertyValue('--radius')) || 0.5
+
+  if (desktopShell) {
+    themeOverrides.value = {
+      common: {
+        primaryColor: '#E8923A',
+        primaryColorHover: '#F3A14C',
+        primaryColorPressed: '#CF7E28',
+        primaryColorSuppl: '#E8923A',
+        bodyColor: '#141210',
+        cardColor: '#1F1B17',
+        modalColor: '#1F1B17',
+        popoverColor: '#1F1B17',
+        tableColor: '#1F1B17',
+        tableColorHover: '#26211C',
+        tableHeaderColor: '#191613',
+        inputColor: '#141210',
+        inputColorDisabled: '#191613',
+        actionColor: '#191613',
+        hoverColor: '#26211C',
+        borderColor: '#2E2822',
+        dividerColor: '#29231D',
+        textColorBase: '#F3EDE6',
+        textColor1: '#F3EDE6',
+        textColor2: '#D6CBC0',
+        textColor3: '#A99E93',
+        placeholderColor: '#7C7268',
+        borderRadius: `${radiusValue * 16}px`,
+        borderRadiusSmall: `${radiusValue * 12}px`,
+      },
+      Button: {
+        textColor: '#F3EDE6',
+        textColorPrimary: '#1A120A',
+        textColorHoverPrimary: '#1A120A',
+        textColorPressedPrimary: '#1A120A',
+        textColorFocusPrimary: '#1A120A',
+      },
+      Tabs: {
+        tabTextColorActiveLine: '#F5B36B',
+        tabTextColorHoverLine: '#F3EDE6',
+        barColor: '#E8923A',
+      },
+    }
+    return
+  }
+
   const primaryColor = oklchToRgb(...parseOklchValue(rootStyles.getPropertyValue('--primary')))
   const foregroundColor = oklchToRgb(...parseOklchValue(rootStyles.getPropertyValue('--foreground')))
   const backgroundColor = oklchToRgb(...parseOklchValue(rootStyles.getPropertyValue('--background')))
@@ -61,8 +122,8 @@ watch([
       primaryColorHover: `rgba(${primaryColor.join(',')},0.8)`,
       primaryColorPressed: `rgb(${primaryColor.join(',')})`,
       bodyColor: `rgb(${backgroundColor.join(',')})`,
-      borderRadius: `${Number.parseFloat(rootStyles.getPropertyValue('--radius')) * 16}px`,
-      borderRadiusSmall: `${Number.parseFloat(rootStyles.getPropertyValue('--radius')) * 12}px`,
+      borderRadius: `${radiusValue * 16}px`,
+      borderRadiusSmall: `${radiusValue * 12}px`,
     },
     Button: {
       textColor: `rgb(${foregroundColor.join(',')})`,
@@ -74,7 +135,7 @@ watch([
 </script>
 
 <template>
-  <NConfigProvider :locale="zhCN" :date-locale="dateZhCN" :theme="appSettingsStore.currentColorScheme === 'dark' ? darkTheme : undefined" :theme-overrides="themeOverrides" class="h-full">
+  <NConfigProvider :locale="zhCN" :date-locale="dateZhCN" :theme="(desktopShell || appSettingsStore.currentColorScheme === 'dark') ? darkTheme : undefined" :theme-overrides="themeOverrides" class="h-full">
     <NLoadingBarProvider>
       <NDialogProvider>
         <NNotificationProvider placement="top-right">

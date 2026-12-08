@@ -5,7 +5,7 @@ import type { DesktopConfigStore } from './config-store'
 import type { PendingCertificatePrompt, RemoteWorkspaceEntry } from './types'
 
 const HEADER_HEIGHT = 40
-const RAIL_WIDTH = 56
+const RAIL_WIDTH = 0
 
 export interface WorkspaceManagerCallbacks {
   onCertificatePrompt: (prompt: PendingCertificatePrompt) => void
@@ -50,7 +50,7 @@ export class WorkspaceManager {
       minWidth: 1024,
       minHeight: 680,
       frame: false,
-      backgroundColor: '#161412',
+      backgroundColor: '#141210',
       show: false,
       webPreferences: {
         preload: path.join(__dirname, '../preload/shell-bridge.js'),

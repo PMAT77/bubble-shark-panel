@@ -22,9 +22,11 @@ const props = withDefaults(defineProps<{
   selectedWorldId?: string
   selectable?: boolean
   portalList?: WorldPortalList | null
+  hideInstanceLifecycle?: boolean
 }>(), {
   selectable: false,
   portalList: null,
+  hideInstanceLifecycle: false,
 })
 
 const emit = defineEmits<{
@@ -313,7 +315,7 @@ function selectWorldCard(worldId: string) {
             新增世界
           </NButton>
           <NButton
-            v-if="hasPermission('instance:lifecycle') && stopped"
+            v-if="!hideInstanceLifecycle && hasPermission('instance:lifecycle') && stopped"
             size="small"
             :disabled="busy || dirty"
             @click="lifecycle(true)"
@@ -321,7 +323,7 @@ function selectWorldCard(worldId: string) {
             启动实例
           </NButton>
           <NButton
-            v-if="hasPermission('instance:lifecycle') && status && !stopped"
+            v-if="!hideInstanceLifecycle && hasPermission('instance:lifecycle') && status && !stopped"
             size="small"
             :disabled="busy || dirty"
             @click="confirmStop"

@@ -28,6 +28,8 @@ export interface WindowBoundsConfig {
 export interface DesktopConfig {
   version: number
   dataRoot: string
+  defaultWorldRoot?: string
+  lastActiveInstanceId?: string | null
   followSystemProxy: boolean
   minimizeToTray: boolean
   autoLaunch: boolean

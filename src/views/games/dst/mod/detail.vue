@@ -22,6 +22,7 @@ import apiMod from '@/api/modules/mod'
 import { useInstanceModState } from '@/composables/useInstanceModState'
 import { useModContentLocale } from '@/composables/useModContentLocale'
 import { routeToDstModList } from '@/navigation/game-routes'
+import { isDesktopRouteName } from '@/views/desktop/desktop-routes'
 
 defineOptions({
   name: 'DstModDetail',
@@ -45,7 +46,12 @@ const detail = ref<SteamModDetailDto | null>(null)
 let detailRequest = 0
 
 const workshopId = computed(() => String(route.params.workshopId ?? '').trim())
+const isDesktopEmbedded = computed(() => isDesktopRouteName(route.name))
 const instanceId = computed(() => {
+  const paramValue = typeof route.params.instanceId === 'string' ? route.params.instanceId.trim() : ''
+  if (paramValue) {
+    return paramValue
+  }
   const queryValue = route.query.instanceId
   return typeof queryValue === 'string' ? queryValue.trim() : ''
 })
@@ -366,7 +372,7 @@ watch(contentLocale, () => {
 
 <template>
   <!-- 整屏工作台：高度用 layout 的内容区高度变量自撑，不再用 `absolute inset-0`（父级高度为 0 会把整页裁掉） -->
-  <div class="dst-mod-detail-page flex h-[var(--g-main-content-height)] flex-col overflow-hidden p-4">
+  <div :class="['dst-mod-detail-page flex h-[var(--g-main-content-height)] flex-col overflow-hidden', isDesktopEmbedded ? 'p-0' : 'p-4']">
     <FaPageMain
       class="flex min-h-0 flex-1 flex-col overflow-hidden !m-0 h-full"
       main-class="flex min-h-0 flex-1 flex-col"

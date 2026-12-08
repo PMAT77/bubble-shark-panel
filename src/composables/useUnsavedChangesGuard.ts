@@ -8,8 +8,11 @@ import { onBeforeUnmount } from 'vue'
 export function useUnsavedChangesGuard(dirty: Ref<boolean>, message = '当前修改尚未保存，离开将丢失。确定离开吗？') {
   const router = useRouter()
 
-  const removeRouteGuard = router.beforeEach(() => {
+  const removeRouteGuard = router.beforeEach((to, from) => {
     if (!dirty.value) {
+      return true
+    }
+    if (to.name === from.name && JSON.stringify(to.params) === JSON.stringify(from.params)) {
       return true
     }
     return window.confirm(message)

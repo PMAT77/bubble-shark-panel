@@ -6,7 +6,7 @@ import type { DataTableColumns, SelectOption } from 'naive-ui'
 import type { BackupItem } from '@/api/modules/backup'
 import type { InstanceSummaryItem } from '@/api/modules/instance'
 import { NAlert, NButton, NDataTable, NEmpty, NInput, NModal, NSpace, NSelect, NTag, NTooltip, useDialog } from 'naive-ui'
-import { computed, h, onActivated, onMounted, ref } from 'vue'
+import { computed, h, onActivated, onMounted, ref, watch } from 'vue'
 import apiBackup, { DB_SNAPSHOT_RESTORE_CONFIRM_TEXT } from '@/api/modules/backup'
 import apiInstance from '@/api/modules/instance'
 import { resolveApiBaseUrl, withTrailingSlash } from '@/api/base-url'
@@ -18,13 +18,26 @@ defineOptions({
   name: 'OpsBackups',
 })
 
+const props = withDefaults(defineProps<{
+  lockedInstanceId?: string
+  hideDbSnapshots?: boolean
+  embedded?: boolean
+}>(), {
+  lockedInstanceId: undefined,
+  hideDbSnapshots: false,
+  embedded: false,
+})
+
 const dialog = useDialog()
 const route = useRoute()
 
+const effectiveLockedInstanceId = computed(() => props.lockedInstanceId?.trim() || '')
+const isInstanceLocked = computed(() => Boolean(effectiveLockedInstanceId.value))
 const rows = ref<BackupItem[]>([])
 const instances = ref<InstanceSummaryItem[]>([])
 const dbRows = ref<BackupItem[]>([])
-const selectedInstanceId = ref<string | null>(null)
+const selectedInstanceId = ref<string | null>(effectiveLockedInstanceId.value || null)
+let loadVersion = 0
 
 const {
   loading,
@@ -92,6 +105,10 @@ const instanceOptions = computed<SelectOption[]>(() => {
 })
 
 function loadDbBackups() {
+  if (props.hideDbSnapshots) {
+    dbRows.value = []
+    return
+  }
   runDbLoad(async () => {
     const response = await apiBackup.getDbBackupList()
     dbRows.value = response.data ?? []
@@ -100,15 +117,25 @@ function loadDbBackups() {
 
 // 「刷新」与「创建面板数据库快照」都走这里，因此两个列表区块会一起刷新。
 function triggerLoad() {
+  if (isInstanceLocked.value) {
+    selectedInstanceId.value = effectiveLockedInstanceId.value
+  }
+  const targetId = selectedInstanceId.value
+  const version = ++loadVersion
   runLoad(async () => {
     const [backupResponse, instanceResponse] = await Promise.all([
-      apiBackup.getBackupList(selectedInstanceId.value ?? undefined),
+      apiBackup.getBackupList(targetId ?? undefined),
       apiInstance.getInstanceOptions().catch(() => ({ data: [] as InstanceSummaryItem[] })),
     ])
+    if (version !== loadVersion || targetId !== selectedInstanceId.value) {
+      return
+    }
     rows.value = backupResponse.data ?? []
     instances.value = instanceResponse.data ?? []
   })
-  loadDbBackups()
+  if (!props.hideDbSnapshots) {
+    loadDbBackups()
+  }
 }
 
 /**
@@ -116,6 +143,13 @@ function triggerLoad() {
  * 返回是否真的换了实例，调用方据此决定要不要重新拉列表。
  */
 function applyInstanceFromQuery(): boolean {
+  if (isInstanceLocked.value) {
+    if (selectedInstanceId.value !== effectiveLockedInstanceId.value) {
+      selectedInstanceId.value = effectiveLockedInstanceId.value
+      return true
+    }
+    return false
+  }
   const value = typeof route.query.instanceId === 'string' ? route.query.instanceId.trim() : ''
   if (!value || value === selectedInstanceId.value) {
     return false
@@ -409,107 +443,112 @@ function handleDelete(row: BackupItem) {
   })
 }
 
-const columns = computed<DataTableColumns<BackupItem>>(() => [
-  {
-    title: '备份文件',
-    key: 'fileName',
-    minWidth: 220,
-    ellipsis: { tooltip: true },
-  },
-  {
-    title: '实例',
-    key: 'instanceId',
-    width: 140,
-    ellipsis: { tooltip: true },
-    render: row => instanceName(row.instanceId),
-  },
-  {
-    title: '类型',
-    key: 'kind',
-    width: 110,
-    render: row => h(
-      NTag,
-      { size: 'small', bordered: false, type: kindMeta[row.kind].type },
-      { default: () => kindMeta[row.kind].label },
-    ),
-  },
-  {
-    title: '状态',
-    key: 'status',
-    width: 100,
-    render: row => h(
-      NTag,
-      { size: 'small', bordered: false, type: statusMeta[row.status].type },
-      { default: () => statusMeta[row.status].label },
-    ),
-  },
-  {
-    title: '大小',
-    key: 'sizeBytes',
-    width: 100,
-    align: 'right',
-    render: row => formatSize(row.sizeBytes),
-  },
-  {
-    title: '备注',
-    key: 'note',
-    minWidth: 160,
-    ellipsis: { tooltip: true },
-    render: row => row.note || '—',
-  },
-  {
-    title: '创建者',
-    key: 'createdBy',
-    width: 120,
-    render: row => formatCreator(row.createdBy),
-  },
-  {
-    title: '创建时间',
-    key: 'createdAt',
-    width: 180,
-    render: row => formatTime(row.createdAt),
-  },
-  {
-    title: '操作',
-    key: 'actions',
-    width: 190,
-    render: (row) => {
-      const buttons = []
-      // 下载是只读动作，服务端按 backup:read 把关（权限点清单里没有 backup:download）
-      if (row.status === 'completed' && hasPermission('backup:read')) {
-        // 一次只下一个包：并发下载会互相抢磁盘与带宽，也更容易触发浏览器的多文件下载拦截
-        buttons.push(h(NButton, {
-          size: 'small',
-          quaternary: true,
-          type: 'primary',
-          loading: downloadingBackupId.value === row.id,
-          disabled: downloadingBackupId.value !== null && downloadingBackupId.value !== row.id,
-          onClick: () => handleDownload(row),
-        }, { default: () => '下载' }))
-      }
-      if (row.kind !== 'database' && row.status === 'completed' && hasPermission('backup:restore')) {
-        buttons.push(h(NTooltip, { trigger: 'hover' }, {
-          trigger: () => h(NButton, {
+const columns = computed<DataTableColumns<BackupItem>>(() => {
+  const base: DataTableColumns<BackupItem> = [
+    {
+      title: '备份文件',
+      key: 'fileName',
+      minWidth: 220,
+      ellipsis: { tooltip: true },
+    },
+    ...(isInstanceLocked.value
+      ? []
+      : [{
+          title: '实例',
+          key: 'instanceId',
+          width: 140,
+          ellipsis: { tooltip: true },
+          render: (row: BackupItem) => instanceName(row.instanceId),
+        }]),
+    {
+      title: '类型',
+      key: 'kind',
+      width: 110,
+      render: row => h(
+        NTag,
+        { size: 'small', bordered: false, type: kindMeta[row.kind].type },
+        { default: () => kindMeta[row.kind].label },
+      ),
+    },
+    {
+      title: '状态',
+      key: 'status',
+      width: 100,
+      render: row => h(
+        NTag,
+        { size: 'small', bordered: false, type: statusMeta[row.status].type },
+        { default: () => statusMeta[row.status].label },
+      ),
+    },
+    {
+      title: '大小',
+      key: 'sizeBytes',
+      width: 100,
+      align: 'right',
+      render: row => formatSize(row.sizeBytes),
+    },
+    {
+      title: '备注',
+      key: 'note',
+      minWidth: 160,
+      ellipsis: { tooltip: true },
+      render: row => row.note || '—',
+    },
+    {
+      title: '创建者',
+      key: 'createdBy',
+      width: 120,
+      render: row => formatCreator(row.createdBy),
+    },
+    {
+      title: '创建时间',
+      key: 'createdAt',
+      width: 180,
+      render: row => formatTime(row.createdAt),
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 190,
+      render: (row) => {
+        const buttons = []
+        // 下载是只读动作，服务端按 backup:read 把关（权限点清单里没有 backup:download）
+        if (row.status === 'completed' && hasPermission('backup:read')) {
+          // 一次只下一个包：并发下载会互相抢磁盘与带宽，也更容易触发浏览器的多文件下载拦截
+          buttons.push(h(NButton, {
             size: 'small',
             quaternary: true,
-            type: 'warning',
-            onClick: () => handleRestore(row),
-          }, { default: () => '恢复' }),
-          default: () => '回滚该实例存档到此备份点（实例须已停止）',
-        }))
-      }
-      if (hasPermission('backup:delete')) {
-        buttons.push(h(NButton, {
-          size: 'small',
-          quaternary: true,
-          type: 'error',
-          onClick: () => handleDelete(row),
-        }, { default: () => '删除' }))
-      }
-      return h('div', { style: 'display:flex;gap:4px' }, buttons)
+            type: 'primary',
+            loading: downloadingBackupId.value === row.id,
+            disabled: downloadingBackupId.value !== null && downloadingBackupId.value !== row.id,
+            onClick: () => handleDownload(row),
+          }, { default: () => '下载' }))
+        }
+        if (row.kind !== 'database' && row.status === 'completed' && hasPermission('backup:restore')) {
+          buttons.push(h(NTooltip, { trigger: 'hover' }, {
+            trigger: () => h(NButton, {
+              size: 'small',
+              quaternary: true,
+              type: 'warning',
+              onClick: () => handleRestore(row),
+            }, { default: () => '恢复' }),
+            default: () => '回滚该实例存档到此备份点（实例须已停止）',
+          }))
+        }
+        if (hasPermission('backup:delete')) {
+          buttons.push(h(NButton, {
+            size: 'small',
+            quaternary: true,
+            type: 'error',
+            onClick: () => handleDelete(row),
+          }, { default: () => '删除' }))
+        }
+        return h('div', { style: 'display:flex;gap:4px' }, buttons)
+      },
     },
-  },
-])
+  ]
+  return base
+})
 
 const dbColumns = computed<DataTableColumns<BackupItem>>(() => [
   {
@@ -600,6 +639,14 @@ onMounted(() => {
   triggerLoad()
 })
 
+watch(effectiveLockedInstanceId, (nextId) => {
+  if (nextId && nextId !== selectedInstanceId.value) {
+    selectedInstanceId.value = nextId
+    rows.value = []
+    triggerLoad()
+  }
+})
+
 // 本页被 keepAlive 缓存：再次从实例详情跳进来时组件不会重新挂载，只能在激活时消费预选参数
 onActivated(() => {
   if (applyInstanceFromQuery()) {
@@ -609,8 +656,8 @@ onActivated(() => {
 </script>
 
 <template>
-  <FaPageMain main-class="flex flex-col gap-4">
-    <div>
+  <FaPageMain :class="{ '!m-0': embedded }" main-class="flex flex-col gap-4">
+    <div v-if="!embedded">
       <h1 class="m-0 text-lg font-semibold">
         备份与恢复
       </h1>
@@ -621,6 +668,7 @@ onActivated(() => {
 
     <NSpace :size="8" align="center" class="flex-wrap">
       <NSelect
+        v-if="!isInstanceLocked"
         v-model:value="selectedInstanceId"
         :options="instanceOptions"
         placeholder="全部实例"
@@ -675,7 +723,7 @@ onActivated(() => {
       </template>
     </NDataTable>
 
-    <section class="db-snapshot-section">
+    <section v-if="!hideDbSnapshots" class="db-snapshot-section">
       <div>
         <h2 class="m-0 text-lg font-semibold">
           面板数据库快照

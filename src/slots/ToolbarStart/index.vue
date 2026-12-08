@@ -12,11 +12,11 @@ const desktopMode = isDesktopShell()
 
 <template>
   <div v-if="desktopMode" class="flex items-center mr-2">
-    <NButton size="small" secondary @click="router.push('/desktop/gallery')">
+    <NButton size="small" secondary @click="router.push('/desktop')">
       <template #icon>
         <FaIcon name="i-lucide:flame" />
       </template>
-      返回世界画廊
+      返回桌面工作台
     </NButton>
   </div>
 </template>

@@ -19,6 +19,7 @@ export const SCHEDULE_STATUS_LABELS: Record<NonNullable<ScheduleTaskItem['lastRu
 
 export interface ScheduleTriggerNotice {
   taskId: string
+  instanceId: string
   level: 'success' | 'error' | 'warning' | 'info'
   title: string
   content: string
@@ -50,6 +51,7 @@ export function buildScheduleTriggerNotice(task: ScheduleTaskItem, targetName: s
   const detail = task.lastRunMessage?.trim() ? ` · ${task.lastRunMessage}` : ''
   return {
     taskId: task.id,
+    instanceId: task.instanceId,
     level: noticeLevel(status),
     title: task.kind === 'update' && status === 'failed' ? '定时更新失败' : '计划任务已触发',
     content: `${SCHEDULE_KIND_LABELS[task.kind]}｜${targetName}：${SCHEDULE_STATUS_LABELS[status]}${detail}`,

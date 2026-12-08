@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { BspDesktopBridge } from '@shared/contracts/desktop-ipc'
+import type { BspDesktopBridge, DesktopPreferencesPatch } from '@shared/contracts/desktop-ipc'
 
 const meta = (ipcRenderer.sendSync('bsp-desktop:get-meta-sync') as { version: string, isPortable: boolean } | null)
   ?? { version: '1.1.0', isPortable: false }
@@ -20,6 +20,8 @@ const desktopBridge: BspDesktopBridge = {
   restartBackend: () => ipcRenderer.invoke('bsp-desktop:restart-backend'),
   checkAppUpdate: () => ipcRenderer.invoke('bsp-desktop:check-update'),
   downloadAndInstallUpdate: () => ipcRenderer.invoke('bsp-desktop:install-update'),
+  getDesktopPreferences: () => ipcRenderer.invoke('bsp-desktop:get-preferences'),
+  updateDesktopPreferences: (patch: DesktopPreferencesPatch) => ipcRenderer.invoke('bsp-desktop:update-preferences', patch),
 }
 
 contextBridge.exposeInMainWorld('bspDesktop', desktopBridge)

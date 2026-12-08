@@ -4,6 +4,7 @@ import { NButton, NCard, NDropdown, NModal, NStatistic, NSwitch, useMessage } fr
 import type { DropdownOption } from 'naive-ui'
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { routeToInstanceConsole } from '@/navigation/game-routes'
+import { isInstanceDetailRouteName } from '@/views/desktop/desktop-routes'
 import { statusBadgeClass } from '@/constants/statusDictionary'
 import {
   computeUptimeSecondsFromStartedAt,
@@ -82,7 +83,7 @@ const {
 
 watch(() => props.instance?.status, () => { if (pageActive.value) syncRuntimeObservabilityPolling() })
 function activateObservability() {
-  pageActive.value = route.name === 'nodeInstanceDetail'
+  pageActive.value = isInstanceDetailRouteName(route.name)
   if (pageActive.value) syncRuntimeObservabilityPolling()
 }
 onMounted(() => {
@@ -107,7 +108,7 @@ function deactivateObservability() {
 onDeactivated(deactivateObservability)
 onBeforeUnmount(deactivateObservability)
 watch(() => route.name, (name) => {
-  if (name !== 'nodeInstanceDetail') deactivateObservability()
+  if (!isInstanceDetailRouteName(name)) deactivateObservability()
 }, { flush: 'sync' })
 watch(() => props.instance?.id, () => updateCheckController?.abort())
 

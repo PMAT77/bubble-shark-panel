@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import WorldGallery from '../WorldGallery.vue'
+import { DESKTOP_ROUTE_NAMES } from '../desktop-routes'
 
 const {
   pushMock,
@@ -80,6 +81,8 @@ describe('WorldGallery.vue', () => {
       restartBackend: vi.fn(),
       checkAppUpdate: vi.fn(),
       downloadAndInstallUpdate: vi.fn(),
+      getDesktopPreferences: vi.fn(),
+      updateDesktopPreferences: vi.fn(),
     }
   })
 
@@ -190,8 +193,13 @@ describe('WorldGallery.vue', () => {
     await stopBtn!.trigger('click')
     expect(stopInstanceMock).toHaveBeenCalledWith('inst-1')
 
-    const manageBtn = wrapper.findAll('button').find(b => b.text().trim() === '管理')
-    await manageBtn!.trigger('click')
-    expect(pushMock).toHaveBeenCalledWith('/games/dst/rooms/inst-1/settings')
+    const enterBtn = wrapper.findAll('button').find(b => b.text().trim() === '进入工作台')
+    expect(enterBtn).toBeDefined()
+    await enterBtn!.trigger('click')
+    await flushPromises()
+    expect(pushMock).toHaveBeenCalledWith({
+      name: DESKTOP_ROUTE_NAMES.worldOverview,
+      params: { instanceId: 'inst-1' },
+    })
   })
 })

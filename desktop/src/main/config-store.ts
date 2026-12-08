@@ -5,7 +5,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { promisify } from 'node:util'
 import { app } from 'electron'
-import type { DriveSpaceInfo } from '@shared/contracts/desktop-ipc'
+import type { DesktopPreferencesPatch, DesktopPreferencesSnapshot, DriveSpaceInfo } from '@shared/contracts/desktop-ipc'
 import type { DesktopConfig, DesktopNetworkConfig, RemoteWorkspaceEntry, TrustedCertificateRecord } from './types'
 
 const execFileAsync = promisify(execFile)
@@ -275,6 +275,12 @@ export class DesktopConfigStore {
         dataRoot: typeof parsed.dataRoot === 'string' && !validateAsciiDirectoryPath(parsed.dataRoot)
           ? path.win32.normalize(parsed.dataRoot)
           : defaults.dataRoot,
+        defaultWorldRoot: typeof parsed.defaultWorldRoot === 'string' && !validateAsciiDirectoryPath(parsed.defaultWorldRoot)
+          ? path.win32.normalize(parsed.defaultWorldRoot)
+          : undefined,
+        lastActiveInstanceId: typeof parsed.lastActiveInstanceId === 'string' && parsed.lastActiveInstanceId.trim()
+          ? parsed.lastActiveInstanceId.trim()
+          : null,
         followSystemProxy: typeof parsed.followSystemProxy === 'boolean' ? parsed.followSystemProxy : defaults.followSystemProxy,
         minimizeToTray: typeof parsed.minimizeToTray === 'boolean' ? parsed.minimizeToTray : defaults.minimizeToTray,
         autoLaunch: typeof parsed.autoLaunch === 'boolean' ? parsed.autoLaunch : defaults.autoLaunch,
@@ -329,6 +335,42 @@ export class DesktopConfigStore {
     }
     this.persist()
     return this.get()
+  }
+
+  getDefaultWorldRoot(): string {
+    return this.config.defaultWorldRoot || path.join(this.config.dataRoot, 'instances')
+  }
+
+  getPreferences(): DesktopPreferencesSnapshot {
+    return {
+      dataRoot: this.config.dataRoot,
+      defaultWorldRoot: this.getDefaultWorldRoot(),
+      lastActiveInstanceId: this.config.lastActiveInstanceId ?? null,
+      minimizeToTray: this.config.minimizeToTray,
+      followSystemProxy: this.config.followSystemProxy,
+    }
+  }
+
+  updatePreferences(patch: DesktopPreferencesPatch): DesktopPreferencesSnapshot {
+    if (patch.defaultWorldRoot !== undefined) {
+      const invalid = validateAsciiDirectoryPath(patch.defaultWorldRoot)
+      if (invalid) {
+        throw new Error(invalid)
+      }
+      this.config.defaultWorldRoot = path.win32.normalize(patch.defaultWorldRoot.trim())
+    }
+    if (patch.lastActiveInstanceId !== undefined) {
+      const trimmed = typeof patch.lastActiveInstanceId === 'string' ? patch.lastActiveInstanceId.trim() : ''
+      this.config.lastActiveInstanceId = trimmed || null
+    }
+    if (typeof patch.minimizeToTray === 'boolean') {
+      this.config.minimizeToTray = patch.minimizeToTray
+    }
+    if (typeof patch.followSystemProxy === 'boolean') {
+      this.config.followSystemProxy = patch.followSystemProxy
+    }
+    this.persist()
+    return this.getPreferences()
   }
 
   addRemoteWorkspace(name: string, rawUrl: string): { ok: true, workspace: RemoteWorkspaceEntry } | { ok: false, error: string } {

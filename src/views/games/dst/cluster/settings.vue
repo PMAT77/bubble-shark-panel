@@ -35,6 +35,7 @@ import apiInstance from '@/api/modules/instance'
 import { useHostMemoryGuidance } from '@/composables/useHostMemoryGuidance'
 import { useNarrowFormLayout } from '@/composables/useNarrowFormLayout'
 import { routeToConsoleMonitor, routeToDstPlayerManage, routeToDstRoomList, routeToDstWorldSettings } from '@/navigation/game-routes'
+import { isDesktopRouteName } from '@/views/desktop/desktop-routes'
 import { isInstanceInstallingStatus } from '@/views/node/instance/instanceDisplay'
 import { getPortConflictDialogLabels, isInstancePortConflictError } from '@/utils/instancePortConflict'
 import { tryNotifyHostMemoryPressure } from '@/utils/hostMemoryPressure'
@@ -60,7 +61,9 @@ const cavesMemoryAlert = computed(() => {
 })
 
 const instanceId = computed(() => String(route.params.instanceId ?? ''))
+const isDesktopEmbedded = computed(() => isDesktopRouteName(route.name))
 const loading = ref(false)
+let loadVersion = 0
 const loadError = shallowRef<string | null>(null)
 const activeSaveOperation = shallowRef<'save' | 'restart' | null>(null)
 const isSaving = computed(() => activeSaveOperation.value !== null)
@@ -269,23 +272,35 @@ function applyConfig(config: ClusterConfigDto) {
 }
 
 async function loadConfig() {
-  if (!instanceId.value) {
+  const targetId = instanceId.value
+  const version = ++loadVersion
+  if (!targetId) {
     serverConfig.value = null
+    savedSnapshot.value = ''
     loadError.value = '未找到这个房间，请返回房间列表后重新进入。'
     return
   }
   loading.value = true
   loadError.value = null
   try {
-    const response = await apiCluster.getClusterConfig(instanceId.value)
+    const response = await apiCluster.getClusterConfig(targetId)
+    if (version !== loadVersion || targetId !== instanceId.value) {
+      return
+    }
     applyConfig(response.data)
   }
   catch {
+    if (version !== loadVersion || targetId !== instanceId.value) {
+      return
+    }
     serverConfig.value = null
+    savedSnapshot.value = ''
     loadError.value = '加载房间配置失败，请确认实例已安装后重试。'
   }
   finally {
-    loading.value = false
+    if (version === loadVersion && targetId === instanceId.value) {
+      loading.value = false
+    }
   }
 }
 
@@ -424,6 +439,10 @@ watch(() => formModel.networkMode, (mode) => {
 })
 
 watch(instanceId, (id) => {
+  serverConfig.value = null
+  savedSnapshot.value = ''
+  loadError.value = null
+  formModel.clusterToken = ''
   if (id) {
     void loadConfig()
   }
@@ -437,8 +456,8 @@ onActivated(() => {
 </script>
 
 <template>
-  <FaPageMain >
-    <template #title>
+  <FaPageMain :class="{ '!m-0': isDesktopEmbedded }">
+    <template v-if="!isDesktopEmbedded" #title>
       <div class="flex flex-wrap items-center justify-between gap-4">
         <h1 class="text-lg font-semibold">
           {{ pageTitle }}

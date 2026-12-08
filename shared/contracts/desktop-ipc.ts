@@ -88,6 +88,21 @@ export interface DesktopUpdateStatus {
   error: string | null
 }
 
+export interface DesktopPreferencesSnapshot {
+  dataRoot: string
+  defaultWorldRoot: string
+  lastActiveInstanceId: string | null
+  minimizeToTray: boolean
+  followSystemProxy: boolean
+}
+
+export interface DesktopPreferencesPatch {
+  defaultWorldRoot?: string
+  lastActiveInstanceId?: string | null
+  minimizeToTray?: boolean
+  followSystemProxy?: boolean
+}
+
 export interface BspDesktopBridge {
   readonly version: string
   readonly isPortable: boolean
@@ -104,4 +119,6 @@ export interface BspDesktopBridge {
   restartBackend: () => Promise<{ ok: boolean, port?: number, error?: string }>
   checkAppUpdate: () => Promise<DesktopUpdateStatus>
   downloadAndInstallUpdate: () => Promise<void>
+  getDesktopPreferences: () => Promise<DesktopPreferencesSnapshot>
+  updateDesktopPreferences: (patch: DesktopPreferencesPatch) => Promise<DesktopPreferencesSnapshot>
 }

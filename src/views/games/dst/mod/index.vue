@@ -29,6 +29,7 @@ import { resolveModDownloadAction, resolveModDownloadItemLabel } from '@/views/g
 import { resolveModUpdateCheckNotice } from '@/views/games/dst/mod/modUpdateCheckPresentation'
 import { countOutdatedMods, resolveUpdateIneffectiveNotice, selectUpdatableMods } from '@/views/games/dst/mod/modUpdateTargets'
 import { routeToDstModDetail, routeToNodeInstance } from '@/navigation/game-routes'
+import { isDesktopRouteName } from '@/views/desktop/desktop-routes'
 import { getInstanceState } from '@/views/node/instance/instanceDisplay'
 import { keyboardTabProps } from '@/utils/keyboardTab'
 import AddModPopover from './components/AddModPopover.vue'
@@ -46,8 +47,17 @@ defineOptions({
   name: 'DstModList',
 })
 
+const props = defineProps<{
+  lockedInstanceId?: string
+}>()
+
 const router = useRouter()
 const route = useRoute()
+const isDesktopEmbedded = computed(() => isDesktopRouteName(route.name) || Boolean(props.lockedInstanceId?.trim()))
+const resolvedLockedInstanceId = computed(() =>
+  props.lockedInstanceId?.trim() || (isDesktopRouteName(route.name) ? String(route.params.instanceId ?? '').trim() : ''),
+)
+const isLockedInstance = computed(() => Boolean(resolvedLockedInstanceId.value))
 const message = useMessage()
 const dialog = useDialog()
 const notification = useNotification()
@@ -369,6 +379,10 @@ async function loadInstances() {
     const response = await apiInstance.getInstanceOptions()
     const rows = (response.data ?? []) as InstanceSummaryItem[]
     instances.value = rows.filter(isInstallableGameInstance)
+    if (resolvedLockedInstanceId.value) {
+      selectedInstanceId.value = resolvedLockedInstanceId.value
+      return
+    }
     const requested = typeof route.query.instanceId === 'string' ? route.query.instanceId : ''
     if (instances.value.some(item => item.id === requested)) selectedInstanceId.value = requested
     if (instances.value.length === 0) selectedInstanceId.value = ''
@@ -378,7 +392,7 @@ async function loadInstances() {
   }
   catch (error: unknown) {
     instances.value = []
-    selectedInstanceId.value = ''
+    selectedInstanceId.value = resolvedLockedInstanceId.value || ''
     if (!isAuthUnauthorizedError(error)) message.error(getErrorMessage(error, '加载实例失败，请稍后重试'))
   }
   finally {
@@ -777,12 +791,28 @@ watch(activeTab, (tab) => {
 
 watch(() => route.query, (query) => {
   activeTab.value = query.tab === 'market' ? 'market' : 'subscribed'
+  if (isLockedInstance.value) {
+    return
+  }
   const id = typeof query.instanceId === 'string' ? query.instanceId : ''
   if (id && id !== selectedInstanceId.value && instances.value.some(item => item.id === id)) onInstanceChange(id)
 })
 
+watch(resolvedLockedInstanceId, (nextId) => {
+  if (!pageActive || loadingInstances.value || !nextId || nextId === selectedInstanceId.value) {
+    return
+  }
+  onInstanceChange(nextId)
+})
+
 watch([selectedInstanceId, activeTab], ([instanceId, tab]) => {
   if (!pageActive || loadingInstances.value || !instanceId) return
+  if (isLockedInstance.value) {
+    if (route.query.tab !== tab) {
+      void router.replace({ query: { ...route.query, tab } })
+    }
+    return
+  }
   if (route.query.instanceId !== instanceId || route.query.tab !== tab) {
     void router.replace({ query: { ...route.query, instanceId, tab } })
   }
@@ -803,12 +833,13 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="dst-mod-page min-w-0 p-3 md:p-4">
+  <div :class="['dst-mod-page min-w-0', isDesktopEmbedded ? 'p-0' : 'p-3 md:p-4']">
     <FaPageMain class="!m-0 min-w-0" main-class="!p-3 sm:!p-5">
       <template #title>
         <div class="flex flex-wrap items-center gap-3">
           <h1 class="mr-auto text-lg font-semibold">Mod 管理</h1>
           <NSelect
+            v-if="!isLockedInstance"
             class="mod-instance-select"
             :value="selectedInstanceId || null"
             :loading="loadingInstances"
@@ -831,7 +862,7 @@ onBeforeUnmount(() => {
       </template>
 
       <NButton
-        v-if="!hasInstallableInstances && !loadingInstances && hasPermission('instance:read')"
+        v-if="!isLockedInstance && !hasInstallableInstances && !loadingInstances && hasPermission('instance:read')"
         type="primary"
         class="mb-3"
         @click="router.push(routeToNodeInstance())"

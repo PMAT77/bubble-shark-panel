@@ -9,6 +9,7 @@ import { createConsoleLogBuffer } from './consoleLogBuffer'
 import type { InstanceConnectInfo, InstanceConsoleLogFilter, InstanceConsoleLogLine, InstanceItem } from '@/api/modules/instance'
 import apiInstance from '@/api/modules/instance'
 import { routeToNodeInstance } from '@/navigation/game-routes'
+import { isConsoleRouteName, isDesktopRouteName } from '@/views/desktop/desktop-routes'
 import { copyTextToClipboard } from '@/utils/copyToClipboard'
 import { consoleLogStreamClass, consoleLogWorldLabel, filterConsoleLines, formatConsoleLogLineForCopy, isCommandEcho } from './consoleLogDisplay'
 import { formatDateTime } from './utils'
@@ -73,7 +74,8 @@ let initializing = false
  * 否则用户会在别的页面上被后台逻辑顶回实例管理列表。
  */
 let pageActive = true
-const isConsoleRouteActive = computed(() => route.name === 'nodeInstanceConsole')
+const isDesktopEmbedded = computed(() => isDesktopRouteName(route.name))
+const isConsoleRouteActive = computed(() => isConsoleRouteName(route.name))
 
 function ownsCurrentPage() {
   return pageActive && isConsoleRouteActive.value
@@ -415,7 +417,7 @@ watch(instanceId, async (nextId, prevId) => {
 })
 
 watch(() => route.name, (name) => {
-  if (name !== 'nodeInstanceConsole') deactivate()
+  if (!isConsoleRouteName(name)) deactivate()
 })
 
 function activate() {
@@ -435,7 +437,7 @@ onBeforeUnmount(deactivate)
 </script>
 
 <template>
-  <FaPageMain :title="pageTitle">
+  <FaPageMain :title="isDesktopEmbedded ? '' : pageTitle" :class="{ '!m-0': isDesktopEmbedded }">
     <div class="space-y-4">
       <div class="flex flex-wrap gap-2 items-center justify-between">
         <NSpace size="small">
@@ -444,7 +446,7 @@ onBeforeUnmount(deactivate)
           </NTag>
           <span v-if="startupReadiness" class="text-xs text-muted-foreground">{{ startupReadiness.label }}</span>
         </NSpace>
-        <NButton size="small" @click="goBack">
+        <NButton v-if="!isDesktopEmbedded" size="small" @click="goBack">
           返回实例列表
         </NButton>
       </div>

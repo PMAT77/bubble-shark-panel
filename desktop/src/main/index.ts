@@ -14,7 +14,7 @@ import { scanLocalKleiSaves } from './local-saves'
 import { SleepPreventionController } from './power'
 import { SystemProxyBridge } from './proxy-bridge'
 import { DesktopTrayController } from './tray'
-import type { DesktopRunningInstanceInfo, DesktopUpdateStatus } from '@shared/contracts/desktop-ipc'
+import type { DesktopPreferencesPatch, DesktopRunningInstanceInfo, DesktopUpdateStatus } from '@shared/contracts/desktop-ipc'
 import type { PendingCertificatePrompt, ShellStateSnapshot } from './types'
 import { DesktopUpdater } from './updater'
 import { WorkspaceManager } from './workspace-manager'
@@ -286,6 +286,22 @@ async function bootstrapApplication(): Promise<void> {
   ipcMain.handle('bsp-desktop:install-update', async (event) => {
     assertLocalSender(event, workspaceManager.getLocalPort())
     await updater.downloadAndInstall()
+  })
+
+  ipcMain.handle('bsp-desktop:get-preferences', (event) => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    return configStore.getPreferences()
+  })
+
+  ipcMain.handle('bsp-desktop:update-preferences', async (event, patch: DesktopPreferencesPatch) => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    const next = configStore.updatePreferences(patch ?? {})
+    if (typeof patch?.followSystemProxy === 'boolean') {
+      proxyBridge.setFollowSystem(next.followSystemProxy)
+      const info = await proxyBridge.resolveCurrent()
+      backendHost.updateProxy(info)
+    }
+    return next
   })
 
   // 注册 Shell 控制 IPC（仅允许外框 BrowserWindow 调用）

@@ -46,6 +46,7 @@ import {
   routeToDstRoomSettings,
   routeToDstWorldList,
 } from '@/navigation/game-routes'
+import { isDesktopRouteName } from '@/views/desktop/desktop-routes'
 import { isInstanceInstallingStatus } from '@/views/node/instance/instanceDisplay'
 import { resolveShardDisplayStatus, statusTagType } from '@/constants/statusDictionary'
 import { tryNotifyHostMemoryPressure } from '@/utils/hostMemoryPressure'
@@ -76,6 +77,7 @@ const { isNarrowViewport, formLabelPlacement, formLabelWidth } = useNarrowFormLa
 const { guidance: hostMemoryGuidance } = useHostMemoryGuidance()
 
 const instanceId = computed(() => String(route.params.instanceId ?? ''))
+const isDesktopEmbedded = computed(() => isDesktopRouteName(route.name))
 const loading = ref(false)
 const configError = ref('')
 const activeSaveOperation = shallowRef<ShardSaveOperation | null>(null)
@@ -599,12 +601,13 @@ onActivated(() => {
     :class="[
       'dst-world-settings',
       {
+        '!m-0 dst-world-settings--desktop': isDesktopEmbedded,
         'dst-world-settings--portal-fill': isPortalMapsFillActive,
         'dst-world-settings--map-fill': isSingleMapFillActive,
       },
     ]"
   >
-    <template #title>
+    <template v-if="!isDesktopEmbedded" #title>
       <div class="flex flex-wrap items-center justify-between gap-4">
         <h1 class="text-lg font-semibold">
           {{ pageTitle }}
@@ -627,6 +630,7 @@ onActivated(() => {
       :selected-world-id="selectedManagedWorldId"
       :selectable="Boolean(managedConfig)"
       :portal-list="portalList"
+      :hide-instance-lifecycle="isDesktopEmbedded"
       @select="selectManagedWorld"
       @changed="loadConfig"
     />
@@ -710,7 +714,7 @@ onActivated(() => {
         :description="configError || '未能加载世界配置。'"
       >
         <template #extra>
-          <NButton size="small" @click="goBack">
+          <NButton v-if="!isDesktopEmbedded" size="small" @click="goBack">
             返回世界列表
           </NButton>
           <NButton v-if="instanceId" size="small" class="ml-2" @click="loadConfig()">
@@ -918,6 +922,10 @@ onActivated(() => {
     );
   }
 
+  .dst-world-settings--desktop.dst-world-settings--portal-fill {
+    min-height: calc(var(--g-main-content-height) - 1.5rem);
+  }
+
   .dst-world-settings--portal-fill > :deep(.group\/pagemain) {
     display: flex;
     flex: 1 1 0%;
@@ -936,6 +944,10 @@ onActivated(() => {
       - var(--g-slots-layout-bottom-height, 0px)
       - 2rem
     );
+  }
+
+  .dst-world-settings--desktop.dst-world-settings--map-fill {
+    min-height: calc(var(--g-main-content-height) - 1.5rem);
   }
 
   .dst-world-settings--map-fill > :deep(.group\/pagemain) {

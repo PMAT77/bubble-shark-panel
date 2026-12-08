@@ -11,6 +11,7 @@ import apiPlayer from '@/api/modules/player'
 import { instanceSupportsDstRoom } from '@/composables/useGameInstance'
 import { statusTagType } from '@/constants/statusDictionary'
 import { routeToDstPlayerList } from '@/navigation/game-routes'
+import { isDesktopRouteName } from '@/views/desktop/desktop-routes'
 import { getInstanceState } from '@/views/node/instance/instanceDisplay'
 
 defineOptions({
@@ -34,6 +35,7 @@ const dialog = useDialog()
 const message = useMessage()
 
 const instanceId = computed(() => String(route.params.instanceId ?? ''))
+const isDesktopEmbedded = computed(() => isDesktopRouteName(route.name))
 const instance = ref<InstanceSummaryItem | null>(null)
 const instanceLoaded = ref(false)
 const roster = ref<PlayerOnlineRosterDto | null>(null)
@@ -43,6 +45,7 @@ const actingKuId = ref<string | null>(null)
 /** 白名单预留位：来自房间配置，为 0 时白名单不生效 */
 const whitelistSlots = ref(0)
 let pageActive = false
+let rosterVersion = 0
 
 const listPanel = ref<InstanceType<typeof PlayerListsPanel> | null>(null)
 
@@ -50,56 +53,70 @@ const state = computed(() => (instance.value ? getInstanceState(instance.value) 
 const onlineKuIds = computed(() => (roster.value?.players ?? []).map(player => player.kuId))
 
 async function loadInstance() {
+  const targetId = instanceId.value
   try {
     // 只拿实例标识：本页在「玩家管理」模块下，不需要也不该要求「查看实例」
     const response = await apiInstance.getInstanceOptions()
+    if (targetId !== instanceId.value) return
     const list = response.data ?? []
-    instance.value = list.find(item => item.id === instanceId.value) ?? null
+    instance.value = list.find(item => item.id === targetId) ?? null
   }
   catch {
     // 业务错误由全局拦截器提示
   }
   finally {
-    instanceLoaded.value = true
+    if (targetId === instanceId.value) {
+      instanceLoaded.value = true
+    }
   }
 }
 
 async function loadWhitelistSlots() {
+  const targetId = instanceId.value
   /**
    * 白名单预留位是房间配置（`room:read`），本页只有 `player:read`：
    * 无权时不发这个请求（会 403），按"未启用"处理——名单面板自己会再校正一次。
    */
-  if (!hasPermission('room:read')) {
+  if (!hasPermission('room:read') || !targetId) {
     whitelistSlots.value = 0
     return
   }
   try {
-    const { data } = await apiCluster.getClusterConfig(instanceId.value)
+    const { data } = await apiCluster.getClusterConfig(targetId)
+    if (targetId !== instanceId.value) return
     whitelistSlots.value = data.whitelistSlots
   }
   catch {
     // 读不到房间配置时按未启用处理，名单面板自己也会用接口返回值再校正一次
-    whitelistSlots.value = 0
+    if (targetId === instanceId.value) {
+      whitelistSlots.value = 0
+    }
   }
 }
 
 async function loadRoster(options?: { silent?: boolean }) {
-  if (!instanceId.value) {
+  const targetId = instanceId.value
+  if (!targetId) {
     return
   }
+  const version = ++rosterVersion
   if (!options?.silent) {
     rosterLoading.value = true
   }
   try {
-    const { data } = await apiPlayer.getOnlinePlayers(instanceId.value)
+    const { data } = await apiPlayer.getOnlinePlayers(targetId)
+    if (version !== rosterVersion || targetId !== instanceId.value) return
     roster.value = data
     rosterError.value = null
   }
   catch (error) {
+    if (version !== rosterVersion || targetId !== instanceId.value) return
     rosterError.value = error instanceof Error ? error.message : '读取在线玩家失败'
   }
   finally {
-    rosterLoading.value = false
+    if (version === rosterVersion && targetId === instanceId.value) {
+      rosterLoading.value = false
+    }
   }
 }
 
@@ -284,24 +301,29 @@ onBeforeUnmount(() => {
 })
 
 watch(instanceId, () => {
+  poller.stop()
+  rosterVersion++
+  instance.value = null
+  instanceLoaded.value = false
   roster.value = null
+  rosterError.value = null
   whitelistSlots.value = 0
   void reloadAll()
 })
 </script>
 
 <template>
-  <FaPageMain>
+  <FaPageMain :class="{ '!m-0': isDesktopEmbedded }">
     <div class="space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-2 min-w-0">
-          <NButton size="small" quaternary @click="goBack">
+          <NButton v-if="!isDesktopEmbedded" size="small" quaternary @click="goBack">
             <template #icon>
               <FaIcon name="i-lucide:arrow-left" />
             </template>
             返回玩家列表
           </NButton>
-          <span class="font-medium truncate">{{ instance?.name ?? '玩家管理' }}</span>
+          <span v-if="!isDesktopEmbedded" class="font-medium truncate">{{ instance?.name ?? '玩家管理' }}</span>
           <NTag v-if="state" size="small" :bordered="false" :type="statusTagType(state.tone)">
             {{ state.label }}
           </NTag>

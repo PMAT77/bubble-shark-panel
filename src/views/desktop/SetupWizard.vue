@@ -1,10 +1,8 @@
 <script setup lang="ts">
 import {
-  darkTheme,
   NAlert,
   NButton,
   NCard,
-  NConfigProvider,
   NInput,
   NProgress,
   NStep,
@@ -19,6 +17,8 @@ import apiInstance from '@/api/modules/instance'
 import apiNode from '@/api/modules/node'
 import { getDesktopBridge } from '@/utils/desktop-bridge'
 import type { LocalKleiSaveCandidate } from '../../../shared/contracts/desktop-ipc'
+import { persistLastActiveInstanceId } from './desktop-preferences'
+import { DESKTOP_PATHS, desktopWorldLocation } from './desktop-routes'
 
 defineOptions({
   name: 'DesktopSetupWizard',
@@ -30,7 +30,7 @@ const { auth: hasPermission } = useAppAuth()
 const bridge = getDesktopBridge()
 
 const currentStep = ref(1)
-const dataRoot = ref('D:\\BubbleSharkData')
+const worldInstallRoot = ref('D:\\BubbleSharkData\\instances')
 const freeGb = ref<number | null>(null)
 const worldName = ref('MyDSTWorld')
 const proxyEnabled = ref(false)
@@ -55,21 +55,10 @@ const importError = ref('')
 
 let installPollTimer: ReturnType<typeof setInterval> | null = null
 
-const themeOverrides = {
-  common: {
-    primaryColor: '#E8923A',
-    primaryColorHover: '#F3A14C',
-    primaryColorPressed: '#CF7E28',
-    cardColor: '#1E1A16',
-    modalColor: '#1E1A16',
-    bodyColor: '#161412',
-  },
-}
-
 const pathError = computed(() => {
-  const val = dataRoot.value.trim()
+  const val = worldInstallRoot.value.trim()
   if (!val) return '请选择目录'
-  if (!/^[A-Za-z]:[\\/]/.test(val)) return '需包含 Windows 盘符（如 D:\\BubbleSharkData）'
+  if (!/^[A-Za-z]:[\\/]/.test(val)) return '需包含 Windows 盘符（如 D:\\BubbleSharkData\\instances）'
   if (/[^\x20-\x7E]|\s/.test(val)) return '目录路径不能包含中文或空格'
   return ''
 })
@@ -87,12 +76,18 @@ function formatSizeMb(bytes: number): string {
 onMounted(async () => {
   if (!bridge) return
   try {
-    const [suggested, proxy] = await Promise.all([
-      bridge.suggestDefaultDataRoot(),
+    const [prefs, suggested, proxy] = await Promise.all([
+      bridge.getDesktopPreferences().catch(() => null),
+      bridge.suggestDefaultDataRoot().catch(() => null),
       bridge.getSystemProxyStatus(),
     ])
-    if (suggested?.path) {
-      dataRoot.value = suggested.path
+    if (prefs?.defaultWorldRoot) {
+      worldInstallRoot.value = prefs.defaultWorldRoot
+    }
+    else if (suggested?.path) {
+      worldInstallRoot.value = `${suggested.path.replace(/[\\/]+$/, '')}\\instances`
+    }
+    if (suggested && typeof suggested.freeGb === 'number') {
       freeGb.value = suggested.freeGb
     }
     proxyEnabled.value = proxy.enabled
@@ -113,7 +108,7 @@ onBeforeUnmount(() => {
 
 async function handlePickDirectory() {
   if (!bridge) return
-  const picked = await bridge.pickAsciiDirectory(dataRoot.value)
+  const picked = await bridge.pickAsciiDirectory(worldInstallRoot.value)
   if (!picked.ok) {
     if (picked.error && picked.error !== '已取消选择') {
       message.warning(picked.error)
@@ -121,7 +116,7 @@ async function handlePickDirectory() {
     return
   }
   if (picked.path) {
-    dataRoot.value = picked.path
+    worldInstallRoot.value = picked.path
   }
 }
 
@@ -213,9 +208,9 @@ async function handleStartInstall() {
       }
     }
 
-    const baseRoot = dataRoot.value.replace(/[\\/]+$/, '')
+    const baseRoot = worldInstallRoot.value.replace(/[\\/]+$/, '')
     const folderName = buildSafeFolderSegment(worldName.value)
-    const targetInstallPath = `${baseRoot}\\instances\\${folderName}`
+    const targetInstallPath = `${baseRoot}\\${folderName}`
     if (createdInstanceId.value && createdInstallPath.value === targetInstallPath) {
       installPhaseText.value = '正在重试下载 SteamCMD 与饥荒服务端'
       await apiInstance.updateInstance(createdInstanceId.value, { force: true })
@@ -317,6 +312,15 @@ async function loadLocalSaves() {
   }
 }
 
+async function enterCreatedWorkbench() {
+  if (createdInstanceId.value) {
+    await persistLastActiveInstanceId(createdInstanceId.value)
+    await router.replace(desktopWorldLocation(createdInstanceId.value, 'overview'))
+    return
+  }
+  await router.replace(DESKTOP_PATHS.gallery)
+}
+
 async function handleImportSave(candidate: LocalKleiSaveCandidate) {
   if (!hasPermission('backup:import')) {
     message.error('当前账号缺少导入存档权限')
@@ -331,7 +335,7 @@ async function handleImportSave(candidate: LocalKleiSaveCandidate) {
       sourceLabel: candidate.sourceLabel,
     })
     message.success('存档导入成功')
-    await router.replace('/desktop/gallery')
+    await enterCreatedWorkbench()
   }
   catch (err) {
     importError.value = err instanceof Error ? err.message : '导入本机存档失败'
@@ -343,185 +347,183 @@ async function handleImportSave(candidate: LocalKleiSaveCandidate) {
 
 async function handleSkipToGallery() {
   sessionStorage.setItem('bspDesktopSkippedWizard', '1')
-  await router.replace('/desktop/gallery')
+  await router.replace(DESKTOP_PATHS.gallery)
 }
 </script>
 
 <template>
-  <NConfigProvider :theme="darkTheme" :theme-overrides="themeOverrides">
-    <div class="wizard-shell">
-      <div class="wizard-container">
-        <div class="wizard-top">
-          <div class="wizard-title-row">
-            <span class="flame-badge">
-              <FaIcon name="i-lucide:flame" class="text-lg text-[#E8923A]" />
-            </span>
-            <h1 class="m-0 text-xl font-semibold text-[#F6EFE8]">
-              初始化饥荒服务器
-            </h1>
-          </div>
-          <NButton quaternary size="small" @click="handleSkipToGallery">
-            跳过并进入画廊
-          </NButton>
+  <div class="wizard-shell">
+    <div class="wizard-container">
+      <div class="wizard-top">
+        <div class="wizard-title-row">
+          <span class="flame-badge">
+            <FaIcon name="i-lucide:flame" class="text-lg text-[#E8923A]" />
+          </span>
+          <h1 class="m-0 text-xl font-semibold text-[#F6EFE8]">
+            初始化饥荒服务器
+          </h1>
         </div>
-
-        <NSteps :current="currentStep" size="small" class="mb-6">
-          <NStep title="目录与环境" />
-          <NStep title="Klei 令牌" />
-          <NStep title="世界存档" />
-        </NSteps>
-
-        <!-- Step 1 -->
-        <NCard v-if="currentStep === 1" :bordered="true" class="wizard-card">
-          <div class="space-y-4">
-            <div>
-              <div class="field-label">
-                世界名称
-              </div>
-              <NInput v-model:value="worldName" :disabled="preparing" placeholder="输入世界名称" maxlength="64" />
-            </div>
-
-            <div>
-              <div class="flex items-center justify-between mb-1">
-                <span class="field-label">数据与游戏目录</span>
-                <span v-if="freeGb !== null" class="text-xs text-[#A99C8F]">可用 {{ freeGb }} GB</span>
-              </div>
-              <div class="flex gap-2">
-                <NInput v-model:value="dataRoot" :disabled="preparing" placeholder="D:\BubbleSharkData" />
-                <NButton :disabled="preparing" @click="handlePickDirectory">
-                  选择目录
-                </NButton>
-              </div>
-              <p v-if="pathError" class="mt-1 text-xs text-red-400">
-                {{ pathError }}
-              </p>
-            </div>
-
-            <div class="proxy-row">
-              <div class="flex items-center gap-2 text-sm text-[#D6CBC0]">
-                <span>跟随系统代理</span>
-                <NTag v-if="detectedProxy" size="small" type="warning">
-                  {{ detectedProxy }}
-                </NTag>
-                <NTag v-else size="small">
-                  直连
-                </NTag>
-              </div>
-              <NSwitch :value="followSystemProxy" :disabled="preparing" @update:value="handleToggleProxy" />
-            </div>
-
-            <div v-if="preparing" class="space-y-2 pt-2">
-              <NProgress type="line" :percentage="installPercent" color="#E8923A" />
-              <div class="text-xs text-[#CBBFB3]">
-                {{ installPhaseText }}
-              </div>
-            </div>
-
-            <NAlert v-if="installError" type="error">
-              {{ installError }}
-            </NAlert>
-
-            <div class="flex justify-end gap-2 pt-2">
-              <NButton
-                v-if="hasPermission('instance:create') && hasPermission('instance:update')"
-                type="primary"
-                :loading="preparing"
-                :disabled="Boolean(pathError) || preparing"
-                @click="handleStartInstall"
-              >
-                {{ preparing ? '正在下载服务端...' : '创建并下载服务端' }}
-              </NButton>
-            </div>
-          </div>
-        </NCard>
-
-        <!-- Step 2 -->
-        <NCard v-else-if="currentStep === 2" :bordered="true" class="wizard-card">
-          <div class="space-y-4">
-            <div class="flex items-center justify-between">
-              <span class="field-label">Klei 服务器令牌 (Cluster Token)</span>
-              <NButton size="small" secondary @click="handleOpenKleiTokenPage">
-                前往 Klei 官网获取
-              </NButton>
-            </div>
-
-            <NInput
-              v-model:value="clusterToken"
-              type="password"
-              show-password-on="click"
-              placeholder="粘贴 pds-g^KU_... 令牌"
-            />
-
-            <NAlert v-if="tokenError" type="error">
-              {{ tokenError }}
-            </NAlert>
-
-            <div class="flex justify-between pt-2">
-              <NButton @click="currentStep = 3; loadLocalSaves()">
-                稍后配置
-              </NButton>
-              <NButton
-                v-if="hasPermission('room:write')"
-                type="primary"
-                :loading="savingToken"
-                @click="handleSaveToken"
-              >
-                保存并继续
-              </NButton>
-            </div>
-          </div>
-        </NCard>
-
-        <!-- Step 3 -->
-        <NCard v-else :bordered="true" class="wizard-card">
-          <div class="space-y-4">
-            <div class="flex items-center justify-between">
-              <span class="field-label">本机已有存档</span>
-              <NButton size="small" :loading="scanningSaves" @click="loadLocalSaves">
-                重新扫描
-              </NButton>
-            </div>
-
-            <NAlert v-if="importError" type="error">
-              {{ importError }}
-            </NAlert>
-
-            <div v-if="localSaves.length > 0" class="save-list">
-              <div v-for="save in localSaves" :key="save.id" class="save-item">
-                <div class="min-w-0">
-                  <div class="font-medium text-sm text-[#F3EDE6] truncate">
-                    {{ save.clusterName || save.clusterDirName }}
-                  </div>
-                  <div class="text-xs text-[#A39689] truncate mt-0.5">
-                    {{ save.sourceLabel }} · {{ save.hasCaves ? '地面+洞穴' : '仅地面' }} · {{ save.modCount }} Mod · {{ formatSizeMb(save.sizeBytes) }}
-                  </div>
-                </div>
-                <NButton
-                  v-if="hasPermission('backup:import')"
-                  size="small"
-                  type="primary"
-                  :loading="importingSaveId === save.id"
-                  :disabled="Boolean(importingSaveId)"
-                  @click="handleImportSave(save)"
-                >
-                  导入
-                </NButton>
-              </div>
-            </div>
-            <div v-else class="text-sm text-[#9B8E82] py-4 text-center">
-              未发现本地客户端存档，可直接使用全新世界开服。
-            </div>
-
-            <div class="flex justify-end pt-2">
-              <NButton type="primary" @click="router.replace('/desktop/gallery')">
-                完成并进入世界画廊
-              </NButton>
-            </div>
-          </div>
-        </NCard>
+        <NButton quaternary size="small" @click="handleSkipToGallery">
+          跳过并进入总览
+        </NButton>
       </div>
+
+      <NSteps :current="currentStep" size="small" class="mb-6">
+        <NStep title="目录与环境" />
+        <NStep title="Klei 令牌" />
+        <NStep title="世界存档" />
+      </NSteps>
+
+      <!-- Step 1 -->
+      <NCard v-if="currentStep === 1" :bordered="true" class="wizard-card">
+        <div class="space-y-4">
+          <div>
+            <div class="field-label">
+              世界名称
+            </div>
+            <NInput v-model:value="worldName" :disabled="preparing" placeholder="输入世界名称" maxlength="64" />
+          </div>
+
+          <div>
+            <div class="flex items-center justify-between mb-1">
+              <span class="field-label">世界安装目录</span>
+              <span v-if="freeGb !== null" class="text-xs text-[#A99C8F]">可用 {{ freeGb }} GB</span>
+            </div>
+            <div class="flex gap-2">
+              <NInput v-model:value="worldInstallRoot" :disabled="preparing" placeholder="D:\BubbleSharkData\instances" />
+              <NButton :disabled="preparing" @click="handlePickDirectory">
+                选择目录
+              </NButton>
+            </div>
+            <p v-if="pathError" class="mt-1 text-xs text-red-400">
+              {{ pathError }}
+            </p>
+          </div>
+
+          <div class="proxy-row">
+            <div class="flex items-center gap-2 text-sm text-[#D6CBC0]">
+              <span>跟随系统代理</span>
+              <NTag v-if="detectedProxy" size="small" type="warning">
+                {{ detectedProxy }}
+              </NTag>
+              <NTag v-else size="small">
+                直连
+              </NTag>
+            </div>
+            <NSwitch :value="followSystemProxy" :disabled="preparing" @update:value="handleToggleProxy" />
+          </div>
+
+          <div v-if="preparing" class="space-y-2 pt-2">
+            <NProgress type="line" :percentage="installPercent" color="#E8923A" />
+            <div class="text-xs text-[#CBBFB3]">
+              {{ installPhaseText }}
+            </div>
+          </div>
+
+          <NAlert v-if="installError" type="error">
+            {{ installError }}
+          </NAlert>
+
+          <div class="flex justify-end gap-2 pt-2">
+            <NButton
+              v-if="hasPermission('instance:create') && hasPermission('instance:update')"
+              type="primary"
+              :loading="preparing"
+              :disabled="Boolean(pathError) || preparing"
+              @click="handleStartInstall"
+            >
+              {{ preparing ? '正在下载服务端...' : '创建并下载服务端' }}
+            </NButton>
+          </div>
+        </div>
+      </NCard>
+
+      <!-- Step 2 -->
+      <NCard v-else-if="currentStep === 2" :bordered="true" class="wizard-card">
+        <div class="space-y-4">
+          <div class="flex items-center justify-between">
+            <span class="field-label">Klei 服务器令牌 (Cluster Token)</span>
+            <NButton size="small" secondary @click="handleOpenKleiTokenPage">
+              前往 Klei 官网获取
+            </NButton>
+          </div>
+
+          <NInput
+            v-model:value="clusterToken"
+            type="password"
+            show-password-on="click"
+            placeholder="粘贴 pds-g^KU_... 令牌"
+          />
+
+          <NAlert v-if="tokenError" type="error">
+            {{ tokenError }}
+          </NAlert>
+
+          <div class="flex justify-between pt-2">
+            <NButton @click="currentStep = 3; loadLocalSaves()">
+              稍后配置
+            </NButton>
+            <NButton
+              v-if="hasPermission('room:write')"
+              type="primary"
+              :loading="savingToken"
+              @click="handleSaveToken"
+            >
+              保存并继续
+            </NButton>
+          </div>
+        </div>
+      </NCard>
+
+      <!-- Step 3 -->
+      <NCard v-else :bordered="true" class="wizard-card">
+        <div class="space-y-4">
+          <div class="flex items-center justify-between">
+            <span class="field-label">本机已有存档</span>
+            <NButton size="small" :loading="scanningSaves" @click="loadLocalSaves">
+              重新扫描
+            </NButton>
+          </div>
+
+          <NAlert v-if="importError" type="error">
+            {{ importError }}
+          </NAlert>
+
+          <div v-if="localSaves.length > 0" class="save-list">
+            <div v-for="save in localSaves" :key="save.id" class="save-item">
+              <div class="min-w-0">
+                <div class="font-medium text-sm text-[#F3EDE6] truncate">
+                  {{ save.clusterName || save.clusterDirName }}
+                </div>
+                <div class="text-xs text-[#A39689] truncate mt-0.5">
+                  {{ save.sourceLabel }} · {{ save.hasCaves ? '地面+洞穴' : '仅地面' }} · {{ save.modCount }} Mod · {{ formatSizeMb(save.sizeBytes) }}
+                </div>
+              </div>
+              <NButton
+                v-if="hasPermission('backup:import')"
+                size="small"
+                type="primary"
+                :loading="importingSaveId === save.id"
+                :disabled="Boolean(importingSaveId)"
+                @click="handleImportSave(save)"
+              >
+                导入
+              </NButton>
+            </div>
+          </div>
+          <div v-else class="text-sm text-[#9B8E82] py-4 text-center">
+            未发现本地客户端存档，可直接使用全新世界开服。
+          </div>
+
+          <div class="flex justify-end pt-2">
+            <NButton type="primary" @click="enterCreatedWorkbench">
+              完成并进入工作台
+            </NButton>
+          </div>
+        </div>
+      </NCard>
     </div>
-  </NConfigProvider>
+  </div>
 </template>
 
 <style scoped>
@@ -531,7 +533,7 @@ async function handleSkipToGallery() {
   align-items: center;
   justify-content: center;
   padding: 28px 20px;
-  background: radial-gradient(circle at 50% 20%, #261e18 0%, #161412 72%);
+  background: radial-gradient(circle at 50% 20%, #261e18 0%, #141210 72%);
 }
 
 .wizard-container {

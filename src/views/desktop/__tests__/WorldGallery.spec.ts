@@ -1,0 +1,197 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import WorldGallery from '../WorldGallery.vue'
+
+const {
+  pushMock,
+  replaceMock,
+  getInstanceListMock,
+  startInstanceMock,
+  stopInstanceMock,
+  getInstanceConnectInfoMock,
+} = vi.hoisted(() => ({
+  pushMock: vi.fn(),
+  replaceMock: vi.fn(),
+  getInstanceListMock: vi.fn(),
+  startInstanceMock: vi.fn(),
+  stopInstanceMock: vi.fn(),
+  getInstanceConnectInfoMock: vi.fn(),
+}))
+
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ push: pushMock, replace: replaceMock }),
+}))
+
+vi.mock('@/composables/app/auth', () => ({
+  useAppAuth: () => ({ auth: () => true }),
+}))
+
+vi.mock('@/api/modules/instance', () => ({
+  default: {
+    getInstanceList: getInstanceListMock,
+    startInstance: startInstanceMock,
+    stopInstance: stopInstanceMock,
+    getInstanceConnectInfo: getInstanceConnectInfoMock,
+  },
+}))
+
+vi.mock('@/api/modules/cluster', () => ({
+  default: {
+    getClusterConfig: vi.fn(),
+    saveClusterConfig: vi.fn(),
+  },
+}))
+
+vi.mock('@/api/modules/backup', () => ({
+  default: {
+    importLocalSaveDirectory: vi.fn(),
+  },
+}))
+
+vi.mock('naive-ui', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('naive-ui')>()
+  return {
+    ...actual,
+    useMessage: () => ({
+      success: vi.fn(),
+      error: vi.fn(),
+      warning: vi.fn(),
+      info: vi.fn(),
+    }),
+  }
+})
+
+describe('WorldGallery.vue', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    window.bspDesktop = {
+      version: '1.1.0',
+      isPortable: false,
+      consumeBootstrapSession: vi.fn(),
+      pickAsciiDirectory: vi.fn(),
+      suggestDefaultDataRoot: vi.fn(),
+      scanLocalKleiSaves: vi.fn().mockResolvedValue([]),
+      openPathInExplorer: vi.fn(),
+      openExternalUrl: vi.fn(),
+      getSystemProxyStatus: vi.fn(),
+      setFollowSystemProxy: vi.fn(),
+      checkFirewallStatus: vi.fn(),
+      configureFirewallWithUac: vi.fn(),
+      restartBackend: vi.fn(),
+      checkAppUpdate: vi.fn(),
+      downloadAndInstallUpdate: vi.fn(),
+    }
+  })
+
+  afterEach(() => {
+    delete window.bspDesktop
+  })
+
+  it('renders world cards with invalid-token prompt and core lifecycle actions', async () => {
+    getInstanceListMock.mockResolvedValue({
+      data: [
+        {
+          id: 'inst-1',
+          nodeId: 'local-node',
+          name: '篝火测试服',
+          gameCode: '343050',
+          status: 'running',
+          installPath: 'D:\\BubbleSharkData\\instances\\demo',
+          configPath: null,
+          queryPort: null,
+          gamePort: 10999,
+          rconPort: null,
+          lastCommand: null,
+          lastError: null,
+          lastErrorPhase: null,
+          runtimeWarning: null,
+          runtimeReadyAt: '2026-01-01T00:00:00.000Z',
+          runtimeFailureKind: null,
+          unexpectedExitAt: null,
+          installLogStatus: 'success',
+          installPercent: 100,
+          installLogUpdatedAt: null,
+          updateAvailable: false,
+          localBuildId: '1',
+          remoteBuildId: '1',
+          updateCheckedAt: null,
+          runtimeStartedAt: '2026-01-01T00:00:00.000Z',
+          autoStart: false,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+        {
+          id: 'inst-2',
+          nodeId: 'local-node',
+          name: '令牌异常服',
+          gameCode: '343050',
+          status: 'error',
+          installPath: 'D:\\BubbleSharkData\\instances\\broken',
+          configPath: null,
+          queryPort: null,
+          gamePort: 11000,
+          rconPort: null,
+          lastCommand: null,
+          lastError: 'DST_CLUSTER_TOKEN_INVALID: 令牌无效',
+          lastErrorPhase: 'runtime',
+          runtimeWarning: null,
+          runtimeReadyAt: null,
+          runtimeFailureKind: null,
+          unexpectedExitAt: null,
+          installLogStatus: 'success',
+          installPercent: 100,
+          installLogUpdatedAt: null,
+          updateAvailable: false,
+          localBuildId: '1',
+          remoteBuildId: '1',
+          updateCheckedAt: null,
+          runtimeStartedAt: null,
+          autoStart: false,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    })
+    getInstanceConnectInfoMock.mockResolvedValue({
+      data: {
+        running: true,
+        command: 'c_connect("1.2.3.4", 10999)',
+        localCommand: 'c_connect("127.0.0.1", 10999)',
+        lanCommand: null,
+        host: '1.2.3.4',
+        port: 10999,
+        udpPorts: [10999],
+        roomName: '篝火测试服',
+        networkMode: 'public',
+        networkModeLabel: '公开大厅',
+        hasPassword: false,
+        hostSourceLabel: '公网',
+        isPlaceholder: false,
+        preferredMode: 'public',
+        hints: [],
+        consoleShards: { masterRunning: true, cavesConfigured: false, cavesRunning: false },
+      },
+    })
+
+    const wrapper = mount(WorldGallery, {
+      global: {
+        stubs: { FaIcon: true },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('篝火测试服')
+    expect(wrapper.text()).toContain('运行中')
+    expect(wrapper.text()).toContain('Klei 服务器令牌已失效')
+    expect(wrapper.text()).toContain('更新令牌')
+
+    const stopBtn = wrapper.findAll('button').find(b => b.text().includes('安全停服'))
+    expect(stopBtn).toBeDefined()
+    await stopBtn!.trigger('click')
+    expect(stopInstanceMock).toHaveBeenCalledWith('inst-1')
+
+    const manageBtn = wrapper.findAll('button').find(b => b.text().trim() === '管理')
+    await manageBtn!.trigger('click')
+    expect(pushMock).toHaveBeenCalledWith('/games/dst/rooms/inst-1/settings')
+  })
+})

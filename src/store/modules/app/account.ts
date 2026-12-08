@@ -1,5 +1,7 @@
 import apiApp from '@/api/modules/app'
 import router from '@/router'
+import { getDesktopBridge } from '@/utils/desktop-bridge'
+import type { DesktopBootstrapSession } from '../../../../shared/contracts/desktop-ipc'
 
 export const useAppAccountStore = defineStore('appAccount', () => {
   const appSettingsStore = useAppSettingsStore()
@@ -89,6 +91,28 @@ export const useAppAccountStore = defineStore('appAccount', () => {
     const res = await apiApp.guestLogin()
     persistSession(res.data, false)
     return res.data
+  }
+
+  function applyDesktopBootstrapSession(session: DesktopBootstrapSession) {
+    persistSession(session, true)
+  }
+
+  async function tryDesktopAutoLogin(): Promise<boolean> {
+    const bridge = getDesktopBridge()
+    if (!bridge) {
+      return false
+    }
+    try {
+      const session = await bridge.consumeBootstrapSession()
+      if (!session?.token || !session?.refreshToken) {
+        return false
+      }
+      applyDesktopBootstrapSession(session)
+      return true
+    }
+    catch {
+      return false
+    }
   }
 
   /** 落地一次登录结果；`login` 与 `loginAsGuest` 共用，避免两套实现漂移 */
@@ -256,6 +280,8 @@ export const useAppAccountStore = defineStore('appAccount', () => {
     isLogin,
     login,
     loginAsGuest,
+    applyDesktopBootstrapSession,
+    tryDesktopAutoLogin,
     applySessionTokens,
     logout,
     requestLogout,

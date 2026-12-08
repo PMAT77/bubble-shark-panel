@@ -1,0 +1,175 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import SetupWizard from '../SetupWizard.vue'
+
+const {
+  replaceMock,
+  createInstanceMock,
+  updateInstanceMock,
+  getInstanceListMock,
+  getInstallLogMock,
+  importLocalSaveMock,
+} = vi.hoisted(() => ({
+  replaceMock: vi.fn(),
+  createInstanceMock: vi.fn(),
+  updateInstanceMock: vi.fn(),
+  getInstanceListMock: vi.fn(),
+  getInstallLogMock: vi.fn(),
+  importLocalSaveMock: vi.fn(),
+}))
+
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ replace: replaceMock, push: vi.fn() }),
+}))
+
+vi.mock('@/composables/app/auth', () => ({
+  useAppAuth: () => ({ auth: () => true }),
+}))
+
+vi.mock('@/api/modules/node', () => ({
+  default: {
+    getNodeList: vi.fn().mockResolvedValue({ data: [{ id: 'local-node' }] }),
+    registerLocalNode: vi.fn(),
+  },
+}))
+
+vi.mock('@/api/modules/instance', () => ({
+  default: {
+    createInstance: createInstanceMock,
+    updateInstance: updateInstanceMock,
+    getInstanceList: getInstanceListMock,
+    getInstanceInstallLog: getInstallLogMock,
+  },
+}))
+
+vi.mock('@/api/modules/cluster', () => ({
+  default: {
+    getClusterConfig: vi.fn().mockResolvedValue({
+      data: {
+        networkMode: 'public',
+        clusterName: 'MyDSTWorld',
+        clusterDescription: '',
+        clusterPassword: '',
+        gameMode: 'survival',
+        maxPlayers: 6,
+        pvp: false,
+        pauseWhenEmpty: true,
+        voteEnabled: true,
+        clusterIntention: 'cooperative',
+        tickRate: 15,
+        whitelistSlots: 0,
+        maxSnapshots: 5,
+        shardEnabled: true,
+        bindIp: '0.0.0.0',
+        masterIp: '127.0.0.1',
+        masterPort: 10888,
+        clusterKey: 'k',
+        steamGroupOnly: false,
+        steamGroupId: '0',
+        steamGroupAdmins: false,
+      },
+    }),
+    saveClusterConfig: vi.fn().mockResolvedValue({ data: { saved: true } }),
+  },
+}))
+
+vi.mock('@/api/modules/backup', () => ({
+  default: {
+    importLocalSaveDirectory: importLocalSaveMock,
+  },
+}))
+
+vi.mock('naive-ui', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('naive-ui')>()
+  return {
+    ...actual,
+    useMessage: () => ({
+      success: vi.fn(),
+      error: vi.fn(),
+      warning: vi.fn(),
+      info: vi.fn(),
+    }),
+  }
+})
+
+describe('SetupWizard.vue', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    window.bspDesktop = {
+      version: '1.1.0',
+      isPortable: false,
+      consumeBootstrapSession: vi.fn(),
+      pickAsciiDirectory: vi.fn(),
+      suggestDefaultDataRoot: vi.fn().mockResolvedValue({
+        path: 'E:\\BubbleSharkData',
+        freeGb: 420,
+        drives: [],
+      }),
+      scanLocalKleiSaves: vi.fn().mockResolvedValue([]),
+      openPathInExplorer: vi.fn(),
+      openExternalUrl: vi.fn(),
+      getSystemProxyStatus: vi.fn().mockResolvedValue({
+        enabled: true,
+        detectedProxy: 'http://127.0.0.1:7890',
+        followSystem: true,
+      }),
+      setFollowSystemProxy: vi.fn().mockResolvedValue(undefined),
+      checkFirewallStatus: vi.fn(),
+      configureFirewallWithUac: vi.fn(),
+      restartBackend: vi.fn(),
+      checkAppUpdate: vi.fn(),
+      downloadAndInstallUpdate: vi.fn(),
+    }
+  })
+
+  afterEach(() => {
+    delete window.bspDesktop
+  })
+
+  it('loads recommended ASCII path, proxy tag, and validates non-ASCII input', async () => {
+    const wrapper = mount(SetupWizard, {
+      global: {
+        stubs: { FaIcon: true },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('可用 420 GB')
+    expect(wrapper.text()).toContain('http://127.0.0.1:7890')
+
+    const inputs = wrapper.findAll('input')
+    await inputs[1]!.setValue('D:\\中文路径\\dst')
+    await flushPromises()
+    expect(wrapper.text()).toContain('目录路径不能包含中文或空格')
+  })
+
+  it('creates instance, polls install, advances to token and saves into step 3', async () => {
+    createInstanceMock.mockResolvedValue({ data: { id: 'inst-new' } })
+    updateInstanceMock.mockResolvedValue({ data: {} })
+    getInstanceListMock.mockResolvedValue({
+      data: [{ id: 'inst-new', status: 'stopped', installPercent: 100, installLogStatus: 'success', lastError: null }],
+    })
+    getInstallLogMock.mockResolvedValue({
+      data: { progress: { phase: '完成', overallPercent: 100 } },
+    })
+
+    const wrapper = mount(SetupWizard, {
+      global: {
+        stubs: { FaIcon: true },
+      },
+    })
+    await flushPromises()
+
+    const startBtn = wrapper.findAll('button').find(b => b.text().includes('创建并下载服务端'))
+    expect(startBtn).toBeDefined()
+    await startBtn!.trigger('click')
+    await flushPromises()
+
+    expect(createInstanceMock).toHaveBeenCalledWith(expect.objectContaining({
+      nodeId: 'local-node',
+      gameCode: '343050',
+      installPath: 'E:\\BubbleSharkData\\instances\\MyDSTWorld',
+    }))
+    expect(wrapper.text()).toContain('Klei 服务器令牌')
+  })
+})

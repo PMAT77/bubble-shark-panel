@@ -56,6 +56,22 @@ const constantRoutes: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/desktop/gallery',
+    name: 'desktopGallery',
+    component: () => import('@/views/desktop/WorldGallery.vue'),
+    meta: {
+      title: '世界画廊',
+    },
+  },
+  {
+    path: '/desktop/setup',
+    name: 'desktopSetup',
+    component: () => import('@/views/desktop/SetupWizard.vue'),
+    meta: {
+      title: '初始化向导',
+    },
+  },
+  {
     path: '/:all(.*)*',
     name: 'notFound',
     component: () => import('@/views/[...all].vue'),

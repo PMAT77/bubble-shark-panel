@@ -3,6 +3,7 @@ import type { Router } from 'vue-router'
 import { useNProgress } from '@vueuse/integrations/useNProgress'
 import { warnKeepAliveComponentNameMissing } from 'virtual:fantastic-admin/turbo-console'
 import { ensureDynamicRoutes } from './ensure-dynamic-routes'
+import { isDesktopShell } from '@/utils/desktop-bridge'
 import '@/assets/styles/nprogress.css'
 
 function setupRoutes(router: Router) {
@@ -32,6 +33,18 @@ function setupRoutes(router: Router) {
       }
       // 是否已根据权限动态生成并注册路由
       if (appRouteStore.isGenerate) {
+        if (!isDesktopShell() && to.path.startsWith('/desktop/')) {
+          return {
+            path: appSettingsStore.settings.app.home.fullPath,
+            replace: true,
+          }
+        }
+        if (isDesktopShell() && (to.name === 'login' || to.name === 'home')) {
+          return {
+            path: '/desktop/gallery',
+            replace: true,
+          }
+        }
         // 导航菜单如果不是 single 模式，则需要根据 path 定位主导航菜单的选中状态
         appSettingsStore.settings.menu.mode !== 'single' && appMenuStore.setActived(appMenuStore.resolveActivedPathFromRoute(to))
         // 如果已登录状态下，进入登录页会强制跳转到主页（强制改密流程除外）
@@ -89,6 +102,16 @@ function setupRoutes(router: Router) {
       }
     }
     else {
+      if (isDesktopShell()) {
+        const authed = await appAccountStore.tryDesktopAutoLogin()
+        if (authed) {
+          return {
+            path: to.path,
+            query: to.query,
+            replace: true,
+          }
+        }
+      }
       if (to.name !== 'login') {
         return {
           name: 'login',

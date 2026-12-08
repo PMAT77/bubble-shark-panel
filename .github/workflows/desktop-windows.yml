@@ -1,0 +1,97 @@
+name: Desktop Windows Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - 'shared/contracts/desktop-ipc.ts'
+      - 'server/src/infra/container/windows-steamcmd-installer.ts'
+      - 'server/src/shared/desktop-ipc.ts'
+      - '.github/workflows/desktop-windows.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: desktop-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-desktop:
+    name: Build Windows Desktop
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c410c181273ba90b1 # v6.1.0
+        with:
+          version: 10.33.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install root dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build panel frontend and server bundle
+        run: |
+          pnpm run build
+          pnpm run build:server
+
+      - name: Install desktop dependencies
+        run: pnpm --dir desktop install --frozen-lockfile
+
+      - name: Desktop typecheck and unit tests
+        run: |
+          pnpm --dir desktop run typecheck
+          pnpm --dir desktop run test
+
+      - name: Package Windows installer and portable archive
+        run: pnpm --dir desktop run dist:win
+
+      - name: Sign Windows installer via SignPath (when configured)
+        if: vars.SIGNPATH_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          Write-Host "SignPath 签名钩子已预留，请在配置 SIGNPATH_ORGANIZATION_ID / SIGNPATH_PROJECT_SLUG 后接入 SignPath Submit/Wait 步骤。"
+
+      - name: Generate SHA256SUMS-windows.txt
+        shell: pwsh
+        run: |
+          Set-Location desktop/release
+          $files = Get-ChildItem -File | Where-Object { $_.Name -match '\.(exe|zip|yml)$' } | Sort-Object Name
+          $lines = foreach ($f in $files) {
+            $hash = (Get-FileHash -Algorithm SHA256 -Path $f.FullName).Hash.ToLowerInvariant()
+            "$hash  $($f.Name)"
+          }
+          $lines | Set-Content -Encoding utf8 -Path SHA256SUMS-windows.txt
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-desktop-release
+          path: |
+            desktop/release/*.exe
+            desktop/release/*.zip
+            desktop/release/latest.yml
+            desktop/release/SHA256SUMS-windows.txt
+
+      - name: Attach Windows assets to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            desktop/release/BubbleSharkPanel-Setup-*-x64.exe
+            desktop/release/BubbleSharkPanel-Portable-*-x64.zip
+            desktop/release/latest.yml
+            desktop/release/SHA256SUMS-windows.txt

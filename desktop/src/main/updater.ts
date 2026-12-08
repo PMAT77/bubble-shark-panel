@@ -2,7 +2,7 @@ import { app, shell } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import type { DesktopUpdateStatus } from '@shared/contracts/desktop-ipc'
 
-const GITHUB_RELEASES_URL = 'https://github.com/pmat77/BubbleSharkPanel/releases/latest'
+const GITHUB_RELEASES_URL = 'https://github.com/PMAT77/bubble-shark-panel/releases/latest'
 
 export class DesktopUpdater {
   private readonly isPortable: boolean
@@ -60,7 +60,7 @@ export class DesktopUpdater {
         checking: false,
         updateAvailable: true,
         latestVersion: info.version,
-        releaseUrl: `https://github.com/pmat77/BubbleSharkPanel/releases/tag/v${info.version}`,
+        releaseUrl: `https://github.com/PMAT77/bubble-shark-panel/releases/tag/v${info.version}`,
         error: null,
       })
     })
@@ -123,7 +123,7 @@ export class DesktopUpdater {
   private async checkLatestViaGitHubApi(): Promise<DesktopUpdateStatus> {
     try {
       this.setStatus({ checking: true, error: null })
-      const response = await fetch('https://api.github.com/repos/pmat77/BubbleSharkPanel/releases/latest', {
+      const response = await fetch('https://api.github.com/repos/PMAT77/bubble-shark-panel/releases/latest', {
         headers: { 'User-Agent': `BubbleSharkPanel-Desktop/${this.status.currentVersion}` },
       })
       if (!response.ok) {

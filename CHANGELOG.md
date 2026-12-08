@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- 新增 `BSP_RUNTIME_MODE=desktop` 运行模式与独立 `desktop/`（Electron 35+）Windows 10/11 桌面端，提供 NSIS 单用户安装包与 `.portable` 便携包，内置 `utilityProcess` 后端托管、系统托盘停服、防睡眠锁、Windows 防火墙按需 UAC 放行、系统代理透传与多工作区切换（本机 + 远程 Linux/NAS 面板）。
+- 新增 Windows SteamCMD 自动下载器（含退出码 `7` 续跑与 Klei 失效令牌精确诊断 `DST_CLUSTER_TOKEN_INVALID`）、NTFS Junction 零拷贝 Mod 接入、`System32\tar.exe` / `tar-stream` 打包回退、`Get-Process` Win11 24H2 进程指标降级及纯 ASCII 安装目录校验。
+- 新增桌面专属三步初始化向导、世界画廊首屏（含一键导入文档及 OneDrive 重定向目录下的本地 Klei 存档）、局域网共享与固定端口设置，以及桌面安装包 GitHub Actions 自动构建发布工作流。
+
 ## [1.1.0] - 2026-12-07
 
 ### Added

@@ -35,5 +35,5 @@ nsis:
   uninstallDisplayName: BubbleSharkPanel
 publish:
   provider: github
-  owner: pmat77
-  repo: BubbleSharkPanel
+  owner: PMAT77
+  repo: bubble-shark-panel

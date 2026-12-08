@@ -4,7 +4,7 @@
 [![CI](https://github.com/PMAT77/bubble-shark-panel/actions/workflows/ci.yml/badge.svg)](https://github.com/PMAT77/bubble-shark-panel/actions/workflows/ci.yml)
 ![Stable](https://img.shields.io/badge/status-v1.1.0%20Stable-brightgreen)
 
-在浏览器里管理《饥荒联机版》（DST）专用服务器，支持 Docker、单容器（NAS）与 Native（裸机）systemd 三种 Linux 部署方式。
+在浏览器或 Windows 桌面客户端里管理《饥荒联机版》（DST）专用服务器，支持 Docker、单容器（NAS）、Native（裸机）systemd 三种 Linux 部署方式与 Windows 10/11 桌面端。
 
 **开始使用：[官方社区](https://bubble-shark.online/) · [在线体验](#在线体验) · [快速安装](#快速安装) · [存档导入](#存档导入)**
 
@@ -88,6 +88,7 @@ docker compose -f docker-compose.nas.yml up -d
 - [Docker 模式安装](docs/install-docker.md)（含[国内服务器安装说明](docs/install-docker.md#安装国内服务器)）
 - [NAS 单容器安装](docs/install-nas.md)
 - [裸机 systemd 模式安装](docs/install-native.md)
+- [Windows 桌面端安装](docs/install-windows.md)
 - [参数速查](docs/reference.md) · [内存档位](docs/MEMORY.md) · [术语表](docs/GLOSSARY.md)
 
 遇到运行或安装问题可执行 `sudo bsp doctor` 排查。
@@ -99,10 +100,11 @@ docker compose -f docker-compose.nas.yml up -d
 | Docker | 游戏社区、习惯容器编排的服务器 | 面板与游戏运行在独立 Docker 容器中 |
 | 单容器（NAS） | 群晖、飞牛、绿联、极空间、Unraid 等家庭 NAS | 单容器直接托管面板与游戏进程，无需挂载 Docker Socket |
 | Native systemd | 个人服务器、不希望安装 Docker | 面板为系统级 systemd 服务，游戏为 `bsp` 用户级 systemd 服务 |
+| Windows 桌面端 | 个人电脑开服、并同时管理远程面板 | 安装版或便携包独立运行，内置 64 位 DST 与系统代理适配 |
 
 ## 当前限制与安全
 
-- **操作系统**：仅支持 Debian 12、Ubuntu 22.04 / 24.04 等 apt 系 Linux，不支持 Windows 部署。
+- **操作系统**：Linux 服务端支持 Debian 12、Ubuntu 22.04 / 24.04 等 apt 系 Linux；Windows 10 / 11（64 位）提供桌面端安装包与便携包。
 - **支持游戏**：当前完整适配《饥荒联机版》（DST）。
 - **规划中能力**：多节点管理、组织 / 租户隔离、SSO 与插件在线分发尚未开发。
 - **权限边界**：Docker 模式需要挂载宿主机 Docker Socket 管理游戏容器，面板的有效登录等价于宿主机 root 权限，请仅在可信环境中部署；单容器（NAS）模式与 Native 模式不挂载宿主机 Docker Socket。

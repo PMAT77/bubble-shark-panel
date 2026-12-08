@@ -9,6 +9,8 @@ import {
   isSteamcmdImagePresent,
   pullGameDstImage,
 } from '../../infra/container'
+import { ensureWindowsSteamcmdReady } from '../../infra/container/windows-steamcmd-installer'
+import type { ImagePreparationOptions } from '../../infra/container/image-candidates'
 import { resolveDstContainerResourceLimits } from '../../infra/container/dst-container-resources'
 import type { HostMemoryPressureFailure } from '../../infra/container/host-resource-guard'
 import { DST_MEMORY_SLICE, sampleHostResources, sampleRuntimeResources } from '../../infra/container/memory-budget'
@@ -141,7 +143,13 @@ export {
   startManagedWorldLogFollow,
 } from './container-runtime-refs'
 
-export async function ensureContainerRuntimeReady(options: import('../../infra/container/image-candidates').ImagePreparationOptions = {}): Promise<{ ok: boolean, message?: string }> {
+export interface ContainerRuntimeReadyOptions extends ImagePreparationOptions {
+  /** 仅安装/更新/检查更新需要 SteamCMD；桌面模式下普通运行/删除/指标只检查本地运行环境，不触发下载 */
+  requireSteamcmd?: boolean
+  onLogLine?: (line: string) => void
+}
+
+export async function ensureContainerRuntimeReady(options: ContainerRuntimeReadyOptions = {}): Promise<{ ok: boolean, message?: string }> {
   const { runtimeMode, nativeSteamcmdPath } = getServerContainerConfig()
   if (runtimeMode === 'embedded') {
     if (!(await isSteamcmdRuntimeReady())) {
@@ -150,6 +158,19 @@ export async function ensureContainerRuntimeReady(options: import('../../infra/c
     return { ok: true }
   }
   if (runtimeMode === 'desktop') {
+    if ((await resolveRuntimeStatus()) !== 'running') {
+      return { ok: false, message: '桌面直管运行环境不可用，请检查数据目录写权限' }
+    }
+    if (!options.requireSteamcmd) {
+      return { ok: true }
+    }
+    if (process.platform === 'win32') {
+      const ready = await ensureWindowsSteamcmdReady({ onLogLine: options.onLogLine })
+      if (!ready.ok) {
+        return { ok: false, message: ready.reason || `桌面端 SteamCMD 准备失败：${nativeSteamcmdPath}` }
+      }
+      return { ok: true }
+    }
     if (!(await isSteamcmdRuntimeReady())) {
       return { ok: false, message: `桌面端 SteamCMD 尚未准备：${nativeSteamcmdPath}` }
     }

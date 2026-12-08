@@ -42,6 +42,7 @@ const installPercent = ref(0)
 const installPhaseText = ref('')
 const installError = ref('')
 const createdInstanceId = ref('')
+const createdInstallPath = ref('')
 
 const clusterToken = ref('')
 const savingToken = ref(false)
@@ -151,7 +152,7 @@ async function pollUntilInstalled(instanceId: string) {
         if (typeof pct === 'number') {
           installPercent.value = Math.max(installPercent.value, Math.min(100, pct))
         }
-        if (current && current.status !== 'installing') {
+        if (current && current.status !== 'installing' && current.status !== 'pending_install') {
           if (current.installLogStatus === 'success' || current.status === 'stopped') {
             installPercent.value = 100
             resolve()
@@ -214,21 +215,28 @@ async function handleStartInstall() {
 
     const baseRoot = dataRoot.value.replace(/[\\/]+$/, '')
     const folderName = buildSafeFolderSegment(worldName.value)
-    const createRes = await apiInstance.createInstance({
-      nodeId,
-      name: worldName.value.trim(),
-      gameCode: '343050',
-      installPath: `${baseRoot}\\instances\\${folderName}`,
-    })
-    const createdId = (createRes.data as { id?: string })?.id
-    if (!createdId) {
-      throw new Error('创建实例返回无效')
+    const targetInstallPath = `${baseRoot}\\instances\\${folderName}`
+    if (createdInstanceId.value && createdInstallPath.value === targetInstallPath) {
+      installPhaseText.value = '正在重试下载 SteamCMD 与饥荒服务端'
+      await apiInstance.updateInstance(createdInstanceId.value, { force: true })
+      await pollUntilInstalled(createdInstanceId.value)
     }
-    createdInstanceId.value = createdId
-    installPhaseText.value = '正在下载 SteamCMD 与饥荒服务端'
-
-    await apiInstance.updateInstance(createdId)
-    await pollUntilInstalled(createdId)
+    else {
+      const createRes = await apiInstance.createInstance({
+        nodeId,
+        name: worldName.value.trim(),
+        gameCode: '343050',
+        installPath: targetInstallPath,
+      })
+      const createdId = (createRes.data as { id?: string })?.id
+      if (!createdId) {
+        throw new Error('创建实例返回无效')
+      }
+      createdInstanceId.value = createdId
+      createdInstallPath.value = targetInstallPath
+      installPhaseText.value = '正在下载 SteamCMD 与饥荒服务端'
+      await pollUntilInstalled(createdId)
+    }
 
     currentStep.value = 2
     message.success('服务端已就绪')

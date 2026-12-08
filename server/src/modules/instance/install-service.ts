@@ -432,7 +432,13 @@ async function runInstallPipeline(
   }
   const runtimeMode = getServerContainerConfig().runtimeMode
   if (runtimeMode === 'docker') { logWriter.completeWork('prepare'); logWriter.setPhase('steamcmd_image') }
-  const ready = await abortable(ensureContainerRuntimeReady({ signal: installSignal(input.instanceId), onProgress: imageProgress(logWriter), timeoutMs: resolveSteamcmdAppUpdateTimeoutMs() }), installSignal(input.instanceId))
+  const ready = await abortable(ensureContainerRuntimeReady({
+    signal: installSignal(input.instanceId),
+    onProgress: imageProgress(logWriter),
+    timeoutMs: resolveSteamcmdAppUpdateTimeoutMs(),
+    requireSteamcmd: true,
+    onLogLine: updateProgress,
+  }), installSignal(input.instanceId))
   if (!ready.ok) throw new Error(ready.message ?? '安装运行环境不可用')
   assertNotCancelled(input.instanceId)
   logWriter.completeWork(runtimeMode === 'docker' ? 'steamcmd_image' : 'prepare')

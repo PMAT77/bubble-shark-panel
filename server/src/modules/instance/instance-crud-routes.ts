@@ -36,7 +36,7 @@ import { instanceConsoleLogStore } from '../../shared/instance-runtime/console-l
 import { withDstPortOperation } from '../../shared/instance/dst-port-operation'
 import { createInstanceBackup } from '../backup/backup-service'
 import { authorizeInstance, resolveAuthorizedContext, resolveInstanceScope } from '../system/auth'
-import { removeInstanceContainer, stopInstanceContainer } from './container-lifecycle'
+import { ensureContainerRuntimeReady, removeInstanceContainer, stopInstanceContainer } from './container-lifecycle'
 import { allocateDstGamePort, collectReservedDstPortsOnNode, isDstPortBlockAvailable } from './dst-port-service'
 import { applyDstPortAutoAllocate } from './dst-port-sync'
 import { validateInstallPath } from './install-path-validation'
@@ -52,7 +52,6 @@ import {
   startInstallJob,
 } from './install-service'
 import {
-  checkContainerInstallReady,
   getDefaultSteamInstallPath,
   LOCAL_NODE_ID,
   normalizeInstallPath,
@@ -186,7 +185,7 @@ export function registerInstanceCrudRoutes(app: FastifyInstance) {
       steamcmdCommand,
       instanceIds,
       force: false,
-      validateRuntime: checkContainerInstallReady,
+      validateRuntime: () => ensureContainerRuntimeReady({ requireSteamcmd: true }),
     })
     return success(status, request)
   })

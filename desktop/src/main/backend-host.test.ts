@@ -35,8 +35,30 @@ describe('buildBackendChildEnv', () => {
     expect(env.BSP_DESKTOP_LAN_ACCESS).toBe('0')
     expect(env.SERVER_HOST).toBe('127.0.0.1')
     expect(env.SERVER_PORT).toBe('0')
+    expect(env.BSP_INSTALL_PATH_POLICY).toBe('any')
     expect(env.BSP_STEAMCMD_ROOT).toBe(path.join(path.resolve('D:\\BubbleSharkData'), 'steamcmd'))
     expect(env.SERVER_LOG_DIR).toBe(path.join(path.resolve('D:\\BubbleSharkData'), 'logs'))
     expect(env.BSP_STEAM_HTTPS_PROXY).toBe('http://127.0.0.1:7890')
+  })
+
+  it('preserves explicit BSP_INSTALL_PATH_POLICY from baseEnv', () => {
+    const env = buildBackendChildEnv({
+      dataRoot: 'D:\\BubbleSharkData',
+      host: '127.0.0.1',
+      port: 0,
+      lanAccessEnabled: false,
+      proxy: {
+        enabled: false,
+        httpProxy: '',
+        httpsProxy: '',
+        noProxy: '127.0.0.1,localhost',
+        detectedProxy: null,
+      },
+      baseEnv: {
+        BSP_INSTALL_PATH_POLICY: 'instances-root',
+      },
+    })
+
+    expect(env.BSP_INSTALL_PATH_POLICY).toBe('instances-root')
   })
 })

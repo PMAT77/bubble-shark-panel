@@ -24,6 +24,7 @@ export interface WindowsSteamcmdInstallOptions {
 }
 
 let inFlightInstall: Promise<WindowsSteamcmdInstallResult> | null = null
+const inFlightLogListeners = new Set<(line: string) => void>()
 
 export function resolveWindowsSteamcmdCandidateUrls(
   customUrls?: string[],
@@ -187,12 +188,34 @@ export async function ensureWindowsSteamcmdReady(
   ) {
     return runInstallWindowsSteamcmd(options)
   }
+  const logListener = options.onLogLine
+  if (logListener) {
+    inFlightLogListeners.add(logListener)
+  }
   if (!inFlightInstall) {
     inFlightInstall = Promise.resolve()
-      .then(() => runInstallWindowsSteamcmd(options))
+      .then(() => runInstallWindowsSteamcmd({
+        onLogLine: (line) => {
+          for (const listener of inFlightLogListeners) {
+            try {
+              listener(line)
+            }
+            catch {
+              // ignore individual listener error
+            }
+          }
+        },
+      }))
       .finally(() => {
         inFlightInstall = null
       })
   }
-  return inFlightInstall
+  try {
+    return await inFlightInstall
+  }
+  finally {
+    if (logListener) {
+      inFlightLogListeners.delete(logListener)
+    }
+  }
 }

@@ -165,11 +165,51 @@ describe('SetupWizard.vue', () => {
     await startBtn!.trigger('click')
     await flushPromises()
 
+    expect(createInstanceMock).toHaveBeenCalledTimes(1)
     expect(createInstanceMock).toHaveBeenCalledWith(expect.objectContaining({
       nodeId: 'local-node',
       gameCode: '343050',
       installPath: 'E:\\BubbleSharkData\\instances\\MyDSTWorld',
     }))
+    expect(updateInstanceMock).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('Klei 服务器令牌')
+  })
+
+  it('retries failed install with force update instead of creating duplicate instance', async () => {
+    createInstanceMock.mockResolvedValue({ data: { id: 'inst-retry' } })
+    updateInstanceMock.mockResolvedValue({ data: {} })
+    getInstanceListMock
+      .mockResolvedValueOnce({
+        data: [{ id: 'inst-retry', status: 'error', installPercent: 10, installLogStatus: 'failed', lastError: '下载失败' }],
+      })
+      .mockResolvedValueOnce({
+        data: [{ id: 'inst-retry', status: 'stopped', installPercent: 100, installLogStatus: 'success', lastError: null }],
+      })
+    getInstallLogMock.mockResolvedValue({
+      data: { progress: { phase: '完成', overallPercent: 100 } },
+    })
+
+    const wrapper = mount(SetupWizard, {
+      global: {
+        stubs: { FaIcon: true },
+      },
+    })
+    await flushPromises()
+
+    const getStartBtn = () => wrapper.findAll('button').find(b => b.text().includes('创建并下载服务端'))
+    await getStartBtn()!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('下载失败')
+    expect(createInstanceMock).toHaveBeenCalledTimes(1)
+    expect(updateInstanceMock).not.toHaveBeenCalled()
+
+    await getStartBtn()!.trigger('click')
+    await flushPromises()
+
+    expect(createInstanceMock).toHaveBeenCalledTimes(1)
+    expect(updateInstanceMock).toHaveBeenCalledTimes(1)
+    expect(updateInstanceMock).toHaveBeenCalledWith('inst-retry', { force: true })
     expect(wrapper.text()).toContain('Klei 服务器令牌')
   })
 })

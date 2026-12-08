@@ -68,6 +68,7 @@ export function buildBackendChildEnv(options: {
   env.BSP_DATA_ROOT = dataRoot
   env.DB_PATH = path.join(dataRoot, 'panel', 'bubblesharkpanel.sqlite')
   env.BSP_INSTANCES_ROOT = path.join(dataRoot, 'instances')
+  env.BSP_INSTALL_PATH_POLICY = env.BSP_INSTALL_PATH_POLICY || 'any'
   env.BSP_BACKUPS_ROOT = path.join(dataRoot, 'backups')
   env.BSP_NATIVE_RUNTIME_DIR = path.join(dataRoot, 'runtime')
   env.BSP_STEAMCMD_ROOT = path.join(dataRoot, 'steamcmd')

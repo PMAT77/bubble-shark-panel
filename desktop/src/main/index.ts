@@ -1,0 +1,402 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import process from 'node:process'
+import { app, dialog, ipcMain, shell } from 'electron'
+import { BackendHost } from './backend-host'
+import {
+  buildDefaultDataRoot,
+  DesktopConfigStore,
+  detectLocalDrives,
+  validateAsciiDirectoryPath,
+} from './config-store'
+import { checkDstFirewallStatus, configureDstFirewallWithUac } from './firewall'
+import { scanLocalKleiSaves } from './local-saves'
+import { SleepPreventionController } from './power'
+import { SystemProxyBridge } from './proxy-bridge'
+import { DesktopTrayController } from './tray'
+import type { DesktopRunningInstanceInfo, DesktopUpdateStatus } from '@shared/contracts/desktop-ipc'
+import type { PendingCertificatePrompt, ShellStateSnapshot } from './types'
+import { DesktopUpdater } from './updater'
+import { WorkspaceManager } from './workspace-manager'
+import { isTrustedLocalSenderUrl } from './sender-guard'
+
+export { isTrustedLocalSenderUrl }
+
+function assertLocalSender(event: Electron.IpcMainInvokeEvent, localPort: number | null): void {
+  const senderUrl = event.senderFrame?.url || event.sender.getURL()
+  if (!isTrustedLocalSenderUrl(senderUrl, localPort)) {
+    throw new Error('拒绝来自非本机面板工作区的特权 IPC 调用')
+  }
+}
+
+function assertShellSender(event: Electron.IpcMainInvokeEvent, manager: WorkspaceManager): void {
+  const win = manager.getWindow()
+  if (!win || event.sender !== win.webContents) {
+    throw new Error('拒绝来自非 Shell 视图的控制 IPC 调用')
+  }
+}
+
+async function bootstrapApplication(): Promise<void> {
+  const gotLock = app.requestSingleInstanceLock()
+  if (!gotLock) {
+    app.quit()
+    return
+  }
+
+  await app.whenReady()
+
+  const configStore = new DesktopConfigStore()
+  const dataRoot = await configStore.ensureInitialDataRoot()
+  const proxyBridge = new SystemProxyBridge(configStore.get().followSystemProxy)
+  const sleepPrevention = new SleepPreventionController()
+
+  let runningInstances: DesktopRunningInstanceInfo[] = []
+  let pendingCertPrompt: PendingCertificatePrompt | null = null
+  let isQuitting = false
+
+  let workspaceManager: WorkspaceManager
+  let trayController: DesktopTrayController
+  let updater: DesktopUpdater
+
+  const backendHost = new BackendHost(dataRoot, {
+    onStateChange: (snapshot) => {
+      if (snapshot.phase === 'ready' && snapshot.port) {
+        workspaceManager.onLocalBackendReady(snapshot.port)
+      }
+      broadcastShellState()
+    },
+    onRuntimeActivity: (instances) => {
+      runningInstances = instances
+      sleepPrevention.syncRunningCount(instances.length)
+      trayController.updateRunningInstances(instances)
+      broadcastShellState()
+    },
+    onLog: (line) => {
+      console.log(`[desktop-backend] ${line}`)
+    },
+  })
+
+  workspaceManager = new WorkspaceManager(configStore, {
+    onCertificatePrompt: (prompt) => {
+      pendingCertPrompt = prompt
+      workspaceManager.setOverlayOpen(true)
+      broadcastShellState()
+    },
+    onMinimizeToTray: () => {
+      trayController.notifyMinimizedToTrayIfNeeded()
+    },
+  })
+
+  const buildShellState = (): ShellStateSnapshot => {
+    const cfg = configStore.get()
+    return {
+      version: app.getVersion(),
+      isPortable: configStore.isPortable,
+      activeWorkspaceId: cfg.activeWorkspaceId,
+      remoteWorkspaces: cfg.remoteWorkspaces,
+      backend: backendHost.getState(),
+      runningInstanceCount: runningInstances.length,
+      runningInstances,
+      updateStatus: updater.getStatus(),
+      trayPromptPendingCert: pendingCertPrompt,
+    }
+  }
+
+  const broadcastShellState = () => {
+    const win = workspaceManager.getWindow()
+    if (!win || win.isDestroyed()) return
+    win.webContents.send('bsp-shell:state', buildShellState())
+  }
+
+  const performQuit = async (skipConfirm = false) => {
+    if (isQuitting) return
+    if (!skipConfirm) {
+      const confirmed = await trayController.confirmQuitIfRunning()
+      if (!confirmed) return
+    }
+    isQuitting = true
+    proxyBridge.stopPolling()
+    workspaceManager.markForceClosing()
+    await backendHost.gracefulShutdown(30_000)
+    sleepPrevention.release()
+    trayController.dispose()
+    workspaceManager.dispose()
+    app.quit()
+  }
+
+  updater = new DesktopUpdater({
+    isPortable: configStore.isPortable,
+    onStatusChange: () => {
+      broadcastShellState()
+    },
+    onBeforeQuitAndInstall: async () => {
+      await performQuit(true)
+    },
+  })
+
+  trayController = new DesktopTrayController({
+    isPortable: configStore.isPortable,
+    getMainWindow: () => workspaceManager.getWindow(),
+    onShowMainWindow: () => workspaceManager.showWindow(),
+    onStopInstance: instanceId => backendHost.stopInstance(instanceId),
+    onOpenDataRoot: () => {
+      const currentRoot = configStore.get().dataRoot
+      fs.mkdirSync(currentRoot, { recursive: true })
+      void shell.openPath(currentRoot)
+    },
+    onCheckUpdate: () => {
+      workspaceManager.showWindow()
+      void updater.checkForUpdates()
+    },
+    onQuitRequested: () => {
+      void performQuit(false)
+    },
+  })
+
+  app.on('second-instance', () => {
+    workspaceManager.showWindow()
+  })
+
+  app.on('before-quit', (event) => {
+    if (!isQuitting) {
+      event.preventDefault()
+      void performQuit(false)
+    }
+  })
+
+  // 注册本机特权 IPC（仅允许 127.0.0.1:<localPort> 调用）
+  ipcMain.on('bsp-desktop:get-meta-sync', (event) => {
+    const senderUrl = event.senderFrame?.url || event.sender.getURL()
+    if (!isTrustedLocalSenderUrl(senderUrl, workspaceManager.getLocalPort())) {
+      event.returnValue = null
+      return
+    }
+    event.returnValue = {
+      version: app.getVersion(),
+      isPortable: configStore.isPortable,
+    }
+  })
+
+  ipcMain.handle('bsp-desktop:get-meta', (event) => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    return {
+      version: app.getVersion(),
+      isPortable: configStore.isPortable,
+    }
+  })
+
+  ipcMain.handle('bsp-desktop:consume-bootstrap-session', (event) => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    return backendHost.getBootstrapSession()
+  })
+
+  ipcMain.handle('bsp-desktop:pick-ascii-directory', async (event, defaultPath?: string) => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    const win = workspaceManager.getWindow()
+    const picked = await dialog.showOpenDialog(win ?? undefined as never, {
+      title: '选择纯英文数据或存档目录',
+      defaultPath: defaultPath || configStore.get().dataRoot,
+      properties: ['openDirectory', 'createDirectory'],
+    })
+    if (picked.canceled || picked.filePaths.length === 0) {
+      return { ok: false, error: '已取消选择' }
+    }
+    const chosen = picked.filePaths[0]!
+    const invalid = validateAsciiDirectoryPath(chosen)
+    if (invalid) {
+      return { ok: false, error: invalid }
+    }
+    return { ok: true, path: path.win32.normalize(chosen) }
+  })
+
+  ipcMain.handle('bsp-desktop:suggest-default-data-root', async (event) => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    const drives = await detectLocalDrives()
+    const suggested = buildDefaultDataRoot(drives, configStore.appRoot, configStore.isPortable)
+    return {
+      path: suggested.path,
+      freeGb: suggested.freeGb,
+      drives,
+    }
+  })
+
+  ipcMain.handle('bsp-desktop:scan-local-klei-saves', async (event) => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    return scanLocalKleiSaves()
+  })
+
+  ipcMain.handle('bsp-desktop:open-path', async (event, targetPath: string) => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    const resolved = path.resolve(String(targetPath || ''))
+    if (!resolved || !fs.existsSync(resolved)) {
+      throw new Error('目标目录不存在')
+    }
+    await shell.openPath(resolved)
+  })
+
+  ipcMain.handle('bsp-desktop:open-external', async (event, rawUrl: string) => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    const parsed = new URL(String(rawUrl || ''))
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('仅支持打开 http/https 链接')
+    }
+    await shell.openExternal(parsed.toString())
+  })
+
+  ipcMain.handle('bsp-desktop:get-proxy-status', async (event) => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    const info = await proxyBridge.resolveCurrent()
+    return {
+      enabled: info.enabled,
+      detectedProxy: info.detectedProxy,
+      followSystem: proxyBridge.getFollowSystem(),
+    }
+  })
+
+  ipcMain.handle('bsp-desktop:set-follow-proxy', async (event, follow: boolean) => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    const next = Boolean(follow)
+    configStore.update({ followSystemProxy: next })
+    proxyBridge.setFollowSystem(next)
+    const info = await proxyBridge.resolveCurrent()
+    backendHost.updateProxy(info)
+  })
+
+  ipcMain.handle('bsp-desktop:check-firewall', async (event, installPaths: string[]) => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    return checkDstFirewallStatus(Array.isArray(installPaths) ? installPaths : [])
+  })
+
+  ipcMain.handle('bsp-desktop:configure-firewall', async (event, installPaths: string[]) => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    return configureDstFirewallWithUac(Array.isArray(installPaths) ? installPaths : [])
+  })
+
+  ipcMain.handle('bsp-desktop:restart-backend', async (event) => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    const proxy = await proxyBridge.resolveCurrent()
+    return backendHost.restart(proxy)
+  })
+
+  ipcMain.handle('bsp-desktop:check-update', async (event): Promise<DesktopUpdateStatus> => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    return updater.checkForUpdates()
+  })
+
+  ipcMain.handle('bsp-desktop:install-update', async (event) => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    await updater.downloadAndInstall()
+  })
+
+  // 注册 Shell 控制 IPC（仅允许外框 BrowserWindow 调用）
+  ipcMain.handle('bsp-shell:get-state', (event) => {
+    assertShellSender(event, workspaceManager)
+    return buildShellState()
+  })
+
+  ipcMain.handle('bsp-shell:select-workspace', (event, workspaceId: string) => {
+    assertShellSender(event, workspaceManager)
+    workspaceManager.selectWorkspace(workspaceId)
+    broadcastShellState()
+  })
+
+  ipcMain.handle('bsp-shell:add-remote-workspace', (event, input: { name: string, url: string }) => {
+    assertShellSender(event, workspaceManager)
+    const res = configStore.addRemoteWorkspace(input.name, input.url)
+    if (res.ok) {
+      workspaceManager.selectWorkspace(res.workspace.id)
+      broadcastShellState()
+    }
+    return res
+  })
+
+  ipcMain.handle('bsp-shell:remove-remote-workspace', (event, workspaceId: string) => {
+    assertShellSender(event, workspaceManager)
+    configStore.removeRemoteWorkspace(workspaceId)
+    workspaceManager.removeRemoteWorkspaceView(workspaceId)
+    broadcastShellState()
+  })
+
+  ipcMain.handle('bsp-shell:reload-workspace', (event) => {
+    assertShellSender(event, workspaceManager)
+    workspaceManager.reloadActiveWorkspace()
+  })
+
+  ipcMain.handle('bsp-shell:restart-backend', async (event) => {
+    assertShellSender(event, workspaceManager)
+    const proxy = await proxyBridge.resolveCurrent()
+    return backendHost.restart(proxy)
+  })
+
+  ipcMain.handle('bsp-shell:check-update', async (event) => {
+    assertShellSender(event, workspaceManager)
+    return updater.checkForUpdates()
+  })
+
+  ipcMain.handle('bsp-shell:install-update', async (event) => {
+    assertShellSender(event, workspaceManager)
+    await updater.downloadAndInstall()
+  })
+
+  ipcMain.handle('bsp-shell:set-overlay-open', (event, open: boolean) => {
+    assertShellSender(event, workspaceManager)
+    workspaceManager.setOverlayOpen(Boolean(open))
+  })
+
+  ipcMain.handle('bsp-shell:respond-cert-prompt', (event, requestId: string, trust: boolean) => {
+    assertShellSender(event, workspaceManager)
+    if (pendingCertPrompt?.requestId === requestId) {
+      pendingCertPrompt = null
+      workspaceManager.setOverlayOpen(false)
+    }
+    workspaceManager.resolveCertificatePrompt(requestId, Boolean(trust))
+    broadcastShellState()
+  })
+
+  ipcMain.handle('bsp-shell:window-minimize', (event) => {
+    assertShellSender(event, workspaceManager)
+    workspaceManager.getWindow()?.minimize()
+  })
+
+  ipcMain.handle('bsp-shell:window-toggle-maximize', (event) => {
+    assertShellSender(event, workspaceManager)
+    const win = workspaceManager.getWindow()
+    if (!win) return { maximized: false }
+    if (win.isMaximized()) {
+      win.unmaximize()
+      return { maximized: false }
+    }
+    win.maximize()
+    return { maximized: true }
+  })
+
+  ipcMain.handle('bsp-shell:window-close', (event) => {
+    assertShellSender(event, workspaceManager)
+    workspaceManager.getWindow()?.close()
+  })
+
+  ipcMain.handle('bsp-shell:window-is-maximized', (event) => {
+    assertShellSender(event, workspaceManager)
+    return workspaceManager.getWindow()?.isMaximized() ?? false
+  })
+
+  workspaceManager.createWindow()
+  trayController.init()
+
+  const initialProxy = await proxyBridge.resolveCurrent()
+  proxyBridge.startPolling((nextProxy) => {
+    backendHost.updateProxy(nextProxy)
+  })
+
+  try {
+    await backendHost.start(initialProxy)
+  }
+  catch (error) {
+    console.error('[desktop] 启动本地后端失败:', error)
+    broadcastShellState()
+  }
+}
+
+if (process.versions.electron && app && typeof app.requestSingleInstanceLock === 'function' && !process.env.VITEST) {
+  void bootstrapApplication()
+}

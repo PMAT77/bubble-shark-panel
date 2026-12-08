@@ -1,4 +1,5 @@
 # 避免 Windows 下 pnpm 的 node_modules/.ignored 导致 build context 失败
+desktop
 **/node_modules
 **/.ignored
 **/.pnpm-store

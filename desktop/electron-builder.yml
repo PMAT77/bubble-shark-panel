@@ -1,0 +1,39 @@
+appId: com.bubblesharkpanel.desktop
+productName: BubbleSharkPanel
+copyright: Copyright © 2026 BubbleSharkPanel Contributors
+directories:
+  buildResources: build
+  output: release
+files:
+  - out/**/*
+  - package.json
+extraResources:
+  - from: ../dist
+    to: panel/dist
+  - from: ../dist-server
+    to: panel/dist-server
+  - from: ../server/drizzle
+    to: panel/server/drizzle
+  - from: ./resources/panel-package.json
+    to: panel/package.json
+  - from: ./resources/tray.png
+    to: tray.png
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: BubbleSharkPanel-Setup-${version}-x64.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: BubbleSharkPanel
+  uninstallDisplayName: BubbleSharkPanel
+publish:
+  provider: github
+  owner: pmat77
+  repo: BubbleSharkPanel

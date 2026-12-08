@@ -5,6 +5,10 @@ node_modules/
 # Build outputs
 dist/
 dist-*/
+desktop/out/
+desktop/release/
+desktop/node_modules/
+desktop/.vite/
 .ci-node22/
 dist-test/
 *.tsbuildinfo

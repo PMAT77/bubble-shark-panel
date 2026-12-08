@@ -6,6 +6,7 @@
   "ignorePatterns": [
     "dist",
     "dist-server",
+    "desktop",
     "node_modules",
     "src/layouts",
     "src/store/modules/app",

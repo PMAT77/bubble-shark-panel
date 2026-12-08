@@ -26,12 +26,20 @@ describe('EmbeddedProcessRuntime', () => {
     fs.writeFileSync(script, [
       'process.stdin.setEncoding("utf8");',
       'console.log("Shard server started on port 10999");',
+      'let buf = "";',
       'process.stdin.on("data", (chunk) => {',
-      '  if (chunk.includes("c_shutdown(true)")) {',
-      '    console.log("Graceful save complete");',
-      '    process.exit(0);',
+      '  buf += chunk;',
+      '  const lines = buf.split(/\\r?\\n/);',
+      '  buf = lines.pop() ?? "";',
+      '  for (const raw of lines) {',
+      '    const line = raw.trim();',
+      '    if (!line) continue;',
+      '    if (line.includes("c_shutdown(true)")) {',
+      '      console.log("Graceful save complete");',
+      '      process.exit(0);',
+      '    }',
+      '    console.log("CMD:" + line);',
       '  }',
-      '  console.log("CMD:" + chunk.trim());',
       '});',
       'setInterval(() => {}, 1000);',
     ].join('\n'))
@@ -54,19 +62,45 @@ describe('EmbeddedProcessRuntime', () => {
 
     const controller = new AbortController()
     const collected: string[] = []
+    let resolveStarted!: () => void
+    let resolveAnnounced!: () => void
+    const startedPromise = new Promise<void>((resolve) => { resolveStarted = resolve })
+    const announcedPromise = new Promise<void>((resolve) => { resolveAnnounced = resolve })
+    const waitWithTimeout = async (promise: Promise<void>, label: string, ms = 5000) => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        await Promise.race([
+          promise,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), ms)
+          }),
+        ])
+      }
+      finally {
+        clearTimeout(timer)
+      }
+    }
+
     const followTask = (async () => {
       for await (const line of runtime.logs(ref, { follow: true, tail: 50, signal: controller.signal })) {
         collected.push(line.text)
+        if (line.text.includes('Shard server started on port 10999')) {
+          resolveStarted()
+        }
+        if (line.text.includes('CMD:c_announce("hello")')) {
+          resolveAnnounced()
+        }
         if (line.text.includes('Graceful save complete')) {
           controller.abort()
         }
       }
     })()
 
-    // 等首行就绪
-    await new Promise(resolve => setTimeout(resolve, 150))
+    // 等首行与命令输出落盘后再发送后续命令，避免两条 stdin 在高负载下合包先触发 c_shutdown(true)
+    await waitWithTimeout(startedPromise, 'shard startup log')
     const stdinRes = await runtime.execStdin(ref, 'c_announce("hello")')
     assert.equal(stdinRes.exitCode, 0)
+    await waitWithTimeout(announcedPromise, 'CMD:c_announce("hello")')
 
     await runtime.stop(ref, 15)
     await followTask

@@ -12,6 +12,12 @@ on:
       - 'server/src/shared/desktop-ipc.ts'
       - '.github/workflows/desktop-windows.yml'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '可选：将 Windows 资产附加到指定 GitHub Release tag（例如 v1.2.0；留空则仅上传构建产物 Artifact）'
+        required: false
+        default: ''
+        type: string
 
 concurrency:
   group: desktop-windows-${{ github.ref }}
@@ -29,6 +35,29 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Resolve target release tag
+        id: release_target
+        shell: pwsh
+        env:
+          GITHUB_REF_FULL: ${{ github.ref }}
+          GITHUB_REF_SHORT: ${{ github.ref_name }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          $targetTag = ''
+          if ($env:GITHUB_REF_FULL -like 'refs/tags/v*') {
+            $targetTag = $env:GITHUB_REF_SHORT.Trim()
+          }
+          elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_RELEASE_TAG)) {
+            $targetTag = $env:INPUT_RELEASE_TAG.Trim()
+            $pkg = Get-Content -Raw 'desktop/package.json' | ConvertFrom-Json
+            $expectedTag = "v$($pkg.version)"
+            if ($targetTag -ne $expectedTag) {
+              Write-Error "输入的 release_tag ($targetTag) 与 desktop/package.json 版本 ($expectedTag) 不一致"
+              exit 1
+            }
+          }
+          "tag=$targetTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
       - name: Setup pnpm
         uses: pnpm/action-setup@ea17c68df8912ef543352723c410c181273ba90b1 # v6.1.0
         with:
@@ -44,9 +73,18 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build panel frontend and server bundle
+        shell: pwsh
         run: |
+          if (-not (Test-Path '.env.production')) {
+            Copy-Item '.env.production.example' '.env.production'
+          }
+          if (-not (Test-Path 'server/.env.production')) {
+            Copy-Item 'server/.env.production.example' 'server/.env.production'
+          }
           pnpm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pnpm run build:server
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Install desktop dependencies
         run: pnpm --dir desktop install --frozen-lockfile
@@ -60,7 +98,7 @@ jobs:
         run: pnpm --dir desktop run dist:win
 
       - name: Sign Windows installer via SignPath (when configured)
-        if: vars.SIGNPATH_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v')
+        if: vars.SIGNPATH_ENABLED == 'true' && steps.release_target.outputs.tag != ''
         shell: pwsh
         run: |
           Write-Host "SignPath 签名钩子已预留，请在配置 SIGNPATH_ORGANIZATION_ID / SIGNPATH_PROJECT_SLUG 后接入 SignPath Submit/Wait 步骤。"
@@ -69,7 +107,7 @@ jobs:
         shell: pwsh
         run: |
           Set-Location desktop/release
-          $files = Get-ChildItem -File | Where-Object { $_.Name -match '\.(exe|zip|yml)$' } | Sort-Object Name
+          $files = Get-ChildItem -File | Where-Object { $_.Name -match '^BubbleSharkPanel-(Setup|Portable)-.+\.(exe|zip)$' -or $_.Name -eq 'latest.yml' } | Sort-Object Name
           $lines = foreach ($f in $files) {
             $hash = (Get-FileHash -Algorithm SHA256 -Path $f.FullName).Hash.ToLowerInvariant()
             "$hash  $($f.Name)"
@@ -77,7 +115,7 @@ jobs:
           $lines | Set-Content -Encoding utf8 -Path SHA256SUMS-windows.txt
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-desktop-release
           path: |
@@ -87,9 +125,10 @@ jobs:
             desktop/release/SHA256SUMS-windows.txt
 
       - name: Attach Windows assets to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        if: steps.release_target.outputs.tag != ''
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
+          tag_name: ${{ steps.release_target.outputs.tag }}
           files: |
             desktop/release/BubbleSharkPanel-Setup-*-x64.exe
             desktop/release/BubbleSharkPanel-Portable-*-x64.zip

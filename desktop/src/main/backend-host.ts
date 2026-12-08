@@ -51,6 +51,7 @@ export function buildBackendChildEnv(options: {
   dataRoot: string
   host: string
   port: number
+  lanAccessEnabled?: boolean
   proxy: ResolvedProxyInfo
   baseEnv?: NodeJS.ProcessEnv
 }): NodeJS.ProcessEnv {
@@ -58,16 +59,19 @@ export function buildBackendChildEnv(options: {
   delete env.ELECTRON_RUN_AS_NODE
 
   const dataRoot = path.resolve(options.dataRoot)
+  env.NODE_ENV = 'production'
   env.BSP_RUNTIME_MODE = 'desktop'
-  env.HOST = options.host
-  env.PORT = String(options.port)
+  env.BSP_DESKTOP_SHELL = '1'
+  env.BSP_DESKTOP_LAN_ACCESS = options.lanAccessEnabled ? '1' : '0'
+  env.SERVER_HOST = options.host
+  env.SERVER_PORT = String(options.port)
   env.BSP_DATA_ROOT = dataRoot
   env.DB_PATH = path.join(dataRoot, 'panel', 'bubblesharkpanel.sqlite')
   env.BSP_INSTANCES_ROOT = path.join(dataRoot, 'instances')
   env.BSP_BACKUPS_ROOT = path.join(dataRoot, 'backups')
   env.BSP_NATIVE_RUNTIME_DIR = path.join(dataRoot, 'runtime')
-  env.BSP_STEAMCMD_DIR = path.join(dataRoot, 'steamcmd')
-  env.BSP_LOGS_DIR = path.join(dataRoot, 'logs')
+  env.BSP_STEAMCMD_ROOT = path.join(dataRoot, 'steamcmd')
+  env.SERVER_LOG_DIR = path.join(dataRoot, 'logs')
 
   const applyProxyKey = (key: string, val: string) => {
     if (val) env[key] = val
@@ -155,6 +159,7 @@ export class BackendHost {
       dataRoot: this.dataRoot,
       host: netConfig.host,
       port: netConfig.port,
+      lanAccessEnabled: netConfig.lanAccessEnabled,
       proxy,
     })
 

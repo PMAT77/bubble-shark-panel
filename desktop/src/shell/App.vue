@@ -189,7 +189,7 @@ async function handleCheckForUpdates() {
           title="检查桌面端更新"
           @click="handleCheckForUpdates"
         >
-          v{{ state?.version || '1.1.0' }}
+          v{{ state?.version || '1.2.0' }}
         </button>
         <button
           class="icon-btn"

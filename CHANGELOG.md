@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-08
+
 ### Added
 
 - 新增 `BSP_RUNTIME_MODE=desktop` 运行模式与独立 `desktop/`（Electron 35+）Windows 10/11 桌面端，提供 NSIS 单用户安装包与 `.portable` 便携包，内置 `utilityProcess` 后端托管、系统托盘停服、防睡眠锁、Windows 防火墙按需 UAC 放行、系统代理透传与多工作区切换（本机 + 远程 Linux/NAS 面板）。

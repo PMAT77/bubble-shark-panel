@@ -12,6 +12,8 @@
 | **集群（Cluster）** | DST 对「同一套服务器全部世界」的称呼，对应面板里的一个实例；集群配置存放在 `cluster.ini` |
 | **Docker 模式** | 面板与游戏均运行在 Docker 容器中，由 Docker Compose 编排 |
 | **Native systemd 模式** | 不安装 Docker：面板为系统级 systemd 服务，游戏世界为 `bsp` 用户的 systemd 用户服务 |
+| **单容器（NAS / embedded）模式** | 面板、SteamCMD 与游戏进程运行在同一个容器内，不挂载 Docker Socket，适合群晖、飞牛、绿联、极空间、Unraid 等 NAS |
+| **Windows 桌面端（desktop）模式** | 基于 Electron 的 Windows 10 / 11 单机客户端，托管本地面板与 64 位 DST 专用服务器，并支持在顶部标题栏切换远程 Linux / NAS 面板 |
 | **`bsp` CLI** | 安装在宿主机的命令行工具，只管理面板栈（`status` / `logs` / `restart` / `update` / `doctor` / `setup-swap` / `setup-memory-budget`），不管理游戏实例 |
 | **`panel.env`** | 面板环境变量配置文件，生产路径为 `/opt/bubblesharkpanel/panel.env`；完整模板见仓库根目录 `panel.env.example` |
 | **linger** | systemd 特性：`loginctl enable-linger bsp` 让 `bsp` 的用户服务在无人登录 SSH 时继续运行 |

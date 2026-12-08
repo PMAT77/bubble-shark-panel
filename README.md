@@ -16,7 +16,7 @@
 
 ## 核心能力
 
-- **开服与多实例**：一台 Linux 服务器运行多个独立 DST 实例，通过 SteamCMD 自动安装与更新游戏本体，支持同机已有实例复用安装文件。
+- **开服与多实例**：单台 Linux 服务器或 Windows 电脑运行多个独立 DST 实例，通过 SteamCMD 自动安装与更新游戏本体，支持同机已有实例复用安装文件。
 - **房间与多世界**：结构化编辑房间、世界规则与地图生成参数；支持单实例多地上 / 多洞穴世界管理、游戏内入口双向路线配对与取消配对，以及回档、重置前自动安全备份。
 - **Mod 管理**：搜索、订阅、启停、排序与配置创意工坊 Mod；内置下载器直连 Steam CDN 分块下载并共享本机缓存，支持本地 ZIP 导入与代理回退。
 - **玩家与控制台**：管理管理员、白名单与黑名单，查看跨世界在线玩家并执行踢出或封禁；提供实时 SSE 控制台日志、历史日志下载、命令下发与维护公告。
@@ -83,6 +83,10 @@ docker compose -f docker-compose.nas.yml up -d
 
 安装完成后打开浏览器访问面板（默认端口 `9527`），首次登录修改初始密码即可在「实例管理」创建 DST 实例。
 
+### Windows 桌面端
+
+Windows 10 / 11（64 位）个人电脑直接从 [GitHub Releases](https://github.com/PMAT77/bubble-shark-panel/releases/latest) 下载安装版（`BubbleSharkPanel-Setup-1.2.0-x64.exe`）或便携版（`BubbleSharkPanel-Portable-1.2.0-x64.zip`）运行，内置 64 位 DST 专用服务器、SteamCMD 与多工作区远程切换，详见 [Windows 桌面端安装](docs/install-windows.md)。
+
 详细文档：
 
 - [Docker 模式安装](docs/install-docker.md)（含[国内服务器安装说明](docs/install-docker.md#安装国内服务器)）
@@ -136,7 +140,7 @@ docker compose -f docker-compose.nas.yml up -d
 - 安全策略：[SECURITY.md](SECURITY.md)
 - 版本变更：[CHANGELOG.md](CHANGELOG.md)
 
-技术栈：前端 Vue 3、Vite、Naive UI；后端 Fastify、Drizzle ORM、SQLite；包管理 pnpm。
+技术栈：前端 Vue 3、Vite、Naive UI；后端 Fastify、Drizzle ORM、SQLite；桌面端 Electron；包管理 pnpm。
 
 ## 交流与反馈
 

@@ -2,7 +2,7 @@
 
 面板以系统级 systemd 服务运行，游戏世界以 `bsp` 用户的 systemd 用户服务运行；不安装 Docker，不使用 tmux、screen 或 PM2，适合个人服主。
 
-**环境要求**：Debian 12 或 Ubuntu 22.04 / 24.04（仅支持 apt 系 Linux），`root` 或 `sudo`，`x86_64`，至少 4 GiB 内存，根分区至少 4 GiB 空闲（需为游戏本体与存档备份预留空间）。安装器会自动安装 DST 与 SteamCMD 所需的 32 位运行库（如 `libcurl4:i386`）。Windows 仅用于本机开发调试，不是部署目标。
+**环境要求**：Debian 12 或 Ubuntu 22.04 / 24.04（仅支持 apt 系 Linux），`root` 或 `sudo`，`x86_64`，至少 4 GiB 内存，根分区至少 4 GiB 空闲（需为游戏本体与存档备份预留空间）。安装器会自动安装 DST 与 SteamCMD 所需的 32 位运行库（如 `libcurl4:i386`）。Native 模式仅支持 Linux 部署；Windows 10 / 11 个人电脑请使用 [Windows 桌面端](install-windows.md)。
 
 **自动 Swap 与内存保护**：首次安装时，若主机总内存低于 8192 MiB 且当前没有启用中的 Swap，安装器会自动创建 Swap 文件并写入 `/etc/fstab`（低于 3800 MiB 创建 4 GiB、3800–5119 MiB 创建 3 GiB、5120–8191 MiB 创建 2 GiB）；加 `--no-swap` 可关闭，显式 `BSP_SWAP_SIZE` 优先，已有 Swap 保持不变。旧部署可执行 `sudo bsp setup-swap` 与 `sudo bsp setup-memory-budget` 补配，详见[内存档位](MEMORY.md)。
 

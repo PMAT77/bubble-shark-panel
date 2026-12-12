@@ -9,6 +9,7 @@ import { withInstallPathLock } from '../../shared/instance-content/install-lock'
 import { redactSteamcmdLogLine, steamcmdLogSecrets } from './steamcmd-errors'
 import { isPanelManagedProcessRuntimeMode } from '../../shared/config'
 import { getServerContainerConfig } from '../../shared/config/container'
+import { resolveSteamPlatform } from '../../shared/config/steam-platform'
 import { ensureEmbeddedSteamcmdReady } from './embedded-steamcmd-sync'
 import { ensureWindowsSteamcmdReady } from './windows-steamcmd-installer'
 import {
@@ -40,8 +41,7 @@ interface NativeSteamcmdJobInput {
 }
 
 function resolveSteamcmdPlatformType(): SteamcmdPlatformType {
-  const { runtimeMode } = getServerContainerConfig()
-  return runtimeMode === 'desktop' && process.platform === 'win32' ? 'windows' : 'linux'
+  return resolveSteamPlatform()
 }
 
 function buildSteamcmdEnv(): NodeJS.ProcessEnv {

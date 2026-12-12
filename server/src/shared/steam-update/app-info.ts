@@ -77,6 +77,7 @@ export interface PublicAppInfo {
   buildId: string
   depotManifests: Record<string, string>
   linuxDepots: string[]
+  windowsDepots: string[]
 }
 
 /** 只读取指定应用的正式分支；depot manifests 和测试分支不能作为兜底。 */
@@ -90,6 +91,7 @@ export function parsePublicAppInfo(output: string, appId: string): PublicAppInfo
   }
   const depotManifests: Record<string, string> = Object.create(null)
   const linuxDepots: string[] = []
+  const windowsDepots: string[] = []
   for (const [id, depot] of Object.entries(depots)) {
     if (!/^\d+$/.test(id) || typeof depot === 'string') continue
     const gid = readKeyValues(depot, 'manifests', 'public', 'gid')
@@ -97,12 +99,15 @@ export function parsePublicAppInfo(output: string, appId: string): PublicAppInfo
     if (typeof gid === 'string' && /^[1-9]\d*$/.test(gid)) {
       depotManifests[id] = gid
     }
-    if (readKeyValues(depot, 'sharedinstall') !== '1'
-      && (osList === null || (typeof osList === 'string' && osList.split(',').some(os => os.trim() === 'linux')))) {
+    if (readKeyValues(depot, 'sharedinstall') === '1') continue
+    if (osList === null || (typeof osList === 'string' && osList.split(',').some(os => os.trim() === 'linux'))) {
       linuxDepots.push(id)
     }
+    if (osList === null || (typeof osList === 'string' && osList.split(',').some(os => os.trim() === 'windows'))) {
+      windowsDepots.push(id)
+    }
   }
-  return { buildId, depotManifests, linuxDepots }
+  return { buildId, depotManifests, linuxDepots, windowsDepots }
 }
 
 export function parsePublicBuildIdFromAppInfo(output: string, appId: string): string | null {

@@ -4,6 +4,7 @@ import { runSteamcmdAppInfoInContainer } from '../../infra/container'
 import { resolveRuntimeStatus } from '../../infra/runtime'
 import { diagnoseDstInstallReadiness } from '../../infra/game-adapter/dst/install-readiness'
 import { parseKeyValuesRoot, parsePublicAppInfo, readKeyValues, type PublicAppInfo } from './app-info'
+import { resolveSteamPlatform, type SteamPlatform } from '../config/steam-platform'
 
 export const REMOTE_BUILD_CACHE_MS = 5 * 60 * 1000
 
@@ -93,8 +94,9 @@ export async function fetchRemoteAppInfo(
     const info = parsePublicAppInfo(result.output, normalizedAppId)
     if (info) {
       info.checkedAt = new Date().toISOString()
+      const cachedDepots = (resolveSteamPlatform() === 'windows' ? info.windowsDepots : info.linuxDepots) ?? []
       if ((remoteBuildGenerations.get(normalizedAppId) ?? 0) === generation
-        && info.linuxDepots.length && info.linuxDepots.every(id => info.depotManifests[id])) {
+        && cachedDepots.length && cachedDepots.every(id => info.depotManifests[id])) {
         remoteBuildCache.set(normalizedAppId, { info, checkedAt: Date.now() })
       }
       else discardCache()
@@ -127,8 +129,12 @@ export async function checkGameUpdateAvailable(input: {
   steamcmdCommand: string
   forceRemote?: boolean
   remoteInfo?: PublicAppInfo | null
+  /** 要核对的 Steam 内容平台；默认按当前运行模式推导（Windows 桌面端为 windows）。 */
+  platform?: SteamPlatform
 }): Promise<InstanceUpdateCheckResult> {
   const checkedAt = new Date().toISOString()
+  const platform = input.platform ?? resolveSteamPlatform()
+  const platformLabel = platform === 'windows' ? 'Windows' : 'Linux'
   const localBuildId = readLocalBuildId(input.installPath, input.appId)
   if (!localBuildId) {
     return {
@@ -175,8 +181,9 @@ export async function checkGameUpdateAvailable(input: {
       || !installed || typeof installed === 'string' || !Object.keys(installed).length) {
       return { ...result, message: '本地安装或内容清单信息不完整，无法判断版本' }
     }
-    if (!remote.linuxDepots.length || remote.linuxDepots.some(id => !remote.depotManifests[id])) {
-      return { ...result, message: 'Steam 正式分支的 Linux 内容清单信息不完整，无法判断版本' }
+    const requiredDepots = (platform === 'windows' ? remote.windowsDepots : remote.linuxDepots) ?? []
+    if (!requiredDepots.length || requiredDepots.some(id => !remote.depotManifests[id])) {
+      return { ...result, message: `Steam 正式分支的 ${platformLabel} 内容清单信息不完整，无法判断版本` }
     }
     let contentChanged = false
     for (const [id, depot] of Object.entries(installed)) {
@@ -191,8 +198,9 @@ export async function checkGameUpdateAvailable(input: {
         contentChanged = true
       }
     }
-    if (state !== '4' || remote.linuxDepots.some(id => !Object.hasOwn(installed, id))
-      || (input.appId.trim() === '343050' && !diagnoseDstInstallReadiness(input.installPath).ready)) {
+    if (state !== '4' || requiredDepots.some(id => !Object.hasOwn(installed, id))
+      || (input.appId.trim() === '343050'
+        && !diagnoseDstInstallReadiness(input.installPath, platform === 'windows' ? 'win32' : 'linux').ready)) {
       return { ...result, updateAvailable: true, message: '游戏安装不完整，需要更新服务端' }
     }
     return { ...result, updateAvailable: contentChanged || localBuildId !== remote.buildId,

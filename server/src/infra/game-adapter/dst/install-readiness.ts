@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { DST_APP_ID } from './constants'
-import { findDstServerBinary } from './cluster-config'
+import { findDstServerBinary, resolveDefaultDstBinaryPlatform } from './cluster-config'
 
 export type DstInstallReadinessCode
   = | 'ok'
@@ -66,7 +66,10 @@ function isLegacyVerbosePanelMessage(text: string): boolean {
   return text.includes('【游戏服务端未安装】') || text.includes('【SteamCMD 镜像未就绪】')
 }
 
-export function diagnoseDstInstallReadiness(installPath: string): DstInstallReadiness {
+export function diagnoseDstInstallReadiness(
+  installPath: string,
+  platform: NodeJS.Platform = resolveDefaultDstBinaryPlatform(),
+): DstInstallReadiness {
   const normalizedPath = installPath.trim()
   if (!normalizedPath) {
     return {
@@ -82,7 +85,7 @@ export function diagnoseDstInstallReadiness(installPath: string): DstInstallRead
       message: '安装目录不存在',
     }
   }
-  if (findDstServerBinary(normalizedPath)) {
+  if (findDstServerBinary(normalizedPath, platform)) {
     if (!hasGameDataDirectory(normalizedPath)) {
       return {
         ready: false,

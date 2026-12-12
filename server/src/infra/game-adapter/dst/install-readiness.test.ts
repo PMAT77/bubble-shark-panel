@@ -41,6 +41,20 @@ describe('diagnoseDstInstallReadiness', () => {
     assert.equal(result.ready, true)
     assert.equal(result.code, 'ok')
   })
+
+  it('honours an explicit Windows platform instead of the host platform', () => {
+    const installPath = makeTempInstallDir()
+    fs.mkdirSync(path.join(installPath, 'bin64'), { recursive: true })
+    fs.writeFileSync(
+      path.join(installPath, 'bin64', 'dontstarve_dedicated_server_nullrenderer_x64.exe'),
+      'exe',
+    )
+    fs.mkdirSync(path.join(installPath, 'data', 'scripts'), { recursive: true })
+    fs.writeFileSync(path.join(installPath, 'data', 'scripts', 'main.lua'), '-- game')
+
+    assert.equal(diagnoseDstInstallReadiness(installPath, 'win32').ready, true)
+    assert.equal(diagnoseDstInstallReadiness(installPath, 'linux').ready, false)
+  })
 })
 
 /**

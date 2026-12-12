@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { getServerContainerConfig } from '../../../shared/config/container'
+import { resolveSteamPlatform } from '../../../shared/config/steam-platform'
 import { worldDirectorySchema } from '../../../../../shared/contracts/world'
 import {
   DST_CLUSTER_NAME,
@@ -39,9 +39,7 @@ function writeFileIfMissing(filePath: string, content: string) {
 }
 
 export function resolveDefaultDstBinaryPlatform(): NodeJS.Platform {
-  return process.platform === 'win32' && getServerContainerConfig().runtimeMode === 'desktop'
-    ? 'win32'
-    : 'linux'
+  return resolveSteamPlatform() === 'windows' ? 'win32' : 'linux'
 }
 
 export function findDstServerBinary(

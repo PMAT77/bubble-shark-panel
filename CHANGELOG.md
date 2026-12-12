@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- 修复 Windows 桌面端安装服务端后概览误报「服务端需要更新」：更新检查改为按运行平台比对内容清单（Windows 桌面端校验 Windows depot）。
+
 ## [1.2.1] - 2026-12-12
 
 ### Fixed

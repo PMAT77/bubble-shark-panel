@@ -21,6 +21,7 @@ describe('Steam public branch parser', () => {
     const result = parsePublicAppInfo(fixture, '343050')!
     assert.equal(result.buildId, '25643504')
     assert.deepEqual(result.linuxDepots, ['1006', '343052'])
+    assert.deepEqual(result.windowsDepots, ['343051', '343052'])
     assert.equal(result.depotManifests['343052'], '5351080740317260085')
     assert.equal(result.depotManifests['343051'], '7604377918839582995')
     assert.equal(parseKeyValuesRoot('"AppState" { "buildid" "1" "buildid" "2" }', 'AppState'), null)

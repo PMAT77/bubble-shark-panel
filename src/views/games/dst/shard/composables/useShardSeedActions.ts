@@ -17,6 +17,11 @@ interface UseShardSeedActionsOptions {
   message: MessageApiInjection
 }
 
+interface ReadCurrentWorldSeedOptions {
+  /** 自动补读时静默，不弹成功/失败提示。 */
+  silent?: boolean
+}
+
 export function useShardSeedActions(options: UseShardSeedActionsOptions) {
   /** 用户主动清空也算编辑，后续读取不能再把当前种子填回来。 */
   const editedSeedShards = new Set<ShardId>()
@@ -68,7 +73,10 @@ export function useShardSeedActions(options: UseShardSeedActionsOptions) {
    * 读取当前世界的真实种子。
    * 成功后只更新当前种子与未编辑的输入，不重载整页配置。
    */
-  async function readCurrentWorldSeed(shard: ShardId) {
+  async function readCurrentWorldSeed(
+    shard: ShardId,
+    { silent = false }: ReadCurrentWorldSeedOptions = {},
+  ) {
     if (readingShards.value.includes(shard) || !options.instanceRunning.value) {
       return
     }
@@ -86,21 +94,25 @@ export function useShardSeedActions(options: UseShardSeedActionsOptions) {
           target.currentWorldSeed = probe.seed
         }
         adoptCurrentWorldSeed(shard, probe.seed)
-        options.message.success(`当前世界种子：${probe.seed}`)
+        if (!silent) {
+          options.message.success(`当前世界种子：${probe.seed}`)
+        }
       }
-      else {
+      else if (!silent) {
         options.message.warning(probe.message ?? '暂时没读到当前世界的种子')
       }
     }
     catch (error: unknown) {
-      options.message.error(error instanceof Error ? error.message : '读取当前世界种子失败')
+      if (!silent) {
+        options.message.error(error instanceof Error ? error.message : '读取当前世界种子失败')
+      }
     }
     finally {
       readingShards.value = readingShards.value.filter(item => item !== shard)
     }
   }
 
-  /** 实例运行中又还没有种子记录时，进页面就自动补读一次（串行）。 */
+  /** 实例运行中又还没有种子记录时，进页面就静默补读一次（串行）。 */
   async function autoProbeMissingSeeds() {
     if (!options.instanceRunning.value) {
       return
@@ -110,7 +122,7 @@ export function useShardSeedActions(options: UseShardSeedActionsOptions) {
         continue
       }
       autoProbedShards.add(shard.id)
-      await readCurrentWorldSeed(shard.id)
+      await readCurrentWorldSeed(shard.id, { silent: true })
     }
   }
 

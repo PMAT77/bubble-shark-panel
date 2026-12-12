@@ -352,7 +352,7 @@ async function loadConfig() {
       applyShardToForm(shard)
       savedDrafts.value[shard.id] = captureDraft(shard.id)
     }
-    // 实例在运行、但当前世界的种子还没记录过：进页面就自动补读一次
+    // 实例在运行、但当前世界的种子还没记录过：进页面就静默补读一次
     void autoProbeMissingSeeds()
   }
   catch (error) {

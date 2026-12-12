@@ -45,6 +45,7 @@ import {
   defaultWorldgenPreset,
   isValidWorldgenPreset,
   parseWorldgenOverride,
+  stripSurfaceOnlyCaveOverrides,
   validateWorldgenPreset,
 } from './worldgen-override'
 import {
@@ -305,9 +306,13 @@ export function saveShardConfig(instance: DbGameInstance, payload: ShardSavePayl
   migrateLegacyLeveldataOverride(installPath, shardId)
   const existingOverrides = readShardSavedOverrides(installPath, shardId) ?? {}
   backupFile(worldgenPath)
+  // 洞穴的 task_set/start_location 由 DST 按世界位置解析，误写的地上取值会让洞穴跑地上任务集
   writeFileAtomic(
     worldgenPath,
-    buildWorldgenOverride(payload.worldgenPreset, { ...existingOverrides, ...overridePatch }),
+    buildWorldgenOverride(
+      payload.worldgenPreset,
+      stripSurfaceOnlyCaveOverrides(payload.worldgenPreset, { ...existingOverrides, ...overridePatch }),
+    ),
   )
   if (shardId === 'master') {
     markPanelMasterWorldSaved(installPath)

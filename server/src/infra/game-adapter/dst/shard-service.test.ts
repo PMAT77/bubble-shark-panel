@@ -184,6 +184,43 @@ describe('shard-service', () => {
     assert.equal(fs.existsSync(resolveShardLeveldataPath(installPath, 'master')), false)
   })
 
+  it('saveShardConfig drops surface-only task_set/start_location from caves', () => {
+    const installPath = makeTempInstall()
+    ensureDstClusterConfig(installPath, { gamePort: 10999 })
+    const instance = makeInstance(installPath)
+    initCavesShard(instance)
+    const clusterIni = resolveClusterPaths(installPath).clusterIniPath
+    fs.writeFileSync(clusterIni, fs.readFileSync(clusterIni, 'utf8').replace('shard_enabled = false', 'shard_enabled = true'))
+    // 模拟历史版本写坏的洞穴配置：地上语义的 task_set/start_location 会让洞穴跑地上任务集
+    const caveLua = resolveShardWorldgenPath(installPath, 'caves')
+    fs.writeFileSync(caveLua, [
+      'return {',
+      '  override_enabled = true,',
+      '  preset = "DST_CAVE",',
+      '  overrides = {',
+      '    acidrain_enabled="none",',
+      '    start_location="default",',
+      '    task_set="default",',
+      '  },',
+      '}',
+      '',
+    ].join('\n'), 'utf8')
+    saveShardConfig(instance, {
+      instanceId: instance.id,
+      shard: 'caves',
+      serverPort: 11000,
+      steamAuthPort: 8768,
+      steamMasterPort: 12348,
+      worldgenPreset: 'DST_CAVE',
+      worldRuleOverrides: { earthquakes: 'rare' },
+    })
+    const parsed = parseWorldgenOverride(fs.readFileSync(caveLua, 'utf8'))
+    assert.equal(parsed.overrides.task_set, undefined)
+    assert.equal(parsed.overrides.start_location, undefined)
+    assert.equal(parsed.overrides.acidrain_enabled, 'none')
+    assert.equal(parsed.overrides.earthquakes, 'rare')
+  })
+
   it('saveShardConfig migrates a legacy leveldataoverride.lua before applying the patch', () => {
     const installPath = makeTempInstall()
     ensureDstClusterConfig(installPath, { gamePort: 10999 })

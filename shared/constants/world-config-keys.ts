@@ -276,8 +276,6 @@ export const WORLD_CONFIG_KEYS = {
       "slurper",
       "slurtles",
       "spiders",
-      "start_location",
-      "task_set",
       "tentacles",
       "touchstone",
       "tree_rock",

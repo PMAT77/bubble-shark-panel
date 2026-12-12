@@ -8,6 +8,7 @@ import {
   type DstWorldConfigTab,
 } from '../constants/dstWorldRuleCatalog'
 import {
+  defaultLevelValue,
   normalizeLevelValue,
   toSelectOptions,
 } from '../constants/dstWorldRuleLevels'
@@ -33,10 +34,14 @@ const ruleSections = computed(() => {
   return groupWorldConfigRows(rows)
 })
 
-function ruleLevel(overrideKey: string): string {
-  const row = ruleSections.value
+function findRuleRow(overrideKey: string) {
+  return ruleSections.value
     .flatMap(s => s.items)
     .find(item => item.overrideKey === overrideKey)
+}
+
+function ruleLevel(overrideKey: string): string {
+  const row = findRuleRow(overrideKey)
   if (!row) {
     return 'default'
   }
@@ -54,19 +59,27 @@ function setRuleLevel(overrideKey: string, level: string | null) {
   }
 }
 
+/** 该档位的默认值不总是 'default'：开关档默认 none、洞穴群落默认 cave_default 等 */
+function ruleDefaultLevel(overrideKey: string): string {
+  const row = findRuleRow(overrideKey)
+  return row ? defaultLevelValue(resolveRowLevelProfile(row).levels) : 'default'
+}
+
+function resetRuleLevel(overrideKey: string) {
+  setRuleLevel(overrideKey, ruleDefaultLevel(overrideKey))
+}
+
 /** 该项是否被用户改过（非默认档位），用于展示「已自定义」并支持一键恢复 */
 function isCustomized(overrideKey: string): boolean {
   const raw = model.value[overrideKey]
   if (raw == null || raw === '') {
     return false
   }
-  const row = ruleSections.value
-    .flatMap(s => s.items)
-    .find(item => item.overrideKey === overrideKey)
+  const row = findRuleRow(overrideKey)
   if (!row) {
     return false
   }
-  return normalizeLevelValue(resolveRowLevelProfile(row).levels, raw) !== 'default'
+  return normalizeLevelValue(resolveRowLevelProfile(row).levels, raw) !== ruleDefaultLevel(overrideKey)
 }
 </script>
 
@@ -138,7 +151,7 @@ function isCustomized(overrideKey: string): boolean {
                 class="shrink-0 size-8 rounded text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary cursor-pointer"
                 :aria-label="`恢复${item.labelZh}默认值`"
                 title="恢复默认档位"
-                @click="setRuleLevel(item.overrideKey, 'default')"
+                @click="resetRuleLevel(item.overrideKey)"
               >
                 ↺
               </button>

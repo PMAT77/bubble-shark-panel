@@ -16,9 +16,16 @@ import {
   defaultMasterServerIniFields,
   parseServerIni,
 } from './server-ini'
-import { buildWorldgenOverride, defaultWorldgenPreset } from './worldgen-override'
+import {
+  buildWorldgenOverride,
+  defaultWorldgenPreset,
+  isValidWorldgenPreset,
+  parseWorldgenOverride,
+  SURFACE_ONLY_LOCATION_OVERRIDES,
+} from './worldgen-override'
 import { migrateLegacyLeveldataOverrides } from './leveldata-override'
-import { resolveMasterServerIniPath } from './shard-layout'
+import { resolveClusterRoot, resolveMasterServerIniPath } from './shard-layout'
+import { backupFile, writeFileAtomic } from './atomic-write'
 
 export interface DstServerBinary {
   binDir: string
@@ -161,6 +168,49 @@ export function ensureDstCavesShardConfig(installPath: string, masterGamePort?: 
   }
 }
 
+const MAX_REPAIRABLE_WORLDGEN_BYTES = 1024 * 1024
+
+/**
+ * 修复历史上写进洞穴 worldgenoverride.lua 的地上取值（task_set/start_location）。
+ * DST 用该文件整份替换 world.options，地上取值会让洞穴跑地上任务集，在无海洋的洞穴里
+ * 生成月亮岛失败，最终 PANIC: missing required prefab。只删已知的地上取值，其余字节原样
+ * 保留；先备份、幂等，单个分片失败不影响启动。
+ */
+export function repairCaveWorldgenOverrides(installPath: string): number {
+  const clusterRoot = resolveClusterRoot(installPath)
+  let repaired = 0
+  for (const entry of fs.readdirSync(clusterRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory()) {
+      continue
+    }
+    const worldgenPath = path.join(clusterRoot, entry.name, 'worldgenoverride.lua')
+    try {
+      if (!fs.existsSync(worldgenPath) || fs.statSync(worldgenPath).size > MAX_REPAIRABLE_WORLDGEN_BYTES) {
+        continue
+      }
+      const content = fs.readFileSync(worldgenPath, 'utf8')
+      const { preset } = parseWorldgenOverride(content)
+      if (!preset || !isValidWorldgenPreset('caves', preset)) {
+        continue
+      }
+      const lines = content.split('\n')
+      const kept = lines.filter((line) => {
+        const match = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*["']([^"']*)["']\s*,?\s*$/.exec(line)
+        return !match || !SURFACE_ONLY_LOCATION_OVERRIDES[match[1]]?.includes(match[2])
+      })
+      if (kept.length === lines.length) {
+        continue
+      }
+      backupFile(worldgenPath)
+      writeFileAtomic(worldgenPath, kept.join('\n'))
+      repaired++
+    } catch {
+      // 单个分片配置损坏不应阻塞启动
+    }
+  }
+  return repaired
+}
+
 export function ensureDstLayout(installPath: string, input: EnsureDstClusterInput): {
   ok: boolean
   message?: string
@@ -183,6 +233,8 @@ export function ensureDstLayout(installPath: string, input: EnsureDstClusterInpu
   ensureDstClusterConfig(installPath, input)
   // 历史版本的 leveldataoverride.lua 会被 worldgenoverride 的预设整份覆盖，逐次迁移到单一真源
   migrateLegacyLeveldataOverrides(installPath)
+  // 早期版本把地上语义的 task_set/start_location 写进洞穴配置，启动前自愈
+  repairCaveWorldgenOverrides(installPath)
   ensureDstServerBinaryExecutable(installPath)
   return { ok: true }
 }

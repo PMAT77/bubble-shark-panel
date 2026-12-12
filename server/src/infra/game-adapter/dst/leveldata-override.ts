@@ -12,6 +12,7 @@ import {
   defaultWorldgenPreset,
   isValidWorldgenPreset,
   parseWorldgenOverride,
+  stripSurfaceOnlyCaveOverrides,
 } from './worldgen-override'
 
 /**
@@ -72,7 +73,7 @@ export function migrateLegacyLeveldataOverride(installPath: string, shardId: Sha
   }
   backupFile(leveldataPath)
   backupFile(worldgenPath)
-  writeFileAtomic(worldgenPath, buildWorldgenOverride(preset, merged))
+  writeFileAtomic(worldgenPath, buildWorldgenOverride(preset, stripSurfaceOnlyCaveOverrides(preset, merged)))
   fs.rmSync(leveldataPath, { force: true })
   return true
 }

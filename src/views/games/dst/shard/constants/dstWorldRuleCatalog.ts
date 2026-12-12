@@ -474,8 +474,6 @@ export const DST_WORLD_CONFIG_CATALOG: DstWorldRuleCatalogSection[] = [
     tab: 'worldgen',
     levelProfileId: 'dst_worldgen',
     entries: [
-      { overrideKey: 'task_set', labelZh: '生物群落', iconId: 'biomes', levelProfileId: 'dst_cave_task_set' },
-      { overrideKey: 'start_location', labelZh: '初始环境', levelProfileId: 'dst_cave_start_location', iconId: 'spawn_area' },
       { overrideKey: 'world_size', labelZh: '世界大小', levelProfileId: 'dst_world_size', iconId: 'world_size' },
       { overrideKey: 'branching', labelZh: '岔路地形', levelProfileId: 'dst_branching', iconId: 'land_branch' },
       { overrideKey: 'loop', labelZh: '环状地形', levelProfileId: 'dst_loop', iconId: 'land_loop' },

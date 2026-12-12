@@ -15,7 +15,7 @@ import { readInstanceWorldRegistry, resolveInstanceWorld, resolveWorldDirectory 
 import { resolveClusterPaths } from './cluster-service'
 import { readServerIni, buildServerIni } from './server-ini'
 import { readObservedWorldSeed, readWorldSeeds, writeWorldSeed } from './panel-config-meta'
-import { buildWorldgenOverride, isValidWorldgenPreset } from './worldgen-override'
+import { buildWorldgenOverride, isValidWorldgenPreset, stripSurfaceOnlyCaveOverrides } from './worldgen-override'
 import { buildOverridesBlock, isValidOverrideKey, isValidOverrideValue } from './lua-overrides'
 import { isLuaTable, KLEI_PLAINTEXT_HEADER, parseLuaValue, skipWhitespaceAndComments, type LuaValue } from './lua-literal'
 import { backupFile, writeFileAtomic } from './atomic-write'
@@ -190,7 +190,9 @@ export async function readWorldConfigurations(instance: DbGameInstance & { insta
   return { instanceId: instance.id, instanceName: instance.name, instanceStatus: instance.status, managed: registry.source === 'manifest', worlds }
 }
 
-function updateWorldgen(content: string | null, preset: WorldConfigSave['worldgenPreset'], overrides: Record<string, string>): string {
+function updateWorldgen(content: string | null, preset: WorldConfigSave['worldgenPreset'], input: Record<string, string>): string {
+  // 洞穴的 task_set/start_location 由 DST 按世界位置解析，误写的地上取值会让洞穴跑地上任务集
+  const overrides = stripSurfaceOnlyCaveOverrides(preset, input)
   if (content === null) return buildWorldgenOverride(preset, overrides)
   const fields = literalConfig(content)
   if (fields.size === 1 && fields.has('preset')) {

@@ -5,6 +5,7 @@ import {
   defaultWorldgenPreset,
   isValidWorldgenPreset,
   parseWorldgenOverride,
+  stripSurfaceOnlyCaveOverrides,
   validateWorldgenPreset,
 } from './worldgen-override'
 
@@ -61,5 +62,32 @@ describe('worldgen-override', () => {
     assert.equal(isValidWorldgenPreset('caves', 'COMPLETE_DARKNESS'), true)
     assert.equal(defaultWorldgenPreset('master'), 'SURVIVAL_TOGETHER')
     assert.equal(defaultWorldgenPreset('caves'), 'DST_CAVE')
+  })
+
+  it('drops surface-only location overrides for caves presets', () => {
+    assert.deepEqual(
+      stripSurfaceOnlyCaveOverrides('DST_CAVE', {
+        task_set: 'default',
+        start_location: 'plus',
+        acidrain_enabled: 'none',
+      }),
+      { acidrain_enabled: 'none' },
+    )
+  })
+
+  it('keeps cave location values and unknown override values', () => {
+    const overrides = { task_set: 'cave_default', start_location: 'caves', weird: 'default' }
+    assert.equal(stripSurfaceOnlyCaveOverrides('DST_CAVE', overrides), overrides)
+  })
+
+  it('never touches surface presets or missing presets', () => {
+    const overrides = { task_set: 'default', start_location: 'default' }
+    assert.equal(stripSurfaceOnlyCaveOverrides('SURVIVAL_TOGETHER', overrides), overrides)
+    assert.equal(stripSurfaceOnlyCaveOverrides(null, overrides), overrides)
+  })
+
+  it('returns the same object when nothing needs stripping', () => {
+    const overrides = { world_size: 'small' }
+    assert.equal(stripSurfaceOnlyCaveOverrides('DST_CAVE', overrides), overrides)
   })
 })

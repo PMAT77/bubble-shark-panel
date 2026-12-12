@@ -72,6 +72,33 @@ export function buildWorldgenOverride(
   ].join('\n')
 }
 
+/**
+ * 这两个键的合法取值由 DST 按世界位置解析（scripts/map/locations.lua）：
+ * 洞穴是 task_set="cave_default"、start_location="caves"，地上是 "default"/"default"。
+ * 洞穴配置里写地上取值时，DST 会用地上任务集生成洞穴地图（月亮岛在无海洋的洞穴里
+ * 生成失败，三块月亮祭坛石被判 IMPASSABLE 移除，随后 PANIC: missing required prefab）。
+ */
+export const SURFACE_ONLY_LOCATION_OVERRIDES: Record<string, readonly string[]> = {
+  task_set: ['default', 'classic'],
+  start_location: ['default', 'plus', 'darkness'],
+}
+
+/**
+ * 洞穴预设下丢弃误写的地上取值；cave_default/caves 与 Mod 自定义值原样保留
+ * （只删已知的地上取值，不猜其它取值属于哪个世界）。
+ */
+export function stripSurfaceOnlyCaveOverrides(
+  preset: string | null,
+  overrides: Record<string, string>,
+): Record<string, string> {
+  if (!preset || !(CAVES_PRESETS as string[]).includes(preset)) {
+    return overrides
+  }
+  const kept = Object.entries(overrides)
+    .filter(([key, value]) => !SURFACE_ONLY_LOCATION_OVERRIDES[key]?.includes(value))
+  return kept.length === Object.keys(overrides).length ? overrides : Object.fromEntries(kept)
+}
+
 export function validateWorldgenPreset(shardId: ShardId, preset: string): string | null {
   if (!isValidWorldgenPreset(shardId, preset)) {
     if (shardId === 'master') {

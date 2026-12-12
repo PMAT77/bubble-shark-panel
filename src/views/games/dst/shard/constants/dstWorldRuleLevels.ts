@@ -23,8 +23,6 @@ export type DstRuleLevelProfileId =
   | 'dst_start_location'
   | 'dst_task_set'
   | 'dst_prefabswaps'
-  | 'dst_cave_task_set'
-  | 'dst_cave_start_location'
   | 'dst_rifts'
   | 'dst_extrastartingitems'
   | 'dst_spawnprotection'
@@ -236,21 +234,6 @@ export const RULE_LEVELS_DST_TASK_SET: readonly DstRuleLevelOption[] = [
   { label: '联机', value: 'default' },
 ]
 
-/** DST 洞穴生物群落 */
-export const RULE_LEVELS_DST_CAVE_TASK_SET: readonly DstRuleLevelOption[] = [
-  { label: '经典', value: 'classic' },
-  { label: '洞穴默认', value: 'cave_default' },
-  { label: '默认', value: 'default' },
-]
-
-/** DST 洞穴初始环境 */
-export const RULE_LEVELS_DST_CAVE_START_LOCATION: readonly DstRuleLevelOption[] = [
-  { label: '默认', value: 'default' },
-  { label: '加强', value: 'plus' },
-  { label: '黑暗', value: 'darkness' },
-  { label: '洞穴', value: 'caves' },
-]
-
 /** DST 初始资源多样性 */
 export const RULE_LEVELS_DST_PREFABSWAPS: readonly DstRuleLevelOption[] = [
   { label: '经典', value: 'classic' },
@@ -340,8 +323,6 @@ export const DST_RULE_LEVEL_PROFILES: readonly DstRuleLevelProfile[] = [
   { id: 'dst_loop', title: '环形', levels: RULE_LEVELS_DST_LOOP },
   { id: 'dst_start_location', title: '环境', levels: RULE_LEVELS_DST_START_LOCATION },
   { id: 'dst_task_set', title: '群落', levels: RULE_LEVELS_DST_TASK_SET },
-  { id: 'dst_cave_task_set', title: '群落', levels: RULE_LEVELS_DST_CAVE_TASK_SET },
-  { id: 'dst_cave_start_location', title: '环境', levels: RULE_LEVELS_DST_CAVE_START_LOCATION },
   { id: 'dst_prefabswaps', title: '多样性', levels: RULE_LEVELS_DST_PREFABSWAPS },
   { id: 'dst_rifts', title: '裂隙', levels: RULE_LEVELS_DST_RIFTS },
   { id: 'dst_extrastartingitems', title: '资源', levels: RULE_LEVELS_DST_EXTRASTARTINGITEMS },

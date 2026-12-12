@@ -11,11 +11,15 @@
  *
  * 用法：node scripts/build-server.mjs（或 pnpm run build:server）
  */
+import fs from 'node:fs'
 import path from 'node:path'
 import { build } from 'esbuild'
 import { steamCdnBundlePlugin } from './steam-cdn-bundle.mjs'
 
 const repoRoot = path.resolve(import.meta.dirname, '..')
+const outdir = path.join(repoRoot, 'dist-server')
+
+fs.rmSync(outdir, { recursive: true, force: true })
 
 await build({
   entryPoints: {
@@ -23,7 +27,7 @@ await build({
     'modinfo-reader-worker': path.join(repoRoot, 'server/src/infra/game-adapter/dst/modinfo-reader-worker.mjs'),
     'mod-download-worker': path.join(repoRoot, 'server/src/infra/game-adapter/dst/mod-download-worker.mjs'),
   },
-  outdir: path.join(repoRoot, 'dist-server'),
+  outdir,
   bundle: true,
   splitting: true,
   format: 'esm',

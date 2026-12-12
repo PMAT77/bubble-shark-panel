@@ -78,6 +78,18 @@ async function handleToggleMaximize() {
   isMaximized.value = res.maximized
 }
 
+async function handleReloadWorkspace() {
+  await window.bspShell.reloadActiveWorkspace()
+}
+
+async function handleMinimizeWindow() {
+  await window.bspShell.minimizeWindow()
+}
+
+async function handleCloseWindow() {
+  await window.bspShell.closeWindow()
+}
+
 async function handleRestartBackend() {
   if (restarting.value) return
   restarting.value = true
@@ -195,17 +207,22 @@ async function handleCheckForUpdates() {
           class="icon-btn"
           type="button"
           title="刷新当前页面"
-          @click="window.bspShell.reloadActiveWorkspace()"
+          @click="handleReloadWorkspace"
         >
-          ↻
+          <svg class="titlebar-action-icon" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M14 8a6 6 0 1 1-6-6c1.68 0 3.29.67 4.49 1.83L14 5.33" />
+            <path d="M14 2v3.33h-3.33" />
+          </svg>
         </button>
         <button
           class="win-btn"
           type="button"
           title="最小化"
-          @click="window.bspShell.minimizeWindow()"
+          @click="handleMinimizeWindow"
         >
-          ─
+          <svg class="titlebar-action-icon" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M3.4 8h9.2" />
+          </svg>
         </button>
         <button
           class="win-btn"
@@ -213,15 +230,23 @@ async function handleCheckForUpdates() {
           :title="isMaximized ? '还原' : '最大化'"
           @click="handleToggleMaximize"
         >
-          {{ isMaximized ? '❐' : '□' }}
+          <svg class="titlebar-action-icon" viewBox="0 0 16 16" aria-hidden="true">
+            <template v-if="isMaximized">
+              <path d="M6 3.5h6.5v6.5" />
+              <rect x="3.6" y="6" width="6.4" height="6.4" rx="0.8" />
+            </template>
+            <rect v-else x="3.5" y="3.5" width="9" height="9" rx="0.8" />
+          </svg>
         </button>
         <button
           class="win-btn win-btn-close"
           type="button"
           title="收进托盘 / 关闭"
-          @click="window.bspShell.closeWindow()"
+          @click="handleCloseWindow"
         >
-          ✕
+          <svg class="titlebar-action-icon" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" />
+          </svg>
         </button>
       </div>
     </header>
@@ -522,6 +547,17 @@ async function handleCheckForUpdates() {
   color: #bfb5aa;
   font-size: 13px;
   cursor: pointer;
+}
+
+.titlebar-action-icon {
+  width: 15px;
+  height: 15px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .icon-btn:hover,

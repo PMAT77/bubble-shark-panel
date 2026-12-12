@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/PMAT77/bubble-shark-panel/actions/workflows/ci.yml/badge.svg)](https://github.com/PMAT77/bubble-shark-panel/actions/workflows/ci.yml)
-![Stable](https://img.shields.io/badge/status-v1.2.0%20Stable-brightgreen)
+![Stable](https://img.shields.io/badge/status-v1.2.1%20Stable-brightgreen)
 
 在浏览器或 Windows 桌面客户端里管理《饥荒联机版》（DST）专用服务器，支持 Docker、单容器（NAS）、Native（裸机）systemd 三种 Linux 部署方式与 Windows 10/11 桌面端。
 
@@ -33,21 +33,21 @@
 
 **推荐使用：[官方安装指南](https://bubble-shark.online/install)**
 
-当前版本：`v1.2.0`
+当前版本：`v1.2.1`
 
 ### Docker 模式
 
 海外或网络正常的 Linux 服务器，安装器会自动安装 Docker 与 Compose 插件并启动面板：
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/PMAT77/bubble-shark-panel/v1.2.0/scripts/install.linux.sh" \
+curl -fsSL "https://raw.githubusercontent.com/PMAT77/bubble-shark-panel/v1.2.1/scripts/install.linux.sh" \
   | sudo bash -s -- --mode docker
 ```
 
 国内服务器或网络受限环境，加上 `--network cn`（自动切国内源并默认使用 Release 离线镜像包）：
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/PMAT77/bubble-shark-panel/v1.2.0/scripts/install.linux.sh" \
+curl -fsSL "https://raw.githubusercontent.com/PMAT77/bubble-shark-panel/v1.2.1/scripts/install.linux.sh" \
   | sudo bash -s -- --mode docker --network cn
 ```
 
@@ -57,7 +57,7 @@ curl -fsSL "https://raw.githubusercontent.com/PMAT77/bubble-shark-panel/v1.2.0/s
 加 `--check` 只输出系统、内存、磁盘、Docker、GHCR 与 Steam CDN 可达性及端口占用报告，不改动系统；存在阻塞项时退出码为 1：
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/PMAT77/bubble-shark-panel/v1.2.0/scripts/install.linux.sh" \
+curl -fsSL "https://raw.githubusercontent.com/PMAT77/bubble-shark-panel/v1.2.1/scripts/install.linux.sh" \
   | sudo bash -s -- --check
 ```
 
@@ -68,7 +68,7 @@ curl -fsSL "https://raw.githubusercontent.com/PMAT77/bubble-shark-panel/v1.2.0/s
 不使用 Docker 时，用 `--mode native` 直接由 systemd 管理面板与游戏进程：
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/PMAT77/bubble-shark-panel/v1.2.0/scripts/install.linux.sh" \
+curl -fsSL "https://raw.githubusercontent.com/PMAT77/bubble-shark-panel/v1.2.1/scripts/install.linux.sh" \
   | sudo bash -s -- --mode native
 ```
 
@@ -85,7 +85,7 @@ docker compose -f docker-compose.nas.yml up -d
 
 ### Windows 桌面端
 
-Windows 10 / 11（64 位）个人电脑直接从 [GitHub Releases](https://github.com/PMAT77/bubble-shark-panel/releases/latest) 下载安装版（`BubbleSharkPanel-Setup-1.2.0-x64.exe`）或便携版（`BubbleSharkPanel-Portable-1.2.0-x64.zip`）运行，内置 64 位 DST 专用服务器、SteamCMD 与多工作区远程切换，详见 [Windows 桌面端安装](docs/install-windows.md)。
+Windows 10 / 11（64 位）个人电脑直接从 [GitHub Releases](https://github.com/PMAT77/bubble-shark-panel/releases/latest) 下载安装版（`BubbleSharkPanel-Setup-1.2.1-x64.exe`）或便携版（`BubbleSharkPanel-Portable-1.2.1-x64.zip`）运行，内置 64 位 DST 专用服务器、SteamCMD 与多工作区远程切换，详见 [Windows 桌面端安装](docs/install-windows.md)。
 
 详细文档：
 

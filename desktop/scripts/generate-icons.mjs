@@ -9,6 +9,7 @@ const repoRoot = path.resolve(desktopDir, '..')
 const buildDir = path.join(desktopDir, 'build')
 const resourcesDir = path.join(desktopDir, 'resources')
 
+const desktopLogoPng = path.join(buildDir, 'logo.png')
 const logoPng = path.join(repoRoot, 'src', 'assets', 'images', 'logo.png')
 const faviconPng = path.join(repoRoot, 'public', 'favicon.png')
 
@@ -84,9 +85,10 @@ function main() {
   fs.mkdirSync(buildDir, { recursive: true })
   fs.mkdirSync(resourcesDir, { recursive: true })
 
-  const sourceImage = fs.existsSync(logoPng) ? logoPng : faviconPng
-  if (!fs.existsSync(sourceImage)) {
-    throw new Error(`未找到图标源文件: ${logoPng} 或 ${faviconPng}`)
+  // 桌面端 Logo 与 Web 面板 Logo 相互独立：存在 desktop/build/logo.png 时只改 Windows 客户端图标
+  const sourceImage = [desktopLogoPng, logoPng, faviconPng].find(p => fs.existsSync(p))
+  if (!sourceImage) {
+    throw new Error(`未找到图标源文件: ${desktopLogoPng}、${logoPng} 或 ${faviconPng}`)
   }
 
   const icoPath = path.join(buildDir, 'icon.ico')

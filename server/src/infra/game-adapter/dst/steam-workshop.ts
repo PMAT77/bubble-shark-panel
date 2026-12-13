@@ -125,7 +125,7 @@ function resolveDegradedUpstreamMessage(error: SteamWorkshopFetchError): string 
     return 'Steam 请求频率过高，请稍后点击刷新重试'
   }
   if (error.code === 'STEAM_PARSE_FAILED') {
-    return 'Steam 页面解析失败，请稍后点击刷新重试'
+    return 'Steam 创意工坊页面已改版，暂时无法解析列表，请稍后点击刷新重试'
   }
   if (error.code === 'STEAM_UPSTREAM_UNAVAILABLE') {
     return '暂时无法连接 Steam 创意工坊，请稍后点击刷新重试'
@@ -242,7 +242,7 @@ async function fetchLiveWithPolicy(
       catch (error) {
         const steamError = mapUnknownToSteamError(error)
         lastError = steamError
-        observeSteamAccess('market', { status: 'failed', message: '最近一次市场列表请求失败', cached: false })
+        observeSteamAccess('market', { status: 'failed', message: `最近一次市场列表请求失败（${source.name}: ${steamError.code}）`, cached: false })
         steamFetchMetrics.steam_fetch_fail_total[steamError.code] = (steamFetchMetrics.steam_fetch_fail_total[steamError.code] ?? 0) + 1
         steamFetchMetrics.steam_fetch_fail_by_source[source.name] += 1
         markCircuitFailure(source.name, channel)

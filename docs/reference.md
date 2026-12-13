@@ -152,7 +152,7 @@ Mod 文件由面板内置下载器直接从 Steam 官方 CDN 分块下载并共�
 | `BSP_STEAM_HTTPS_PROXY` | 空 | Mod 市场与 Mod CDN 的面板侧代理（Docker 访问宿主机代理写 `http://host.docker.internal:端口`） |
 | `BSP_STEAM_WEBAPI_BASE_URL` | 官方 | `api.steampowered.com` 反代地址，带路径前缀时结尾须加 `/` |
 | `BSP_STEAM_COMMUNITY_BASE_URL` | 官方 | `steamcommunity.com` 反代地址 |
-| `BSP_STEAM_WEBAPI_KEY` | 空 | 配置 Steam 官方 Web API Key，拉取工坊列表更稳定 |
+| `BSP_STEAM_WEBAPI_KEY` | 空 | 配置 Steam 官方 Web API Key 后工坊列表改走 Steam Web API，不受创意工坊页面改版影响 |
 | `BSP_STEAM_RELAY_URL` | 空 | Mod 市场列表中继地址（仅代理列表，不代理文件下载） |
 | `BSP_MOD_CACHE_MAX_BYTES` | `5368709120`（5 GiB） | 本机共享 Mod 缓存容量上限；设 `0` 在任务完成后清理 |
 | `BSP_STEAMCMD_WORKSHOP_DOWNLOAD_TIMEOUT_MS` | `3600000` | 单项 Mod CDN 下载超时（毫秒，不含排队时间） |

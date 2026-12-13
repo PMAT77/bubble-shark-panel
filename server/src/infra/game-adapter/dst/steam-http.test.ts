@@ -230,6 +230,41 @@ describe('steamHttpRequest', () => {
     assert.equal(response.status, 200)
     assert.deepEqual(await response.json(), { chunked: true })
   })
+  it('with a proxy it decodes a chunked response whose chunks split multi-byte characters', { timeout: 15_000 }, async () => {
+    const payload = Buffer.from(JSON.stringify({ text: '饥荒联机版创意工坊列表页' }))
+    // 找一个「落在多字节字符中间」的切分点：续字节 0x80-0xbf 必然是字符的中间位置
+    const splitAt = payload.findIndex((byte, index) => index > 0 && (byte & 0xc0) === 0x80)
+    assert.ok(splitAt > 0)
+    const { proxyPort, originPort } = await startProxyAndOrigin((_request, response) => {
+      response.writeHead(200, { 'Transfer-Encoding': 'chunked' })
+      response.write(payload.subarray(0, splitAt))
+      response.write(payload.subarray(splitAt))
+      response.end()
+    })
+    const response = await steamHttpRequest(`http://127.0.0.1:${originPort}/x`, {
+      timeoutMs: 3000,
+      proxy: { url: `http://127.0.0.1:${proxyPort}`, bypass: [], source: 'test' },
+    })
+    assert.equal(response.status, 200)
+    assert.equal(await response.text(), payload.toString('utf8'))
+  })
+
+  it('with a proxy it reads a large response without truncating it', { timeout: 20_000 }, async () => {
+    const expected = '饥荒联机版创意工坊列表'.repeat(40_000)
+    const payload = Buffer.from(JSON.stringify({ html: expected }))
+    assert.ok(payload.length > 650_000)
+    const { proxyPort, originPort } = await startProxyAndOrigin((_request, response) => {
+      response.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': String(payload.length) })
+      response.end(payload)
+    })
+    const response = await steamHttpRequest(`http://127.0.0.1:${originPort}/large`, {
+      timeoutMs: 10_000,
+      proxy: { url: `http://127.0.0.1:${proxyPort}`, bypass: [], source: 'test' },
+    })
+    assert.equal(response.status, 200)
+    assert.equal((await response.text()).length, payload.toString('utf8').length)
+  })
+
 
   it('fails with a readable message when the proxy is unreachable', { timeout: 15_000 }, async () => {
     // 先拿一个空闲端口再关掉它，保证这个端口上没人监听

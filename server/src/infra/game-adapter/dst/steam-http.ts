@@ -289,6 +289,7 @@ function downloadViaTunnel(
     }
     const isSecure = target.protocol === 'https:'
     const reqModule = isSecure ? https : http
+    const agent = createTunnelAgent(socket, isSecure, target.hostname)
     const requestOptions: https.RequestOptions = {
       method: 'GET',
       host: target.hostname,
@@ -298,11 +299,8 @@ function downloadViaTunnel(
         Host: target.host,
         Connection: 'close',
       },
-      agent: false,
+      agent,
       timeout: timeoutMs,
-      createConnection: () => (isSecure
-        ? tls.connect({ socket, servername: target.hostname })
-        : socket),
     }
 
     const req = reqModule.request(requestOptions, (res) => {
@@ -330,6 +328,7 @@ function downloadViaTunnel(
       req.destroy(new SteamWorkshopFetchError('STEAM_TIMEOUT', '下载超时'))
     })
     req.on('error', err => reject(err))
+    req.on('close', () => agent.destroy())
     req.end()
   })
 }
@@ -389,7 +388,7 @@ async function tunneledResponse(
   try {
     const remaining = deadline - Date.now()
     if (remaining <= 0) throw new SteamWorkshopFetchError('STEAM_TIMEOUT', '请求 Steam 超时')
-    const response = await sendOverSocket(tunnel.socket, {
+    const response = await requestOverSocket(tunnel.socket, {
       secure: isSecureTarget,
       servername: target.hostname,
       headers: {
@@ -501,7 +500,7 @@ function openTunnel(
   })
 }
 
-interface SendOverSocketOptions {
+interface TunneledRequestOptions {
   secure: boolean
   servername: string
   headers: Record<string, string>
@@ -511,178 +510,112 @@ interface SendOverSocketOptions {
   timeoutMs: number
 }
 
-function sendOverSocket(socket: Socket, options: SendOverSocketOptions): Promise<SteamHttpResponse> {
+/** 隧道响应的内存上限：创意工坊浏览页约 650 KB，留足余量但不允许无限膨胀 */
+const MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+
+/**
+ * 把请求写进已经建立的隧道 socket。
+ *
+ * `http.request` 的 `createConnection` 选项只有在不走 Agent 时才生效，
+ * 而 `agent: false` 会改用一个默认 Agent——结果就是 Node 自己去连目标地址，
+ * 隧道形同虚设（本机源站能连上，真实网络下则直接失败）。显式构造一个
+ * 单次使用的 Agent 才能保证连接一定来自隧道。
+ */
+function createTunnelAgent(socket: Socket, secure: boolean, servername: string): http.Agent {
+  const agent = secure ? new https.Agent({ keepAlive: false }) : new http.Agent({ keepAlive: false })
+  agent.createConnection = () => (secure ? tls.connect({ socket, servername }) : socket)
+  return agent
+}
+
+/**
+ * 在已建立的 CONNECT 隧道上发一条 HTTP 请求。
+ *
+ * 这里交给 Node 的 `http(s).request` 而不是手写请求/响应解析：chunked 解码、
+ * 多字节 UTF-8、超时与连接生命周期都由 Node 负责。手写版本把整个响应先转成
+ * 字符串、再按「字节数」切分块，中文页面会被切碎——创意工坊改版前就存在这个
+ * 隐性故障，只是旧页面里非 ASCII 内容不在前 48 KB，才没有暴露。
+ */
+function requestOverSocket(
+  socket: Socket,
+  options: TunneledRequestOptions,
+): Promise<SteamHttpResponse> {
   return new Promise<SteamHttpResponse>((resolve, reject) => {
     let settled = false
-    let stream: Socket = socket
-
-    const finish = (error: unknown) => {
+    const fail = (error: unknown) => {
       if (settled) {
         return
       }
       settled = true
-      clearTimeout(timer)
-      stream.destroy()
       reject(normalizeNetworkError(error))
     }
 
-    const timer = setTimeout(() => {
-      finish(new SteamWorkshopFetchError('STEAM_TIMEOUT', '请求 Steam 超时'))
-    }, options.timeoutMs)
+    const requestModule = options.secure ? https : http
+    const agent = createTunnelAgent(socket, options.secure, options.servername)
+    const requestOptions: https.RequestOptions = {
+      method: options.method,
+      host: options.servername,
+      path: options.path || '/',
+      headers: {
+        ...options.headers,
+        // 隧道里 Host 由调用方补；这里再兜一次，避免上游看到代理地址
+        Host: options.headers.Host ?? options.servername,
+        // 一次性连接，收完即断，不必等对端关连接
+        Connection: 'close',
+        // 让 Node 按原始字节处理 body，避免上游因协商返回压缩流
+        'Accept-Encoding': 'identity',
+      },
+      agent,
+      timeout: options.timeoutMs,
+    }
 
-    if (options.secure) {
-      // 隧道已经是到目标主机的裸连接，这里再套一层 TLS；SNI 必须用目标主机名
-      stream = tls.connect({
-        socket,
-        servername: options.servername,
+    const request = requestModule.request(requestOptions, (response) => {
+      const status = response.statusCode ?? 0
+      const headers = new Map<string, string>()
+      for (const [name, value] of Object.entries(response.headers)) {
+        if (name === undefined || value === undefined) {
+          continue
+        }
+        headers.set(name.toLowerCase(), Array.isArray(value) ? value.join(', ') : String(value))
+      }
+
+      const chunks: Buffer[] = []
+      let received = 0
+      response.on('data', (chunk: Buffer) => {
+        received += chunk.length
+        if (received > MAX_RESPONSE_BYTES) {
+          response.destroy()
+          fail(new SteamWorkshopFetchError('STEAM_UPSTREAM_UNAVAILABLE', 'Steam 响应体过大'))
+          return
+        }
+        chunks.push(chunk)
       })
-    }
-
-    // 不依赖服务端主动关闭：按 Content-Length / chunked 判断 body 是否收完整，
-    // 否则碰上 Connection: keep-alive 的响应会一直挂到超时。
-    const chunks: Buffer[] = []
-    stream.on('data', (chunk: Buffer) => {
-      chunks.push(chunk)
-      if (settled) {
-        return
-      }
-      const raw = Buffer.concat(chunks)
-      if (!isResponseComplete(raw)) {
-        return
-      }
-      settled = true
-      clearTimeout(timer)
-      try {
-        const headerEnd = raw.indexOf('\r\n\r\n')
-        resolve(parseHttpResponse(raw, headerEnd))
-      }
-      catch (error) {
-        settled = false
-        finish(error)
-        return
-      }
-      // 已经拿全了，主动断开这条一次性连接
-      stream.destroy()
-    })
-    stream.once('error', (error) => {
-      finish(error)
-    })
-    stream.once('end', () => {
-      if (settled) {
-        return
-      }
-      const raw = Buffer.concat(chunks)
-      const headerEnd = raw.indexOf('\r\n\r\n')
-      if (headerEnd < 0) {
-        finish(new SteamWorkshopFetchError('STEAM_UPSTREAM_UNAVAILABLE', '代理返回了无法解析的响应'))
-        return
-      }
-      settled = true
-      clearTimeout(timer)
-      try {
-        resolve(parseHttpResponse(raw, headerEnd))
-      }
-      catch (error) {
-        finish(error)
-      }
+      response.once('end', () => {
+        if (settled) {
+          return
+        }
+        settled = true
+        const body = Buffer.concat(chunks).toString('utf8')
+        resolve({
+          status,
+          headers: { get: (name: string) => headers.get(name.toLowerCase()) ?? null },
+          text: async () => body,
+          json: async () => JSON.parse(body) as unknown,
+        })
+      })
+      response.once('error', (error) => fail(error))
     })
 
-    const headerLines = [
-      `${options.method} ${options.path || '/'} HTTP/1.1`,
-      ...Object.entries(options.headers).map(([name, value]) => `${name}: ${value}`),
-      'Connection: close',
-    ]
-    stream.write(`${headerLines.join('\r\n')}\r\n\r\n`)
+    request.once('timeout', () => {
+      request.destroy(new SteamWorkshopFetchError('STEAM_TIMEOUT', '请求 Steam 超时'))
+    })
+    request.once('error', (error) => fail(error))
+    // 单次连接的 Agent 不缓存 socket，请求结束后显式释放
+    request.once('close', () => agent.destroy())
     if (options.body !== undefined) {
-      stream.write(options.body)
+      request.write(options.body)
     }
+    request.end()
   })
-}
-
-/**
- * 判断响应是否收完整。
- *
- * 三种合法形态：声明了 Content-Length、chunked（读到结束块）、以及两者都没有
- * （按 HTTP/1.1 语义只能靠连接关闭来界定）。前两种能提前收工，不必等对端关连接。
- */
-function isResponseComplete(raw: Buffer): boolean {
-  const headerEnd = raw.indexOf('\r\n\r\n')
-  if (headerEnd < 0) {
-    return false
-  }
-  const body = raw.subarray(headerEnd + 4)
-  const headerText = raw.subarray(0, headerEnd).toString('latin1').toLowerCase()
-  const headerValue = (name: string): string | null => {
-    for (const line of headerText.split('\r\n')) {
-      const separator = line.indexOf(':')
-      if (separator > 0 && line.slice(0, separator).trim() === name) {
-        return line.slice(separator + 1).trim()
-      }
-    }
-    return null
-  }
-
-  if (/chunked/.test(headerValue('transfer-encoding') ?? '')) {
-    return /(^|\r\n)0\r\n\r\n$/.test(body.toString('latin1'))
-  }
-  const contentLength = Number.parseInt(headerValue('content-length') ?? '', 10)
-  if (Number.isFinite(contentLength) && contentLength >= 0) {
-    return body.length >= contentLength
-  }
-  return false
-}
-
-/**
- * 解析 CONNECT 隧道里回来的裸 HTTP 响应。
- *
- * Steam 的这几个接口响应都很小，所以只在内存里拼一个 Buffer；chunked 要按分块还原，
- * 否则 JSON 里会混进分块长度。
- */
-function parseHttpResponse(raw: Buffer, headerEnd: number): SteamHttpResponse {
-  const headerText = raw.subarray(0, headerEnd).toString('latin1')
-  const lines = headerText.split('\r\n')
-  const statusLine = lines.shift() ?? ''
-  const status = Number.parseInt(statusLine.split(' ')[1] ?? '', 10)
-  if (!Number.isFinite(status)) {
-    throw new SteamWorkshopFetchError('STEAM_UPSTREAM_UNAVAILABLE', '代理返回了无法解析的响应')
-  }
-  const headers = new Map<string, string>()
-  for (const line of lines) {
-    const separator = line.indexOf(':')
-    if (separator <= 0) {
-      continue
-    }
-    headers.set(line.slice(0, separator).trim().toLowerCase(), line.slice(separator + 1).trim())
-  }
-  const payload = raw.subarray(headerEnd + 4).toString('utf8')
-  const decoded = /chunked/i.test(headers.get('transfer-encoding') ?? '')
-    ? decodeChunked(payload)
-    : payload
-
-  return {
-    status,
-    headers: { get: (name: string) => headers.get(name.toLowerCase()) ?? null },
-    text: async () => decoded,
-    json: async () => JSON.parse(decoded) as unknown,
-  }
-}
-
-function decodeChunked(payload: string): string {
-  const parts: string[] = []
-  let cursor = 0
-  while (cursor < payload.length) {
-    const lineEnd = payload.indexOf('\r\n', cursor)
-    if (lineEnd < 0) {
-      break
-    }
-    const size = Number.parseInt(payload.slice(cursor, lineEnd).trim(), 16)
-    if (!Number.isFinite(size) || size <= 0) {
-      break
-    }
-    parts.push(payload.slice(lineEnd + 2, lineEnd + 2 + size))
-    cursor = lineEnd + 2 + size + 2
-  }
-  return parts.join('')
 }
 
 function normalizeNetworkError(error: unknown): SteamWorkshopFetchError {

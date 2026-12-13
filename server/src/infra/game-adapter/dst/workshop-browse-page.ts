@@ -30,7 +30,7 @@ function decodeHtmlEntities(input: string): string {
 }
 
 interface SsrWorkshopBrowseResult {
-  publishedfileid?: string
+  publishedfileid?: string | number
   title?: string
   preview_url?: string
   score?: number
@@ -43,6 +43,8 @@ interface SsrWorkshopBrowseData {
   current_page?: number
   total_pages?: number
   total_count?: number
+  /** 上游实际使用的每页条数（Steam 会忽略 numperpage 参数） */
+  num_per_page?: number
   results?: SsrWorkshopBrowseResult[]
   next_cursor?: string
 }
@@ -51,7 +53,7 @@ function decodeEmbeddedJsonParse(rawEscaped: string): unknown {
   return JSON.parse(JSON.parse(`"${rawEscaped}"`) as string)
 }
 
-export function extractSsrWorkshopBrowseData(html: string): SsrWorkshopBrowseData | null {
+function extractLegacySsrWorkshopBrowseData(html: string): SsrWorkshopBrowseData | null {
   for (const match of html.matchAll(/JSON\.parse\("((?:\\.|[^"\\])*)"\)/g)) {
     try {
       const payload = decodeEmbeddedJsonParse(match[1]) as { queryData?: string }
@@ -74,6 +76,128 @@ export function extractSsrWorkshopBrowseData(html: string): SsrWorkshopBrowseDat
     }
   }
   return null
+}
+
+/** 新版创意工坊页把渲染数据放在 `<script id="valve-ssr-data">` 里 */
+const VALVE_SSR_SCRIPT_PATTERN = /<script[^>]*\bid="valve-ssr-data"[^>]*>([\s\S]*?)<\/script>/i
+
+function readValveString(value: unknown): string | undefined {
+  if (typeof value === 'string') {
+    return value
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return String(value)
+  }
+  return undefined
+}
+
+function readValveCount(value: unknown): number | undefined {
+  const parsed = typeof value === 'number'
+    ? value
+    : typeof value === 'string' ? Number.parseInt(value, 10) : Number.NaN
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return undefined
+  }
+  return Math.trunc(parsed)
+}
+
+function normalizeValveSsrResult(raw: unknown): SsrWorkshopBrowseResult | null {
+  if (!raw || typeof raw !== 'object') {
+    return null
+  }
+  const record = raw as Record<string, unknown>
+  const publishedFileId = readValveString(record.publishedfileid)?.trim()
+  if (!publishedFileId) {
+    return null
+  }
+  return {
+    publishedfileid: publishedFileId,
+    title: readValveString(record.title),
+    preview_url: readValveString(record.preview_url),
+    score: typeof record.score === 'number' ? record.score : undefined,
+    star_rating: typeof record.star_rating === 'number' ? record.star_rating : undefined,
+    total_votes: typeof record.total_votes === 'number' ? record.total_votes : undefined,
+  }
+}
+
+function normalizeValveSsrData(data: Record<string, unknown>, queryKey: unknown): SsrWorkshopBrowseData | null {
+  if (!Array.isArray(data.results)) {
+    return null
+  }
+  const results: SsrWorkshopBrowseResult[] = []
+  for (const raw of data.results) {
+    const item = normalizeValveSsrResult(raw)
+    if (item) {
+      results.push(item)
+    }
+  }
+  const queryOptions = Array.isArray(queryKey) && queryKey[1] && typeof queryKey[1] === 'object'
+    ? queryKey[1] as Record<string, unknown>
+    : null
+  const currentPage = readValveCount(data.current_page)
+  const totalPages = readValveCount(data.total_pages)
+  const totalCount = readValveCount(data.total_count)
+  const numPerPage = readValveCount(queryOptions?.num_per_page) ?? readValveCount(data.num_per_page)
+  const nextCursor = readValveString(data.next_cursor)?.trim()
+  return {
+    results,
+    ...(currentPage === undefined ? {} : { current_page: currentPage }),
+    ...(totalPages === undefined ? {} : { total_pages: totalPages }),
+    ...(totalCount === undefined ? {} : { total_count: totalCount }),
+    ...(numPerPage === undefined || numPerPage === 0 ? {} : { num_per_page: numPerPage }),
+    ...(nextCursor ? { next_cursor: nextCursor } : {}),
+  }
+}
+
+function extractValveSsrData(html: string): SsrWorkshopBrowseData | null {
+  const script = html.match(VALVE_SSR_SCRIPT_PATTERN)?.[1]
+  if (!script) {
+    return null
+  }
+  try {
+    const payload = JSON.parse(script) as { renderContext?: { queryData?: unknown } }
+    const rawQueryData = payload.renderContext?.queryData
+    const queryData = typeof rawQueryData === 'string' ? JSON.parse(rawQueryData) : rawQueryData
+    const queries = (queryData as { queries?: unknown } | null)?.queries
+    if (!Array.isArray(queries)) {
+      return null
+    }
+    let fallback: SsrWorkshopBrowseData | null = null
+    for (const query of queries) {
+      if (!query || typeof query !== 'object') {
+        continue
+      }
+      const record = query as { queryKey?: unknown, state?: { data?: unknown } }
+      const data = record.state?.data
+      if (!data || typeof data !== 'object') {
+        continue
+      }
+      const normalized = normalizeValveSsrData(data as Record<string, unknown>, record.queryKey)
+      if (!normalized) {
+        continue
+      }
+      const queryName = Array.isArray(record.queryKey) ? record.queryKey[0] : undefined
+      if (queryName === 'workshop_browse') {
+        return normalized
+      }
+      fallback ??= normalized
+    }
+    return fallback
+  }
+  catch {
+    // 脚本内容不是合法 JSON：当作未知格式，交给上层判定为解析失败
+    return null
+  }
+}
+
+export function extractSsrWorkshopBrowseData(html: string): SsrWorkshopBrowseData | null {
+  return extractLegacySsrWorkshopBrowseData(html) ?? extractValveSsrData(html)
+}
+
+/** 上游回报的每页条数优先于请求参数（Steam 会忽略 numperpage） */
+function resolveEffectivePageSize(data: SsrWorkshopBrowseData | null, requested: number): number {
+  const reported = data?.num_per_page
+  return typeof reported === 'number' && reported > 0 ? reported : requested
 }
 
 export function normalizeSteamRatingScore(score: unknown): number | null {
@@ -148,7 +272,7 @@ function mapSsrWorkshopResults(results: SsrWorkshopBrowseResult[]): SteamModRawI
   const dedup = new Set<string>()
   const items: SteamModRawItem[] = []
   for (const result of results) {
-    const workshopId = result.publishedfileid?.trim() ?? ''
+    const workshopId = String(result.publishedfileid ?? '').trim()
     const title = result.title?.trim() ?? ''
     if (!workshopId || !title || dedup.has(workshopId)) {
       continue
@@ -222,9 +346,10 @@ export function isKnownEmptyWorkshopBrowse(html: string): boolean {
 
 export function parseWorkshopBrowsePage(html: string, page: number, pageSize: number) {
   const data = extractSsrWorkshopBrowseData(html)
+  const effectivePageSize = resolveEffectivePageSize(data, pageSize)
   const items = parseWorkshopItems(html, data)
   if (!items.length && !data && !/workshopItem|searchNoResults/i.test(html)) return null
-  return { items, ...resolveHtmlPaginationMeta(html, page, pageSize, data) }
+  return { items, pageSize: effectivePageSize, ...resolveHtmlPaginationMeta(html, page, effectivePageSize, data) }
 }
 
 export function detectHasMoreFromHtml(html: string, page: number, pageSize: number): boolean {
@@ -276,7 +401,7 @@ export function resolveHtmlPaginationMeta(html: string, page: number, pageSize: 
       : Boolean(nextCursor && nextCursor !== '*' && nextCursor !== '0')
     return resolvePaginationTotals({
       page,
-      pageSize,
+      pageSize: resolveEffectivePageSize(ssrData, pageSize),
       totalCount,
       totalPages: upstreamTotalPages,
       hasMoreHint,

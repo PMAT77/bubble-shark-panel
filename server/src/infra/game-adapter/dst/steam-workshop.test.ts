@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { after, afterEach, before, describe, it } from 'node:test'
+import { capturedValveSsrBrowseHtml, createValveSsrBrowseHtml } from './steam-workshop.fixtures.ts'
 import {
   __steamWorkshopTestUtils,
   fetchDstSteamWorkshopMods,
@@ -12,6 +12,7 @@ import {
   getSteamUpstreamStatus,
   getSteamWorkshopMetricsSnapshot,
 } from './steam-workshop.ts'
+import { parseWorkshopBrowsePage } from './workshop-browse-page.ts'
 
 const originalFetch = globalThis.fetch
 // These tests mock fetch; an inherited CONNECT proxy would bypass the fixture and contact Steam.
@@ -25,9 +26,6 @@ after(() => {
     else process.env[key] = value
   }
 })
-const testDir = path.dirname(fileURLToPath(import.meta.url))
-const steamSampleHtmlPath = path.resolve(testDir, '../../../scripts/steam-sample.html')
-
 function createSteamWorkshopHtml(page = 1, withRating = false): string {
   const nextPage = page + 1
   const ratingMarkup = withRating
@@ -158,17 +156,62 @@ describe('steam workshop parser', () => {
     assert.match(url, /requiredtags(%5B%5D|\[\])=server_only_mod/)
   })
 
-  it('parses real Steam SSR sample when available', () => {
-    if (!fs.existsSync(steamSampleHtmlPath)) {
-      return
-    }
-    const html = fs.readFileSync(steamSampleHtmlPath, 'utf8')
+  it('parses the current valve-ssr-data payload', () => {
+    const items = __steamWorkshopTestUtils.parseWorkshopItems(capturedValveSsrBrowseHtml)
+    assert.equal(items.length, 3)
+    assert.equal(items[0].workshopId, '3853502034')
+    assert.equal(items[0].title, 'Gem Durability Lock (UM)')
+    assert.equal(items[0].previewImage, 'https://cdn.steamusercontent.com/ugc/15753727259105084467/9947C24C92F0D3FED74FCC2C18F36B7C6C28B26F/')
+    assert.equal(items[0].rating, 4.5)
+    assert.equal(items[1].title, '强化牛铃 Enhanced Beefalo Bell')
+    assert.equal(items[2].previewImage, null)
+    assert.equal(__steamWorkshopTestUtils.isKnownEmptyWorkshopBrowse(capturedValveSsrBrowseHtml), false)
+  })
+
+  it('adopts the page size Steam actually returned', () => {
+    const page = parseWorkshopBrowsePage(capturedValveSsrBrowseHtml, 1, 20)
+    assert.ok(page)
+    assert.equal(page.pageSize, 30)
+    assert.equal(page.totalCount, 2609)
+    assert.equal(page.totalPages, 87)
+    assert.equal(page.hasMore, true)
+    assert.equal(page.items.length, 3)
+  })
+
+  it('treats a zero-result valve payload as a known empty page', () => {
+    const html = createValveSsrBrowseHtml({ items: [], totalCount: 0, totalPages: 0 })
+    const page = parseWorkshopBrowsePage(html, 1, 20)
+    assert.ok(page)
+    assert.deepEqual(page.items, [])
+    assert.equal(page.totalCount, 0)
+    assert.equal(page.hasMore, false)
+    assert.equal(__steamWorkshopTestUtils.isKnownEmptyWorkshopBrowse(html), true)
+  })
+
+  it('rejects valve payloads without a results list', () => {
+    const html = createValveSsrBrowseHtml({ omitResults: true })
+    assert.equal(__steamWorkshopTestUtils.extractSsrWorkshopBrowseData(html), null)
+    assert.equal(parseWorkshopBrowsePage(html, 1, 20), null)
+  })
+
+  it('ignores malformed valve-ssr-data and keeps legacy parsing', () => {
+    const malformed = '<script type="application/json" id="valve-ssr-data">{not json</script>'
+    assert.equal(__steamWorkshopTestUtils.extractSsrWorkshopBrowseData(malformed), null)
+    assert.equal(parseWorkshopBrowsePage(malformed, 1, 20), null)
+    const legacy = `${createSteamWorkshopHtml(1)}${malformed}`
+    assert.equal(__steamWorkshopTestUtils.parseWorkshopItems(legacy).length, 1)
+  })
+
+  it('coerces numeric publishedfileid values', () => {
+    const html = createValveSsrBrowseHtml({
+      items: [{ publishedfileid: 3733207761, title: 'Numeric Id Mod', star_rating: 4 }],
+      totalCount: 1,
+      totalPages: 1,
+    })
     const items = __steamWorkshopTestUtils.parseWorkshopItems(html)
-    assert.ok(items.length > 0)
-    assert.equal(typeof items[0].workshopId, 'string')
-    assert.equal(typeof items[0].title, 'string')
-    assert.equal(__steamWorkshopTestUtils.detectHasMoreFromHtml(html, 1, 20), true)
-    assert.equal(__steamWorkshopTestUtils.isKnownEmptyWorkshopBrowse(html), false)
+    assert.equal(items.length, 1)
+    assert.equal(items[0].workshopId, '3733207761')
+    assert.equal(items[0].rating, 4)
   })
 
   it('parses legacy item rating from fileRating tooltip', () => {

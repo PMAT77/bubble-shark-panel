@@ -352,13 +352,13 @@ async function queryByHtml(query: SourceQuery): Promise<SteamModRawResult> {
   )
   const html = await fetchSteamWorkshopHtml(sourceUrl, query.timeoutMs)
   const page = parseWorkshopBrowsePage(html, query.page, query.requestedPageSize)
-  if (!page) throw new SteamWorkshopFetchError('STEAM_PARSE_FAILED', 'Steam 页面结构变更，解析失败')
+  if (!page) throw new SteamWorkshopFetchError('STEAM_PARSE_FAILED', 'Steam 创意工坊页面已改版，暂时无法解析列表')
   const { items } = page
   await enrichWorkshopItemRatings(items, query.deadline)
   return {
     keyword: query.keyword,
     page: query.page,
-    pageSize: query.requestedPageSize,
+    pageSize: page.pageSize,
     sort: query.sort,
     trendDays: query.trendDays,
     hasMore: page.hasMore,

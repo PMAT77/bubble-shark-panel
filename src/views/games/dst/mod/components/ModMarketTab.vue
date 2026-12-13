@@ -19,6 +19,7 @@ const props = defineProps<{
   meta: SteamModListMeta | null
   metaText: string
   connectionTitle: string
+  connectionDescription: string
   emptyDescription: string
   sourceUrl: string
   pagingSummary: string
@@ -198,7 +199,7 @@ const marketColumns: DataTableColumns<SteamModListQueryResultItem> = [
     <NAlert v-if="connectionTitle" :title="connectionTitle" type="warning" :bordered="false" role="status">
       <p v-if="loadError">{{ loadError }}</p>
       <p v-else-if="meta?.offline && mods.length > 0">{{ resolveSteamOfflineHint(meta) }}</p>
-      <p v-else>暂时无法读取市场，可重试或查看连接帮助。</p>
+      <p v-else>{{ connectionDescription || '暂时无法读取市场，可重试或查看连接帮助。' }}</p>
       <div class="mt-2 flex flex-wrap gap-2">
         <NButton size="small" :loading="loading" :disabled="!hasSelectedInstance" @click="emit('search', false)">
           重试

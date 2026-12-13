@@ -51,6 +51,7 @@ import { readModConfig } from './mod-config-read-service'
 import { registerModDownloadRoutes } from './mod-download-routes'
 import { isModDownloadAutoStartEnabled, startModDownloadQueue } from './mod-download-service'
 import { syncInstanceModFilesFromDb } from './mod-file-sync-service'
+import { registerModIdentityRoutes } from './mod-identity-routes'
 import { registerModImportRoutes } from './mod-import-routes'
 import { reconcileInstanceModReadiness } from './mod-readiness-service'
 import { checkInstanceModUpdates, scheduleModUpdateChecks } from './mod-update-service'
@@ -80,6 +81,7 @@ import {
 export function registerModModule(app: FastifyInstance) {
   registerModImportRoutes(app, buildLightweightModDto)
   registerModDownloadRoutes(app)
+  registerModIdentityRoutes(app)
 
   app.addHook('onReady', async () => {
     scheduleWarmSteamWorkshopModCache()

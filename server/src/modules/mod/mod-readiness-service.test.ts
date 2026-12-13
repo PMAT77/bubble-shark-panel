@@ -173,6 +173,18 @@ describe('reconcileInstanceModReadiness', () => {
     assert.equal(mod.name, 'Gem Core')
   })
 
+  it('fills a manual subscribe placeholder name from modinfo.lua', async () => {
+    const installPath = makeInstallPath()
+    writeUgcMod(installPath, 'Master', '556', 'Gem Core')
+    const mod = createMockMod({ workshopId: '556', name: '工坊 556' })
+    createHarness([mod])
+
+    const result = await reconcileInstanceModReadiness({ instanceId: INSTANCE_ID, installPath })
+
+    assert.deepEqual(result.renamed, [{ workshopId: '556', name: 'Gem Core' }])
+    assert.equal(mod.name, 'Gem Core')
+  })
+
   it('is idempotent across repeated runs', async () => {
     const installPath = makeInstallPath()
     const mod = createMockMod({ workshopId: '666' })

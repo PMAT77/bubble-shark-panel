@@ -34,6 +34,7 @@ interface ModPage {
   steamMetaText: string
   steamLoadError: string | null
   marketConnectionTitle: string
+  marketConnectionDescription: string
   marketEmptyDescription: string
   loadingSteam: boolean
   loadSteamMods: (resetPage?: boolean) => Promise<void>
@@ -93,7 +94,7 @@ it('the real Mod page defers Steam, deduplicates loads, presents failures inline
         if (!mainPage && !/[/\\](AddModPopover|ModMarketTab|SubscribedModsTab|ModEnabledControl|SubscribedModActions|SubscribedModStatus)\.vue$/.test(args.path)) return { contents: 'import {h} from "vue"; export default {render:()=>h("div")}', loader: 'js' }
         const { descriptor } = parse(fs.readFileSync(args.path, 'utf8'))
         const script = compileScript(descriptor, { id: 'mod-market', genDefaultAs: 'ModPage' })
-        const exposed = 'installedMods, checkedRowKeys, activeTab, steamKeyword, steamSort, steamMods, steamMeta, steamMetaText, steamLoadError, marketConnectionTitle, marketEmptyDescription, loadingSteam, loadSteamMods, onInstanceChange'
+        const exposed = 'installedMods, checkedRowKeys, activeTab, steamKeyword, steamSort, steamMods, steamMeta, steamMetaText, steamLoadError, marketConnectionTitle, marketConnectionDescription, marketEmptyDescription, loadingSteam, loadSteamMods, onInstanceChange'
         const contents = mainPage ? script.content.replace('__expose();', '').replace('const __returned__ =', `__expose({ ${exposed} });\nconst __returned__ =`) : script.content
         const template = compileTemplate({ source: descriptor.template!.content, filename: args.path, id: 'mod-market', compilerOptions: { bindingMetadata: script.bindings } })
         assert.deepEqual(template.errors, [])
@@ -198,6 +199,12 @@ it('the real Mod page defers Steam, deduplicates loads, presents failures inline
   await flush()
   assert.equal(requests.length, 1, '失败后不因标签往返或定时器再次尝试')
   assert.deepEqual(notices, [])
+
+  respond = async () => ({ ...marketResult({ upstreamUnavailable: true, steamErrorCode: 'STEAM_PARSE_FAILED' }), items: [] })
+  await page.loadSteamMods()
+  assert.equal(page.marketConnectionTitle, 'Steam 创意工坊页面已改版')
+  assert.match(page.marketConnectionDescription, /BSP_STEAM_WEBAPI_KEY/)
+  assert.match(text(container!), /BSP_STEAM_WEBAPI_KEY/)
 
   respond = async () => marketResult()
   await page.loadSteamMods()

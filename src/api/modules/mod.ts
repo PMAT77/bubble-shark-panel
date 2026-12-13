@@ -5,6 +5,8 @@ import type {
   ModImportBatchResult,
   ModImportSingleCommit,
   ModImportBatchCommit,
+  ModIdentityResolvePayload,
+  ModIdentityResolveResult,
   ModBatchUpdatePayload,
   ModConfigDto,
   ModConfigPayload,
@@ -39,6 +41,8 @@ export type {
   ModDeleteResult,
   ModDownloadQueueDto,
   ModDownloadQueueStatus,
+  ModIdentityResolvePayload,
+  ModIdentityResolveResult,
   ModInstallJobDto,
   ModInstallJobPhase,
   ModInstallJobStatus,
@@ -153,6 +157,14 @@ export default {
     api.post(`app/instances/${instanceId}/mods/batch-update`, payload) as Promise<{ data: ModInstallJobDto[] }>,
   checkModUpdates: (instanceId: string, payload?: ModUpdateCheckPayload) =>
     api.post(`app/instances/${instanceId}/mods/check-updates`, payload ?? {}) as Promise<{ data: ModUpdateCheckResult }>,
+  resolveModIdentity: (
+    instanceId: string,
+    payload: ModIdentityResolvePayload,
+    options?: { suppressErrorToast?: boolean },
+  ) =>
+    api.post(`app/instances/${instanceId}/mods/resolve-identity`, payload, {
+      suppressErrorToast: options?.suppressErrorToast,
+    }) as Promise<{ data: ModIdentityResolveResult }>,
   getModInstallJob: (instanceId: string, workshopId: string) =>
     api.get(`app/instances/${instanceId}/mods/install-jobs/${workshopId}`) as Promise<{ data: ModInstallJobDto }>,
   listModInstallJobs: (instanceId: string, workshopIds?: string[]) =>

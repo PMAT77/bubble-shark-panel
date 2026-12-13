@@ -48,7 +48,8 @@ import {
   uniqueOrderedIds,
 } from './mod-download-state'
 import { syncInstanceModFilesFromDb } from './mod-file-sync-service'
-import { isPlaceholderModName, MISSING_MOD_CONTENT_ERROR } from './mod-readiness-service'
+import { isPlaceholderModName } from './mod-name'
+import { MISSING_MOD_CONTENT_ERROR } from './mod-readiness-service'
 
 export {
   isModDownloadAutoStartEnabled,

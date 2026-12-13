@@ -250,6 +250,19 @@ export interface ModUpdateCheckResult {
   items: ModUpdateInfo[]
 }
 
+/** 订阅后按创意工坊元数据补齐名称/封面的结果；只补展示字段，不改版本与下载状态 */
+export interface ModIdentityResolveResult {
+  instanceId: string
+  /** 本次实际补写成功的 Mod */
+  resolvedIds: string[]
+  /** 不存在、没有可用元数据或写入失败的 Mod */
+  unresolvedIds: string[]
+  /** 工坊元数据是否全部取到；false 时订阅不受影响，稍后由检查更新兜底 */
+  upstreamOk: boolean
+  /** upstreamOk 为 false 时的上游提示，调用方只用于日志 */
+  message: string | null
+}
+
 export interface ModDeleteResult {
   deleted: true
   riskTip: string | null
@@ -519,6 +532,11 @@ export const modUpdateCheckPayloadSchema = z.object({
   force: z.boolean().optional(),
 })
 export type ModUpdateCheckPayload = z.infer<typeof modUpdateCheckPayloadSchema>
+
+export const modIdentityResolvePayloadSchema = z.object({
+  workshopIds: z.array(workshopIdSchema).min(1).max(512),
+})
+export type ModIdentityResolvePayload = z.infer<typeof modIdentityResolvePayloadSchema>
 
 export const modConfigPayloadSchema = z.object({
   options: z.record(

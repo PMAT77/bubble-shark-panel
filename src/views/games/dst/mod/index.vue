@@ -42,6 +42,8 @@ import {
   isModNameIdentified,
   resolveMarketRowStatus,
 } from './modDisplayHelpers'
+import { enrichSubscribedModIdentity } from './modSubscribeIdentity'
+import { resolveSteamMarketAlert } from './steamMarketPresentation'
 
 defineOptions({
   name: 'DstModList',
@@ -166,19 +168,18 @@ const {
   }),
 })
 
-const marketConnectionTitle = computed(() =>
-  steamLoadError.value
-    ? '市场列表加载失败'
-    : steamMeta.value?.upstreamUnavailable || steamMeta.value?.offline
-      ? '暂时无法连接 Steam 创意工坊'
-      : '',
-)
+const steamMarketAlert = computed(() => resolveSteamMarketAlert({
+  meta: steamMeta.value,
+  loadError: steamLoadError.value,
+}))
+
+const marketConnectionTitle = computed(() => steamMarketAlert.value?.title ?? '')
+
+const marketConnectionDescription = computed(() => steamMarketAlert.value?.description ?? '')
 
 const marketEmptyDescription = computed(() => {
   if (!hasSelectedInstance.value) return '请先选择实例'
-  if (steamLoadError.value || steamMeta.value?.upstreamUnavailable) {
-    return steamLoadError.value ? '市场列表加载失败' : '暂时无法连接 Steam 创意工坊'
-  }
+  if (steamMarketAlert.value) return steamMarketAlert.value.title
   if (steamKeyword.value.trim()) return '未找到符合条件的 Mod'
   return '暂无 Mod 数据'
 })
@@ -723,6 +724,7 @@ async function subscribeManualWorkshop(workshopId: string) {
     message.warning('请先选择实例')
     return
   }
+  const instanceId = selectedInstanceId.value
   const existing = installedMods.value.find(mod => mod.workshopId === workshopId)
   if (existing && existing.installStatus === 'ready') {
     message.info('该 Mod 已在订阅列表中')
@@ -737,6 +739,14 @@ async function subscribeManualWorkshop(workshopId: string) {
     if (!action.isCurrent()) return
     addModPopoverRef.value?.reset()
     addModOpen.value = false
+    void enrichSubscribedModIdentity({
+      instanceId,
+      workshopId,
+      isCurrent: () => action.isCurrent(),
+      reload: loadInstalledMods,
+      resolve: (targetInstanceId, workshopIds) =>
+        apiMod.resolveModIdentity(targetInstanceId, { workshopIds }, { suppressErrorToast: true }),
+    })
   }
   catch (error: unknown) {
     if (!action.isCurrent() || isAuthUnauthorizedError(error)) return
@@ -936,6 +946,7 @@ onBeforeUnmount(() => {
               :meta="steamMeta"
               :meta-text="steamMetaText"
               :connection-title="marketConnectionTitle"
+              :connection-description="marketConnectionDescription"
               :empty-description="marketEmptyDescription"
               :source-url="steamSourceUrl"
               :paging-summary="steamPagingSummary"

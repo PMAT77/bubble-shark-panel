@@ -3,6 +3,7 @@ import { isDstWorkshopModPresent } from '../../infra/game-adapter/dst/mod-downlo
 import { ensureDstUgcModLayout } from '../../infra/game-adapter/dst/ugc-mod-install'
 import { listInstanceMods, updateInstanceModByWorkshopId } from '../../shared/db/index'
 import { withInstanceContentActivity } from '../../shared/instance-content/operation'
+import { isPlaceholderModName } from './mod-name'
 
 /**
  * 「已就绪」必须等价于「游戏能加载」。
@@ -13,8 +14,6 @@ import { withInstanceContentActivity } from '../../shared/instance-content/opera
  * 点「开始下载」，由下载队列接手），落位失败的标明原因，占位名补齐为真实 Mod 名。
  */
 
-/** 导入存档时的占位名：源档 modoverrides.lua 里没有 Mod 名称 */
-const PLACEHOLDER_MOD_NAME_PATTERN = /^workshop-\d+$/i
 export const MISSING_MOD_CONTENT_ERROR = '创意工坊内容缺失，未下载'
 
 export interface ModReadinessResult {
@@ -57,11 +56,6 @@ export function setModReadinessDbHooksForTest(hooks: {
 export function resetModReadinessDbHooksForTest() {
   listInstanceModsFn = listInstanceMods
   updateInstanceModByWorkshopIdFn = updateInstanceModByWorkshopId
-}
-
-/** 判断是否为导入存档留下的占位名（workshop-<id>） */
-export function isPlaceholderModName(name: string): boolean {
-  return PLACEHOLDER_MOD_NAME_PATTERN.test(name.trim())
 }
 
 /** 单条状态写入失败不影响其余 Mod 的校准 */

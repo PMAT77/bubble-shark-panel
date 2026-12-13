@@ -1428,7 +1428,26 @@ describe('persistent download intent and truthful queue state', () => {
     try {
       await waitForModDownloadQueueIdle('local-first')
       assert.equal(listedMods[0]?.installStatus, 'ready')
+      assert.equal(listedMods[0]?.name, 'Test Mod')
       assert.equal(getModInstallJob('local-first', '60').status, 'success')
+    }
+    finally { finish({ ok: false, items: new Map() }) }
+  })
+
+  it('replaces a manual subscribe placeholder name once files are installed', async () => {
+    installDbHooks()
+    const installPath = createInstallPath()
+    let finish!: (value: { ok: boolean, items: Map<string, WorkshopModMetadata> }) => void
+    setModDownloadDbHooksForTest({ fetchWorkshopModMetadata: () => new Promise(resolve => finish = resolve) })
+    setModDownloadExecutorForTest(async ({ workshopIds }) => {
+      workshopIds.forEach(id => writeWorkshopMod(installPath, id))
+      return { ok: true }
+    })
+    await enqueueModDownload({ instanceId: 'manual-placeholder', installPath, payload: { workshopId: '61', name: '工坊 61' } })
+    try {
+      await waitForModDownloadQueueIdle('manual-placeholder')
+      assert.equal(listedMods[0]?.name, 'Test Mod')
+      assert.equal(getModInstallJob('manual-placeholder', '61').status, 'success')
     }
     finally { finish({ ok: false, items: new Map() }) }
   })

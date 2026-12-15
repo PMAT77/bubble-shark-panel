@@ -128,7 +128,7 @@ defineExpose({
         />
       </NTabPane>
 
-      <NTabPane v-if="props.showMapTab" :tab-props="keyboardTabProps(props.subTab === 'map')" name="map" tab="地形图" :class="isMapSubTab ? 'xl:flex xl:min-h-0 xl:flex-1 xl:flex-col' : ''">
+      <NTabPane v-if="props.showMapTab" :tab-props="keyboardTabProps(props.subTab === 'map')" name="map" tab="地形图" :class="isMapSubTab ? 'xl:flex xl:min-h-0 xl:min-w-0 xl:flex-1 xl:flex-col' : ''">
         <ShardMapPanel
           v-if="props.instanceId"
           :instance-id="props.instanceId"

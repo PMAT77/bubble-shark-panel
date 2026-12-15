@@ -262,7 +262,7 @@ onActivated(refreshSelectedSeed)
             <NFormItem label="Steam 主端口"><NInputNumber v-model:value="draft.steamMasterPort" :min="1" :max="65535" :disabled="!portsEditable || busy" /></NFormItem>
           </div>
         </NTabPane>
-        <NTabPane :tab-props="keyboardTabProps(tab === 'map')" name="map" tab="地形图" :class="isMapTab ? 'xl:flex xl:min-h-0 xl:flex-1 xl:flex-col' : ''">
+        <NTabPane :tab-props="keyboardTabProps(tab === 'map')" name="map" tab="地形图" :class="isMapTab ? 'xl:flex xl:min-h-0 xl:min-w-0 xl:flex-1 xl:flex-col' : ''">
           <ShardMapPanel
             :key="world.id"
             :instance-id="data.instanceId"

@@ -71,6 +71,8 @@ export const clusterConfigSchema = z.object({
   voteEnabled: z.boolean(),
   clusterIntention: clusterIntentionSchema,
   clusterLanguage: clusterLanguageSchema,
+  /** true 表示磁盘 cluster.ini 未显式写入有效的 cluster_language，当前值由面板默认回填、尚未落盘 */
+  clusterLanguageDefaulted: z.boolean().optional(),
   tickRate: z.number().int().min(15).max(60),
   /** 白名单预留位；0 表示白名单未启用 */
   whitelistSlots: z.number().int().min(0).max(64),

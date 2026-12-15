@@ -172,6 +172,20 @@ const formDirty = computed(() =>
   savedSnapshot.value !== '' && JSON.stringify({ ...formModel }) !== savedSnapshot.value,
 )
 
+const hasDefaultedLanguage = computed(() => Boolean(serverConfig.value?.clusterLanguageDefaulted))
+const canSave = computed(() => formDirty.value || hasDefaultedLanguage.value)
+const actionBarStatusText = computed(() => {
+  if (formDirty.value) {
+    return '有未保存的修改'
+  }
+  if (hasDefaultedLanguage.value) {
+    return serverConfig.value?.configDirty
+      ? '当前语言尚未写入配置，保存并重启后生效'
+      : '当前语言尚未写入配置，点击保存后生效'
+  }
+  return serverConfig.value?.configDirty ? '已保存，重启后生效' : '已保存'
+})
+
 useUnsavedChangesGuard(formDirty)
 
 const showPublicTokenSection = computed(() => formModel.networkMode === 'public')
@@ -784,9 +798,10 @@ onActivated(() => {
 
         <AppAuth value="room:write">
           <ConfigActionBar
-            :dirty="formDirty"
+            :dirty="canSave"
+            :reset-dirty="formDirty"
             :restart-needed="serverConfig.configDirty"
-            :status-text="formDirty ? '有未保存的修改' : serverConfig.configDirty ? '已保存，重启后生效' : '已保存'"
+            :status-text="actionBarStatusText"
             :busy="isSaving || resetting"
             :saving="activeSaveOperation === 'save'"
             :restarting="activeSaveOperation === 'restart'"

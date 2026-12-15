@@ -39,6 +39,58 @@ function readGlyphBytes(tables, glyphId) {
   return glyf.subarray(start, end)
 }
 
+function readColrUnionBounds(tables, baseGlyphId) {
+  const colr = tables.get('COLR')
+  const numBaseGlyphs = colr.readUInt16BE(2)
+  const baseOffset = colr.readUInt32BE(4)
+  const layerOffset = colr.readUInt32BE(8)
+
+  let firstLayerIndex = -1
+  let numLayers = 0
+  for (let i = 0; i < numBaseGlyphs; i++) {
+    const off = baseOffset + i * 6
+    if (colr.readUInt16BE(off) === baseGlyphId) {
+      firstLayerIndex = colr.readUInt16BE(off + 2)
+      numLayers = colr.readUInt16BE(off + 4)
+      break
+    }
+  }
+  assert.ok(firstLayerIndex >= 0 && numLayers > 0, `baseGlyphId ${baseGlyphId} 缺少 COLR 图层记录`)
+
+  let xMin = Infinity
+  let yMin = Infinity
+  let xMax = -Infinity
+  let yMax = -Infinity
+  for (let i = 0; i < numLayers; i++) {
+    const layerGlyphId = colr.readUInt16BE(layerOffset + (firstLayerIndex + i) * 4)
+    const bytes = readGlyphBytes(tables, layerGlyphId)
+    assert.ok(bytes.length >= 10, `layerGlyphId ${layerGlyphId} glyf 数据过短`)
+    xMin = Math.min(xMin, bytes.readInt16BE(2))
+    yMin = Math.min(yMin, bytes.readInt16BE(4))
+    xMax = Math.max(xMax, bytes.readInt16BE(6))
+    yMax = Math.max(yMax, bytes.readInt16BE(8))
+  }
+  return { xMin, yMin, xMax, yMax, width: xMax - xMin, height: yMax - yMin }
+}
+
+function assertNormalizedColrMetrics(tables) {
+  const os2 = tables.get('OS/2')
+  assert.equal(os2.readInt16BE(86), 540, 'OS/2 sxHeight 应当对齐 CJK 混排比例 (540)')
+  const cmap = tables.get('cmap')
+  for (let cp = 0xF0000; cp <= 0xF002F; cp++) {
+    const gid = lookupFormat12GlyphId(cmap, cp)
+    assert.notEqual(gid, null, `缺少 0x${cp.toString(16)} 映射`)
+    const bounds = readColrUnionBounds(tables, gid)
+    const hex = cp.toString(16).toUpperCase()
+    assert.ok(bounds.xMin >= 0 && bounds.xMax <= 1000, `U+${hex} X 包围盒越界: [${bounds.xMin}, ${bounds.xMax}]`)
+    assert.ok(bounds.yMin >= -120 && bounds.yMax <= 880, `U+${hex} Y 包围盒越界: [${bounds.yMin}, ${bounds.yMax}]`)
+    assert.ok(
+      Math.max(bounds.width, bounds.height) >= 860,
+      `U+${hex} 归一化长边偏小: ${bounds.width}x${bounds.height}`,
+    )
+  }
+}
+
 describe('dst-emoji placeholder font', () => {
   it('builds a valid WOFF 1.0 font with COLR/CPAL/cmap Format 12 limited to DST PUA', () => {
     const woff = buildDstEmojiPlaceholderWoff()
@@ -83,6 +135,7 @@ describe('dst-emoji placeholder font', () => {
       const bytes = readGlyphBytes(parsed.tables, gid)
       assert.notDeepEqual(bytes, fallbackBytes, `0x${cp.toString(16)} 应拥有独立字形而非通用菱形兜底`)
     }
+    assertNormalizedColrMetrics(parsed.tables)
   })
 
   it('ships checked-in dst-emoji.woff matching dst-emoji.css unicode-range and dedicated glyphs', () => {
@@ -113,5 +166,6 @@ describe('dst-emoji placeholder font', () => {
       assert.notEqual(gid, null)
       assert.notDeepEqual(readGlyphBytes(parsed.tables, gid), fallbackBytes)
     }
+    assertNormalizedColrMetrics(parsed.tables)
   })
 })

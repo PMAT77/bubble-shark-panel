@@ -275,4 +275,54 @@ describe('cluster-service', () => {
     saveClusterConfig(instance, basePayload)
     assert.equal(getClusterConfig(instance).clusterLanguage, 'en')
   })
+
+  it('marks clusterLanguageDefaulted on legacy cluster.ini until saved to disk', () => {
+    const installPath = createTempInstallDir()
+    const clusterRoot = path.join(installPath, 'klei-storage', 'DoNotStarveTogether', 'Cluster_1')
+    fs.mkdirSync(clusterRoot, { recursive: true })
+    fs.writeFileSync(
+      path.join(clusterRoot, 'cluster.ini'),
+      '[NETWORK]\ncluster_name = Legacy Save\noffline_cluster = true\nlan_only_cluster = false\n[GAMEPLAY]\ngame_mode = survival\nmax_players = 6\n',
+      'utf8',
+    )
+    const instance = buildInstance(installPath)
+
+    const initial = getClusterConfig(instance)
+    assert.equal(initial.instanceStatus, 'stopped')
+    assert.equal(initial.configDirty, false)
+    assert.equal(initial.clusterLanguage, 'zh')
+    assert.equal(initial.clusterLanguageDefaulted, true)
+
+    saveClusterConfig(instance, {
+      instanceId: instance.id,
+      networkMode: initial.networkMode,
+      clusterName: initial.clusterName,
+      clusterDescription: initial.clusterDescription,
+      clusterPassword: initial.clusterPassword,
+      gameMode: initial.gameMode,
+      maxPlayers: initial.maxPlayers,
+      pvp: initial.pvp,
+      pauseWhenEmpty: initial.pauseWhenEmpty,
+      voteEnabled: initial.voteEnabled,
+      clusterIntention: initial.clusterIntention,
+      clusterLanguage: initial.clusterLanguage,
+      tickRate: initial.tickRate,
+      whitelistSlots: initial.whitelistSlots,
+      maxSnapshots: initial.maxSnapshots,
+      shardEnabled: initial.shardEnabled,
+      bindIp: initial.bindIp,
+      masterIp: initial.masterIp,
+      masterPort: initial.masterPort,
+      clusterKey: initial.clusterKey,
+      steamGroupOnly: initial.steamGroupOnly,
+      steamGroupId: initial.steamGroupId,
+      steamGroupAdmins: initial.steamGroupAdmins,
+    })
+
+    const savedIni = fs.readFileSync(path.join(clusterRoot, 'cluster.ini'), 'utf8')
+    assert.match(savedIni, /cluster_language = zh/)
+    const reloaded = getClusterConfig(instance)
+    assert.equal(reloaded.clusterLanguage, 'zh')
+    assert.equal(reloaded.clusterLanguageDefaulted, false)
+  })
 })

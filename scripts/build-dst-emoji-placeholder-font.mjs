@@ -19,6 +19,9 @@ const DEFAULT_OUT_PATH = path.join(repoRoot, 'src/assets/fonts/dst-emoji.woff')
 const UNITS_PER_EM = 1000
 const ASCENDER = 880
 const DESCENDER = -120
+const TARGET_ICON_SIZE = 900
+const TARGET_CENTER_X = 500
+const TARGET_CENTER_Y = 380
 
 /** CPAL 调色板（#RRGGBB 或 #RRGGBBAA） */
 const PALETTE = [
@@ -90,6 +93,38 @@ function ring(cx, cy, outerR, innerR, steps = 14) {
 
 function triangle(x1, y1, x2, y2, x3, y3) {
   return cw([[x1, y1], [x2, y2], [x3, y3]])
+}
+
+/** 将单个图标的全部矢量图层按联合包围盒等比放大到统一视觉尺寸并居中 */
+function normalizeIconLayers(layers) {
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const layer of layers) {
+    for (const contour of layer.contours) {
+      for (const [x, y] of contour) {
+        if (x < minX) minX = x
+        if (y < minY) minY = y
+        if (x > maxX) maxX = x
+        if (y > maxY) maxY = y
+      }
+    }
+  }
+  const span = Math.max(maxX - minX, maxY - minY)
+  if (!Number.isFinite(span) || span <= 0) {
+    return layers
+  }
+  const scale = TARGET_ICON_SIZE / span
+  const cx = (minX + maxX) / 2
+  const cy = (minY + maxY) / 2
+  return layers.map(layer => ({
+    ...layer,
+    contours: layer.contours.map(contour => contour.map(([x, y]) => [
+      Math.max(0, Math.min(UNITS_PER_EM, Math.round((x - cx) * scale + TARGET_CENTER_X))),
+      Math.max(DESCENDER, Math.min(ASCENDER, Math.round((y - cy) * scale + TARGET_CENTER_Y))),
+    ])),
+  }))
 }
 
 /** 根据图元类型生成若干图层的矢量轮廓 */
@@ -453,7 +488,7 @@ export function buildDstEmojiPlaceholderWoff() {
   glyphs.push(encodeSimpleGlyph(notdefContours))
 
   for (let cp = 0xF0000; cp <= 0xF003F; cp++) {
-    const layers = buildIconLayers(cp)
+    const layers = normalizeIconLayers(buildIconLayers(cp))
     const baseGlyphId = glyphs.length
     // 基础字形采用所有图层的轮廓并集作为单色兜底（在不支持 COLR 的查看器里也可见）
     const fallbackContours = layers[0].contours
@@ -579,7 +614,7 @@ export function buildDstEmojiPlaceholderWoff() {
   os2Buf.writeUInt16BE(ASCENDER, 74) // usWinAscent
   os2Buf.writeUInt16BE(-DESCENDER, 76) // usWinDescent
   os2Buf.writeUInt32BE(1, 78) // ulCodePageRange1
-  os2Buf.writeInt16BE(500, 86) // sxHeight
+  os2Buf.writeInt16BE(540, 86) // sxHeight：对齐 Windows/CJK 字体混排比例，避免 font-size-adjust 撑大字框
   os2Buf.writeInt16BE(700, 88) // sCapHeight
   os2Buf.writeUInt16BE(0, 90) // usDefaultChar
   os2Buf.writeUInt16BE(0xFFFF, 92) // usBreakChar

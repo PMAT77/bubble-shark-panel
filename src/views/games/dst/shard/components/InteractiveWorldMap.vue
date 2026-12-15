@@ -73,8 +73,11 @@ const tooltipPos = ref({ left: 12, top: 12 })
 /** 鼠标实时世界坐标读数 */
 const cursorCoord = ref<{ x: number, z: number } | null>(null)
 
+const RESIZE_EPSILON = 0.5
 let loadedImage: HTMLImageElement | null = null
 let resizeObserver: ResizeObserver | null = null
+let resizeRafId: number | null = null
+let pendingResize: { width: number, height: number } | null = null
 let initializedFit = false
 let dragging = false
 let dragMoved = false
@@ -457,6 +460,61 @@ function syncFullscreenState() {
   isFullscreen.value = Boolean(document.fullscreenElement && document.fullscreenElement === stageRef.value)
 }
 
+function applyStageResize(width: number, height: number) {
+  if (width <= 0 || height <= 0) return
+  const prevW = containerWidth.value
+  const prevH = containerHeight.value
+  if (initializedFit && Math.abs(width - prevW) < RESIZE_EPSILON && Math.abs(height - prevH) < RESIZE_EPSILON) {
+    return
+  }
+  containerWidth.value = width
+  containerHeight.value = height
+  if (!initializedFit || viewport.value.zoom === 1) {
+    resetView()
+    initializedFit = true
+  }
+  else {
+    // 保持视角中心在容器调整大小时不偏离
+    viewport.value = {
+      ...viewport.value,
+      panX: viewport.value.panX + (width - prevW) / 2,
+      panY: viewport.value.panY + (height - prevH) / 2,
+    }
+    drawCanvas()
+  }
+}
+
+function scheduleStageResize(width: number, height: number) {
+  if (width <= 0 || height <= 0) return
+  if (
+    resizeRafId === null
+    && initializedFit
+    && Math.abs(width - containerWidth.value) < RESIZE_EPSILON
+    && Math.abs(height - containerHeight.value) < RESIZE_EPSILON
+  ) {
+    return
+  }
+  pendingResize = { width, height }
+  if (typeof requestAnimationFrame === 'function') {
+    if (resizeRafId !== null) return
+    resizeRafId = requestAnimationFrame(() => {
+      resizeRafId = null
+      const next = pendingResize
+      pendingResize = null
+      if (next) {
+        applyStageResize(next.width, next.height)
+      }
+    })
+  }
+  else {
+    const next = pendingResize
+    pendingResize = null
+    if (next) {
+      applyStageResize(next.width, next.height)
+    }
+  }
+}
+
 watch(() => props.imageUrl, (url) => {
   loadBaseImage(url)
 }, { immediate: true })
@@ -471,10 +529,12 @@ watch(showGrid, () => drawCanvas())
 onMounted(() => {
   const stage = stageRef.value
   if (stage) {
-    const rect = stage.getBoundingClientRect()
-    if (rect.width > 0 && rect.height > 0) {
-      containerWidth.value = rect.width
-      containerHeight.value = rect.height
+    // 与 ResizeObserver contentRect 同口径（content-box），避免 border 引起的挂载首帧 2px 跳变
+    const width = stage.clientWidth
+    const height = stage.clientHeight
+    if (width > 0 && height > 0) {
+      containerWidth.value = width
+      containerHeight.value = height
       resetView()
       initializedFit = true
     }
@@ -482,25 +542,8 @@ onMounted(() => {
       resizeObserver = new ResizeObserver((entries) => {
         const entry = entries[0]
         if (!entry) return
-        const { width, height } = entry.contentRect
-        if (width <= 0 || height <= 0) return
-        const prevW = containerWidth.value
-        const prevH = containerHeight.value
-        containerWidth.value = width
-        containerHeight.value = height
-        if (!initializedFit || viewport.value.zoom === 1) {
-          resetView()
-          initializedFit = true
-        }
-        else {
-          // 保持视角中心在容器调整大小时不偏离
-          viewport.value = {
-            ...viewport.value,
-            panX: viewport.value.panX + (width - prevW) / 2,
-            panY: viewport.value.panY + (height - prevH) / 2,
-          }
-          drawCanvas()
-        }
+        const { width: nextWidth, height: nextHeight } = entry.contentRect
+        scheduleStageResize(nextWidth, nextHeight)
       })
       resizeObserver.observe(stage)
     }
@@ -509,6 +552,11 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (resizeRafId !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(resizeRafId)
+  }
+  resizeRafId = null
+  pendingResize = null
   resizeObserver?.disconnect()
   document.removeEventListener('fullscreenchange', syncFullscreenState)
 })
@@ -537,10 +585,10 @@ defineExpose({
     @dblclick="resetView"
     @keydown="onKeyDown"
   >
-    <!-- 底层高清 Canvas 地形底图 -->
+    <!-- 底层高清 Canvas 地形底图（绝对定位脱离文档流，避免画布尺寸微调反推 flex 容器高度震荡） -->
     <canvas
       ref="canvasRef"
-      class="block size-full cursor-grab active:cursor-grabbing"
+      class="absolute inset-0 block size-full cursor-grab active:cursor-grabbing"
     />
 
     <!-- 柔和边缘暗角（让方形底图边缘自然融入宽屏暗雾背景） -->

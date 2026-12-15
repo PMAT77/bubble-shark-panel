@@ -1,5 +1,6 @@
 import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
 import type { EnrichedMapLandmark } from '../map/mapViewport'
 import InteractiveWorldMap from './InteractiveWorldMap.vue'
 
@@ -200,5 +201,98 @@ describe('InteractiveWorldMap', () => {
     const stage = wrapper.find('.interactive-world-map')
     expect(stage.classes()).toContain('xl:flex-1')
     expect(stage.classes()).toContain('xl:min-h-[420px]')
+
+    const canvas = wrapper.find('canvas')
+    expect(canvas.exists()).toBe(true)
+    expect(canvas.classes()).toContain('absolute')
+    expect(canvas.classes()).toContain('inset-0')
+  })
+
+  it('ResizeObserver 忽略小于 0.5px 亚像素抖动，同帧多次变更经 rAF 合并且卸载时清理', async () => {
+    const origResizeObserver = globalThis.ResizeObserver
+    const origRaf = globalThis.requestAnimationFrame
+    const origCancelRaf = globalThis.cancelAnimationFrame
+    const origClientWidthDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')
+    const origClientHeightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+
+    let observerCb: ((entries: Array<{ contentRect: { width: number, height: number } }>) => void) | null = null
+    const disconnectSpy = vi.fn()
+    class MockResizeObserver {
+      constructor(cb: (entries: Array<{ contentRect: { width: number, height: number } }>) => void) {
+        observerCb = cb
+      }
+
+      observe() {}
+      unobserve() {}
+      disconnect() {
+        disconnectSpy()
+      }
+    }
+
+    let nextRafId = 10
+    const rafCallbacks = new Map<number, FrameRequestCallback>()
+    const rafSpy = vi.fn((cb: FrameRequestCallback) => {
+      const id = ++nextRafId
+      rafCallbacks.set(id, cb)
+      return id
+    })
+    const cancelRafSpy = vi.fn((id: number) => {
+      rafCallbacks.delete(id)
+    })
+
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, value: 600 })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, value: 420 })
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver
+    globalThis.requestAnimationFrame = rafSpy as unknown as typeof requestAnimationFrame
+    globalThis.cancelAnimationFrame = cancelRafSpy as unknown as typeof cancelAnimationFrame
+
+    try {
+      const wrapper = mount(InteractiveWorldMap, {
+        props: {
+          imageUrl: '',
+          mapWidth: 400,
+          mapHeight: 400,
+          landmarks: [],
+        },
+        global: { stubs: { FaIcon: true } },
+      })
+
+      await nextTick()
+      expect(wrapper.find('svg').attributes('viewBox')).toBe('0 0 600 420')
+      expect(observerCb).not.toBeNull()
+
+      // 小于 0.5px 的亚像素抖动应当被忽略，不调度 rAF
+      observerCb!([{ contentRect: { width: 600.2, height: 420.3 } }])
+      expect(rafSpy).not.toHaveBeenCalled()
+      expect(wrapper.find('svg').attributes('viewBox')).toBe('0 0 600 420')
+
+      // 同帧内多次有效尺寸变化仅调度 1 次 rAF，并应用最终尺寸
+      observerCb!([{ contentRect: { width: 700, height: 450 } }])
+      observerCb!([{ contentRect: { width: 760, height: 480 } }])
+      expect(rafSpy).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('svg').attributes('viewBox')).toBe('0 0 600 420')
+
+      const firstCb = rafCallbacks.get(11)
+      expect(firstCb).toBeDefined()
+      firstCb!(16)
+      await nextTick()
+      expect(wrapper.find('svg').attributes('viewBox')).toBe('0 0 760 480')
+
+      // 待执行的 rAF 需要在卸载时取消，避免悬空回调
+      observerCb!([{ contentRect: { width: 820, height: 500 } }])
+      expect(rafSpy).toHaveBeenCalledTimes(2)
+      wrapper.unmount()
+      expect(cancelRafSpy).toHaveBeenCalledWith(12)
+      expect(disconnectSpy).toHaveBeenCalledTimes(1)
+    }
+    finally {
+      globalThis.ResizeObserver = origResizeObserver
+      globalThis.requestAnimationFrame = origRaf
+      globalThis.cancelAnimationFrame = origCancelRaf
+      if (origClientWidthDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', origClientWidthDesc)
+      else Reflect.deleteProperty(HTMLElement.prototype, 'clientWidth')
+      if (origClientHeightDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', origClientHeightDesc)
+      else Reflect.deleteProperty(HTMLElement.prototype, 'clientHeight')
+    }
   })
 })

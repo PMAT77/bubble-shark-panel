@@ -274,7 +274,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="flex min-h-0 flex-1 flex-col gap-3 pt-2">
+  <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-3 pt-2">
     <NEmpty
       v-if="!canViewMap"
       size="small"
@@ -325,8 +325,8 @@ onBeforeUnmount(() => {
         {{ state.message }}
       </NAlert>
 
-      <NSpin :show="loading" class="flex min-h-0 flex-1 flex-col" content-class="flex min-h-0 flex-1 flex-col">
-        <div v-if="hasImage && state?.width && state?.height" class="flex flex-col gap-3 xl:min-h-0 xl:flex-1 xl:flex-row xl:items-stretch">
+      <NSpin :show="loading" class="flex min-h-0 min-w-0 flex-1 flex-col" content-class="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div v-if="hasImage && state?.width && state?.height" class="flex min-w-0 flex-col gap-3 xl:min-h-0 xl:flex-1 xl:flex-row xl:items-stretch">
           <div class="flex min-w-0 flex-1 flex-col">
             <InteractiveWorldMap
               ref="mapCanvasRef"

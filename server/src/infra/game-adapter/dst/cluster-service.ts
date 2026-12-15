@@ -63,7 +63,7 @@ function readClusterIniFields(clusterIniPath: string, instanceName: string) {
     const fields = defaultClusterIniFields(instanceName)
     const content = buildClusterIni(fields)
     writeFileAtomic(clusterIniPath, content)
-    return { fields, warnings: [] }
+    return { fields, warnings: [], clusterLanguageConfigured: true }
   }
   const content = fs.readFileSync(clusterIniPath, 'utf8')
   return parseClusterIni(content)
@@ -77,7 +77,7 @@ export function getClusterConfig(instance: DbGameInstance): ClusterConfigDto {
   ensureClusterDirectory(installPath)
 
   const { clusterIniPath, clusterTokenPath } = resolveClusterPaths(installPath)
-  const { fields, warnings } = readClusterIniFields(clusterIniPath, instance.name)
+  const { fields, warnings, clusterLanguageConfigured } = readClusterIniFields(clusterIniPath, instance.name)
   const token = readClusterTokenFile(clusterTokenPath)
   const tokenConfigured = Boolean(token && !validateClusterToken(token))
 
@@ -106,6 +106,7 @@ export function getClusterConfig(instance: DbGameInstance): ClusterConfigDto {
     voteEnabled: fields.voteEnabled,
     clusterIntention: fields.clusterIntention,
     clusterLanguage: fields.clusterLanguage,
+    clusterLanguageDefaulted: !clusterLanguageConfigured,
     tickRate: fields.tickRate,
     whitelistSlots: fields.whitelistSlots,
     maxSnapshots: fields.maxSnapshots,

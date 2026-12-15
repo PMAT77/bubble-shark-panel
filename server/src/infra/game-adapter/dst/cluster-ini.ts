@@ -135,6 +135,7 @@ function parseIntField(value: string | undefined, fallback: number): number {
 export function parseClusterIni(content: string): {
   fields: ClusterIniFields
   warnings: string[]
+  clusterLanguageConfigured: boolean
 } {
   const sections = parseIni(content)
   const warnings: string[] = []
@@ -157,9 +158,11 @@ export function parseClusterIni(content: string): {
 
   const rawLanguage = getSectionValue(sections, 'NETWORK', 'cluster_language')?.trim()
   let clusterLanguage = DEFAULT_CLUSTER_LANGUAGE
+  let clusterLanguageConfigured = false
   if (rawLanguage) {
     if (isValidClusterLanguage(rawLanguage)) {
       clusterLanguage = rawLanguage.toLowerCase()
+      clusterLanguageConfigured = true
     }
     else {
       warnings.push(`cluster.ini 中 cluster_language (${rawLanguage}) 格式无效，已回退为 ${DEFAULT_CLUSTER_LANGUAGE}`)
@@ -192,6 +195,7 @@ export function parseClusterIni(content: string): {
       steamGroupAdmins: parseBool(getSectionValue(sections, 'STEAM', 'steam_group_admins'), false),
     },
     warnings,
+    clusterLanguageConfigured,
   }
 }
 

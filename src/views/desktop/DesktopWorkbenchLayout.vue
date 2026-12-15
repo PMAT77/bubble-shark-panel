@@ -813,7 +813,7 @@ async function handleConfirmDeleteInstance() {
 
       <div
         ref="mainScrollRef"
-        class="desktop-workbench-content bsp-scroll min-h-0 flex-1 overflow-y-auto p-3 md:p-4"
+        class="desktop-workbench-content bsp-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-3 md:p-4"
         :style="contentHeightVars"
       >
         <RouterView v-slot="{ Component, route: childRoute }">
@@ -942,6 +942,10 @@ async function handleConfirmDeleteInstance() {
 </template>
 
 <style scoped>
+.desktop-workbench-content {
+  scrollbar-gutter: stable;
+}
+
 .bsp-scroll::-webkit-scrollbar {
   width: 6px;
   height: 6px;

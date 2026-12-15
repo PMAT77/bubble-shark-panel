@@ -285,14 +285,21 @@ describe('cluster-ini', () => {
     }
     const content = buildClusterIni(base)
     assert.match(content, /cluster_language = en/)
-    assert.equal(parseClusterIni(content).fields.clusterLanguage, 'en')
-    // 缺失 cluster_language 时默认简体中文 zh
-    assert.equal(parseClusterIni('[NETWORK]\ncluster_name = Room\n').fields.clusterLanguage, 'zh')
+    const parsedEn = parseClusterIni(content)
+    assert.equal(parsedEn.fields.clusterLanguage, 'en')
+    assert.equal(parsedEn.clusterLanguageConfigured, true)
+    // 缺失 cluster_language 时默认简体中文 zh，并标记尚未显式写入磁盘
+    const missingParsed = parseClusterIni('[NETWORK]\ncluster_name = Room\n')
+    assert.equal(missingParsed.fields.clusterLanguage, 'zh')
+    assert.equal(missingParsed.clusterLanguageConfigured, false)
     // 大小写与前后空白规范化
-    assert.equal(parseClusterIni('[NETWORK]\ncluster_language =  ZHT \n').fields.clusterLanguage, 'zht')
-    // 非法语言码触发告警并回退 zh
+    const parsedZht = parseClusterIni('[NETWORK]\ncluster_language =  ZHT \n')
+    assert.equal(parsedZht.fields.clusterLanguage, 'zht')
+    assert.equal(parsedZht.clusterLanguageConfigured, true)
+    // 非法语言码触发告警并回退 zh（同样标记未有效配置）
     const invalidParsed = parseClusterIni('[NETWORK]\ncluster_language = chinese@123\n')
     assert.equal(invalidParsed.fields.clusterLanguage, 'zh')
+    assert.equal(invalidParsed.clusterLanguageConfigured, false)
     assert.ok(invalidParsed.warnings.some(item => item.includes('cluster_language')))
     assert.ok(validateClusterFields({ ...base, clusterLanguage: 'bad value!' }).some(item => item.includes('服务器语言')))
   })

@@ -422,24 +422,19 @@ jobs:
       - name: Checkout released commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Dispatch Nexus baseline sync
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+
+      - name: Dispatch Nexus baseline sync when all assets are ready
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.NEXUS_DISPATCH_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [[ ! "${GITHUB_REF_NAME}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "Skipping non-formal release tag ${GITHUB_REF_NAME}."
-            exit 0
-          fi
-          if [[ -z "${GH_TOKEN}" ]]; then
-            echo "::error::Set NEXUS_DISPATCH_TOKEN with Contents write access to bubble-shark-nexus."
-            exit 1
-          fi
-          sha="$(git rev-parse HEAD)"
-          jq -n --arg tag "${GITHUB_REF_NAME}" --arg sha "${sha}" \
-            '{event_type: "panel-release", client_payload: {tag: $tag, sha: $sha}}' \
-            | gh api --method POST repos/PMAT77/bubble-shark-nexus/dispatches --input -
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_SHA: ${{ github.sha }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEXUS_DISPATCH_TOKEN: ${{ secrets.NEXUS_DISPATCH_TOKEN }}
+        run: node scripts/dispatch-nexus-if-ready.mjs
 
   cleanup-candidates:
     name: Clean up promoted candidate images

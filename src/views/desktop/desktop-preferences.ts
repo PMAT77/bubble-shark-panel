@@ -1,9 +1,11 @@
-import type { InjectionKey } from 'vue'
+import type { ComputedRef, InjectionKey } from 'vue'
+import type { InstanceItem } from '@/api/modules/instance'
 import { getDesktopBridge } from '@/utils/desktop-bridge'
 
 const LAST_ACTIVE_INSTANCE_STORAGE_KEY = 'bsp:desktop:lastActiveInstanceId'
 
 export const DESKTOP_WORKBENCH_REFRESH_KEY: InjectionKey<() => Promise<void>> = Symbol('desktopWorkbenchRefresh')
+export const DESKTOP_WORKBENCH_INSTANCES_KEY: InjectionKey<ComputedRef<InstanceItem[]>> = Symbol('desktopWorkbenchInstances')
 
 export async function readLastActiveInstanceId(): Promise<string | null> {
   const bridge = getDesktopBridge()

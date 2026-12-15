@@ -18,11 +18,33 @@ export interface ResolvedConnectHost {
 export const CONNECT_HOST_PLACEHOLDER = '<宿主机 IP>'
 
 const CACHE_TTL_MS = 10 * 60 * 1000
-const FETCH_TIMEOUT_MS = 2500
+const FAILURE_CACHE_TTL_MS = 2 * 60 * 1000
+const METADATA_FETCH_TIMEOUT_MS = 1200
+const ECHO_FETCH_TIMEOUT_MS = 1500
 
 const IPV4_PATTERN = /^(?:\d{1,3}\.){3}\d{1,3}$/
 
-let cachedPublicIp: { ip: string, source: 'cloud_metadata' | 'ip_echo', expiresAt: number } | null = null
+type PublicIpDiscoveryResult = { ip: string, source: 'cloud_metadata' | 'ip_echo' }
+type FetchLike = (url: string, init?: RequestInit) => Promise<{ ok: boolean, text: () => Promise<string> }>
+
+let cachedPublicIp: { result: PublicIpDiscoveryResult | null, expiresAt: number } | null = null
+let inFlightDiscovery: Promise<PublicIpDiscoveryResult | null> | null = null
+let cacheEpoch = 0
+let fetchImpl: FetchLike = (url, init) => fetch(url, init)
+
+/** 测试替身注入（仅测试使用） */
+export function setDstConnectHostFetcherForTest(fn: FetchLike): void {
+  fetchImpl = fn
+}
+
+/** 恢复默认 fetch 实现（仅测试使用） */
+export function resetDstConnectHostFetcherForTest(): void {
+  fetchImpl = (url, init) => fetch(url, init)
+}
+
+function isDesktopRuntimeMode(): boolean {
+  return readBrandEnv('BSP_RUNTIME_MODE')?.trim().toLowerCase() === 'desktop'
+}
 
 function isAutoPublicIpProbeDisabled(): boolean {
   const raw = readBrandEnv('BSP_DST_AUTO_PUBLIC_IP')?.trim().toLowerCase()
@@ -71,12 +93,18 @@ function normalizePublicIpv4Candidate(raw: string): string | null {
 async function fetchTextWithTimeout(
   url: string,
   init: RequestInit = {},
-  timeoutMs = FETCH_TIMEOUT_MS,
+  timeoutMs = ECHO_FETCH_TIMEOUT_MS,
+  parentSignal?: AbortSignal,
 ): Promise<string | null> {
+  if (parentSignal?.aborted) {
+    return null
+  }
   const controller = new AbortController()
+  const onParentAbort = () => controller.abort()
+  parentSignal?.addEventListener('abort', onParentAbort, { once: true })
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const response = await fetch(url, {
+    const response = await fetchImpl(url, {
       ...init,
       signal: controller.signal,
     })
@@ -90,6 +118,7 @@ async function fetchTextWithTimeout(
   }
   finally {
     clearTimeout(timer)
+    parentSignal?.removeEventListener('abort', onParentAbort)
   }
 }
 
@@ -120,42 +149,100 @@ const IP_ECHO_URLS = [
   'https://icanhazip.com',
 ]
 
-async function probeCloudMetadata(): Promise<string | null> {
-  const tasks = CLOUD_METADATA_PROBES.map(async (probe) => {
-    const body = await fetchTextWithTimeout(probe.url, probe.init, 1200)
-    return body ? normalizePublicIpv4Candidate(body) : null
+/** 并行竞速探测公网 IPv4，首个合法响应立即返回并中止其余未完成请求 */
+function raceValidIpProbes(probes: MetadataProbe[], timeoutMs: number): Promise<string | null> {
+  if (probes.length === 0) {
+    return Promise.resolve(null)
+  }
+  return new Promise((resolve) => {
+    const sharedController = new AbortController()
+    let settled = false
+    let remaining = probes.length
+
+    for (const probe of probes) {
+      void fetchTextWithTimeout(probe.url, probe.init, timeoutMs, sharedController.signal)
+        .then((body) => {
+          if (settled) {
+            return
+          }
+          const ip = body ? normalizePublicIpv4Candidate(body) : null
+          if (ip) {
+            settled = true
+            sharedController.abort()
+            resolve(ip)
+            return
+          }
+          remaining -= 1
+          if (remaining === 0) {
+            settled = true
+            resolve(null)
+          }
+        })
+        .catch(() => {
+          if (settled) {
+            return
+          }
+          remaining -= 1
+          if (remaining === 0) {
+            settled = true
+            resolve(null)
+          }
+        })
+    }
   })
-  const results = await Promise.all(tasks)
-  return results.find(ip => ip !== null) ?? null
+}
+
+async function probeCloudMetadata(): Promise<string | null> {
+  return raceValidIpProbes(CLOUD_METADATA_PROBES, METADATA_FETCH_TIMEOUT_MS)
 }
 
 async function probeIpEchoServices(): Promise<string | null> {
-  for (const url of IP_ECHO_URLS) {
-    const body = await fetchTextWithTimeout(url, {}, FETCH_TIMEOUT_MS)
-    const ip = body ? normalizePublicIpv4Candidate(body) : null
-    if (ip) {
-      return ip
-    }
-  }
-  return null
+  return raceValidIpProbes(IP_ECHO_URLS.map(url => ({ url })), ECHO_FETCH_TIMEOUT_MS)
 }
 
-async function discoverPublicIpv4(): Promise<{ ip: string, source: 'cloud_metadata' | 'ip_echo' } | null> {
+async function discoverPublicIpv4(): Promise<PublicIpDiscoveryResult | null> {
   const now = Date.now()
   if (cachedPublicIp && cachedPublicIp.expiresAt > now) {
-    return { ip: cachedPublicIp.ip, source: cachedPublicIp.source }
+    return cachedPublicIp.result
   }
-  const fromMetadata = await probeCloudMetadata()
-  if (fromMetadata) {
-    cachedPublicIp = { ip: fromMetadata, source: 'cloud_metadata', expiresAt: now + CACHE_TTL_MS }
-    return { ip: fromMetadata, source: 'cloud_metadata' }
+  if (inFlightDiscovery) {
+    return inFlightDiscovery
   }
-  const fromEcho = await probeIpEchoServices()
-  if (fromEcho) {
-    cachedPublicIp = { ip: fromEcho, source: 'ip_echo', expiresAt: now + CACHE_TTL_MS }
-    return { ip: fromEcho, source: 'ip_echo' }
+  const epoch = cacheEpoch
+  const promise = (async (): Promise<PublicIpDiscoveryResult | null> => {
+    // 桌面端跑在个人 PC 上，跳过云元数据探测以免平白等待超时；Linux 模式保留优先云元数据
+    if (!isDesktopRuntimeMode()) {
+      const fromMetadata = await probeCloudMetadata()
+      if (fromMetadata) {
+        const result: PublicIpDiscoveryResult = { ip: fromMetadata, source: 'cloud_metadata' }
+        if (epoch === cacheEpoch) {
+          cachedPublicIp = { result, expiresAt: Date.now() + CACHE_TTL_MS }
+        }
+        return result
+      }
+    }
+    const fromEcho = await probeIpEchoServices()
+    if (fromEcho) {
+      const result: PublicIpDiscoveryResult = { ip: fromEcho, source: 'ip_echo' }
+      if (epoch === cacheEpoch) {
+        cachedPublicIp = { result, expiresAt: Date.now() + CACHE_TTL_MS }
+      }
+      return result
+    }
+    if (epoch === cacheEpoch) {
+      cachedPublicIp = { result: null, expiresAt: Date.now() + FAILURE_CACHE_TTL_MS }
+    }
+    return null
+  })()
+  inFlightDiscovery = promise
+  try {
+    return await promise
   }
-  return null
+  finally {
+    if (inFlightDiscovery === promise) {
+      inFlightDiscovery = null
+    }
+  }
 }
 
 /** Node 18+ 使用字符串 family；旧版/部分类型定义可能为数字 4 */
@@ -205,7 +292,9 @@ function listInterfaceIpv4Candidates(): { publicIps: string[], privateIps: strin
 
 /** 清除缓存（测试用） */
 export function clearDstConnectHostCache(): void {
+  cacheEpoch += 1
   cachedPublicIp = null
+  inFlightDiscovery = null
 }
 
 function isLikelyContainerBridgeIp(ip: string): boolean {

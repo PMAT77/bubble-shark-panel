@@ -105,6 +105,7 @@ export function getClusterConfig(instance: DbGameInstance): ClusterConfigDto {
     pauseWhenEmpty: fields.pauseWhenEmpty,
     voteEnabled: fields.voteEnabled,
     clusterIntention: fields.clusterIntention,
+    clusterLanguage: fields.clusterLanguage,
     tickRate: fields.tickRate,
     whitelistSlots: fields.whitelistSlots,
     maxSnapshots: fields.maxSnapshots,
@@ -151,7 +152,10 @@ export function saveClusterConfig(instance: DbGameInstance, payload: ClusterSave
     throw new Error('多世界互联配置已变化或由世界管理维护，请刷新房间设置')
   }
   const existingWhitelistSlots = existing?.whitelistSlots
-  const fields = payloadToIniFields(payload, { whitelistSlots: existingWhitelistSlots })
+  const fields = payloadToIniFields(payload, {
+    whitelistSlots: existingWhitelistSlots,
+    clusterLanguage: existing?.clusterLanguage,
+  })
   const fieldErrors = validateClusterFields(fields)
   if (fieldErrors.length > 0) {
     throw new Error(fieldErrors.join('；'))

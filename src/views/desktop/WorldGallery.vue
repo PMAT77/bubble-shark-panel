@@ -272,6 +272,7 @@ async function handleSaveFixedToken() {
       pauseWhenEmpty: cfg.pauseWhenEmpty,
       voteEnabled: cfg.voteEnabled,
       clusterIntention: cfg.clusterIntention,
+      clusterLanguage: cfg.clusterLanguage,
       tickRate: cfg.tickRate,
       whitelistSlots: cfg.whitelistSlots,
       maxSnapshots: cfg.maxSnapshots,
@@ -357,7 +358,7 @@ async function handleFixFirewall() {
       <NCard v-for="item in filteredInstances" :key="item.id" class="world-card">
         <div class="flex items-start justify-between gap-2">
           <div class="min-w-0">
-            <div class="truncate text-base font-semibold text-[#F7EFE7]">
+            <div class="truncate text-base font-semibold text-[#F7EFE7] dst-emoji-text">
               {{ item.name }}
             </div>
             <div class="mt-1 text-xs text-[#9C8F82]">
@@ -422,7 +423,7 @@ async function handleFixFirewall() {
       <div v-else class="max-h-80 space-y-2 overflow-y-auto">
         <div v-for="save in localSaves" :key="save.id" class="flex items-center justify-between gap-3 rounded border border-[#322B24] p-2.5">
           <div class="min-w-0">
-            <div class="truncate text-sm font-medium">
+            <div class="truncate text-sm font-medium dst-emoji-text">
               {{ save.clusterName || save.clusterDirName }}
             </div>
             <div class="truncate text-xs text-[#9E9184]">

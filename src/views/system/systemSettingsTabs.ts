@@ -17,7 +17,7 @@
 
 import type { PermissionKey } from '../../../shared/constants/permissions'
 
-export type SystemSettingsTabName = 'settings' | 'notify' | 'audit'
+export type SystemSettingsTabName = 'settings' | 'notify' | 'mod-blacklist' | 'audit'
 
 export interface SystemSettingsTab {
   /** 对应 `settings.vue` 里同名插槽 */
@@ -45,6 +45,11 @@ export const SYSTEM_SETTINGS_TABS: SystemSettingsTab[] = [
     name: 'notify',
     label: '通知渠道',
     // 通知渠道的读取同样是 settings:read（增删改与测试发送另需 settings:write）
+    auth: ['settings:read'],
+  },
+  {
+    name: 'mod-blacklist',
+    label: 'Mod 黑名单',
     auth: ['settings:read'],
   },
   {

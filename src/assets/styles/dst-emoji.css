@@ -1,0 +1,37 @@
+/**
+ * 饥荒 Emoji 专属私有区字体支持。
+ *
+ * 1. `DstEmoji` 当前由开源彩色矢量占位字体 (`scripts/build-dst-emoji-placeholder-font.mjs`) 提供，
+ *    覆盖 DST 私有区码位 U+F0000–U+F003F（后续获得授权后可用 `scripts/install-dst-emoji-font.mjs` 单文件替换）。
+ * 2. 必须把 `'DstEmoji'` 放在 font-family 最前端，以抢在 Windows `Segoe Fluent Icons` 之前命中 PUA 码位；
+ *    同时依赖 `unicode-range` 严格限定为私有区，对常规汉字、英文、数字及标点零干扰。
+ */
+@font-face {
+  font-family: 'DstEmoji';
+  src: url('../fonts/dst-emoji.woff') format('woff');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+F0000-F003F;
+}
+
+.dst-emoji-text,
+.dst-emoji-input input,
+.dst-emoji-input textarea {
+  font-family: 'DstEmoji', var(--n-font-family, inherit);
+  font-size-adjust: from-font;
+}
+
+.dst-emoji-mono,
+.dst-emoji-mono input,
+.dst-emoji-mono textarea {
+  font-family: 'DstEmoji', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+  font-size-adjust: from-font;
+}
+
+@supports not (font-size-adjust: from-font) {
+  .dst-emoji-text,
+  .dst-emoji-mono {
+    line-height: 1.5;
+  }
+}

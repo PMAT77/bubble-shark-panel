@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import type { FastifyInstance } from 'fastify'
 import type { ApiErrorResponse, ApiSuccessResponse } from '../../../../shared/contracts/api'
 import type {
@@ -47,6 +48,8 @@ import {
   needsInstanceContentRecovery,
   withInstanceContentActivity,
 } from '../../shared/instance-content/operation'
+import { registerModBlacklistRoutes } from './mod-blacklist-routes'
+import { formatModBlacklistError, getBlacklistedWorkshopEntry, getBlacklistLookupMapSafe } from './mod-blacklist-service'
 import { readModConfig } from './mod-config-read-service'
 import { registerModDownloadRoutes } from './mod-download-routes'
 import { isModDownloadAutoStartEnabled, startModDownloadQueue } from './mod-download-service'
@@ -79,6 +82,7 @@ import {
  * 负责创意工坊安装、启停与排序，并维护 modoverrides.lua。
  */
 export function registerModModule(app: FastifyInstance) {
+  registerModBlacklistRoutes(app)
   registerModImportRoutes(app, buildLightweightModDto)
   registerModDownloadRoutes(app)
   registerModIdentityRoutes(app)
@@ -182,7 +186,18 @@ export function registerModModule(app: FastifyInstance) {
         subscribedModStatusByWorkshopId,
         pendingWorkshopIds,
       })
-      return success(payload, request)
+      const blacklistMap = await getBlacklistLookupMapSafe(payload.items.map(item => item.workshopId))
+      return success({
+        ...payload,
+        items: payload.items.map((item) => {
+          const entry = blacklistMap.get(item.workshopId)
+          return {
+            ...item,
+            blacklisted: Boolean(entry),
+            blacklistReason: entry?.reason ?? null,
+          }
+        }),
+      }, request)
     }
     catch (error) {
       const normalized = normalizeSteamWorkshopError(error)
@@ -215,11 +230,14 @@ export function registerModModule(app: FastifyInstance) {
       const detail = await fetchWorkshopFileDetail(workshopId, locale)
       const modRecord = installedMods.find(mod => mod.workshopId === workshopId)
       const subscribeStatus = modRecord?.installStatus ?? null
+      const blacklistedEntry = await getBlacklistedWorkshopEntry(workshopId)
       const payload: SteamModDetailDto = {
         ...detail,
         subscribed: subscribeStatus !== null,
         subscribeStatus,
         installed: subscribeStatus === 'ready',
+        blacklisted: Boolean(blacklistedEntry),
+        blacklistReason: blacklistedEntry?.reason ?? null,
       }
       return success(payload, request)
     }
@@ -291,6 +309,20 @@ export function registerModModule(app: FastifyInstance) {
     }
     if (mod.installStatus !== 'ready') {
       return businessError('Mod 尚未下载完成，请等待订阅完成后再操作', request)
+    }
+    if (body.enabled === true) {
+      const blacklistedEntry = await getBlacklistedWorkshopEntry(modId)
+      if (blacklistedEntry) {
+        return businessError(
+          formatModBlacklistError(blacklistedEntry),
+          request,
+          ErrorCode.MOD_BLACKLISTED,
+          {
+            workshopId: blacklistedEntry.workshopId,
+            reason: blacklistedEntry.reason,
+          },
+        )
+      }
     }
     const updated = await updateInstanceModByWorkshopId(instanceId, modId, {
       enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,

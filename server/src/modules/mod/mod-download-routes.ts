@@ -13,11 +13,13 @@ import {
   modInstanceParamsSchema,
   modWorkshopParamsSchema,
 } from '../../../../shared/contracts/mod'
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import { isWorldSeedModId } from '../../infra/game-adapter/dst/world-seed'
 import { getInstanceModByWorkshopId } from '../../shared/db/index'
 import { resolveLocalDstInstance } from '../../shared/dst/local-dst-instance'
 import { businessError, success } from '../../shared/http/response'
 import { getModAccessStatus } from './mod-access-service'
+import { findBlacklistedWorkshopEntries, formatModBlacklistError } from './mod-blacklist-service'
 import {
   cancelModDownloadQueue,
   enqueueModDownload,
@@ -62,6 +64,23 @@ export function registerModDownloadRoutes(app: FastifyInstance) {
     if (isWorldSeedModId(workshopId)) {
       return businessError('该创意工坊 ID 为面板保留，请换一个 Mod', request)
     }
+    const dependencyIds = normalizeDependencyIds(body.dependencyIds).filter(id => id !== workshopId)
+    const blockedEntries = await findBlacklistedWorkshopEntries([workshopId, ...dependencyIds])
+    if (blockedEntries.length > 0) {
+      const first = blockedEntries[0]!
+      const isDependencyBlocked = first.workshopId !== workshopId
+      const message = isDependencyBlocked
+        ? `安装中止：前置依赖${formatModBlacklistError(first)}`
+        : formatModBlacklistError(first)
+      return businessError(message, request, ErrorCode.MOD_BLACKLISTED, {
+        blacklistedWorkshopIds: blockedEntries.map(item => item.workshopId),
+        entries: blockedEntries.map(item => ({
+          workshopId: item.workshopId,
+          modName: item.modName,
+          reason: item.reason,
+        })),
+      })
+    }
     const job = await enqueueModDownload({
       instanceId,
       installPath: resolved.instance.installPath,
@@ -87,6 +106,17 @@ export function registerModDownloadRoutes(app: FastifyInstance) {
       return resolved.error
     }
     const workshopIds = [...new Set(parsedBody.data.workshopIds.map(id => id.trim()).filter(Boolean))]
+    const blockedEntries = await findBlacklistedWorkshopEntries(workshopIds)
+    if (blockedEntries.length > 0) {
+      return businessError(
+        `批量更新中止：${formatModBlacklistError(blockedEntries[0]!)}`,
+        request,
+        ErrorCode.MOD_BLACKLISTED,
+        {
+          blacklistedWorkshopIds: blockedEntries.map(item => item.workshopId),
+        },
+      )
+    }
     const payloads: ModInstallPayload[] = []
     const notFoundJobs: ModInstallJobDto[] = []
     for (const workshopId of workshopIds) {

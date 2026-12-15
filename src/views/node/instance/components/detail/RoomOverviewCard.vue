@@ -3,7 +3,7 @@ import type { InstanceItem } from '@/api/modules/instance'
 import type { ClusterConfigDto, ClusterOnlinePlayersDto } from '@/api/modules/cluster'
 import type { ModListDto } from '@/api/modules/mod'
 import type { InstanceConnectInfo } from '@/api/modules/instance'
-import { NButton, NCard, NEmpty, NSpin, NStatistic, NTag } from 'naive-ui'
+import { NButton, NCard, NEmpty, NSkeleton, NStatistic, NTag } from 'naive-ui'
 import { computed } from 'vue'
 import {
   routeToDstModList,
@@ -25,6 +25,10 @@ const props = defineProps<{
   modList: ModListDto | null
   connectInfo: InstanceConnectInfo | null
   loading?: boolean
+  clusterLoading?: boolean
+  modLoading?: boolean
+  playersLoading?: boolean
+  connectLoading?: boolean
 }>()
 
 const router = useRouter()
@@ -40,6 +44,31 @@ const canViewMods = computed(() => hasPermission('mod:read'))
 const canViewConsole = computed(() => hasPermission('instance.console:read'))
 // 世界设置的入口在「世界管理」模块下（world:read），与本卡片的房间数据不是一个权限点
 const canViewWorldSettings = computed(() => hasPermission('world:read'))
+
+const showClusterSkeleton = computed(() =>
+  canViewRoom.value && !props.cluster && Boolean(props.clusterLoading ?? props.loading),
+)
+const showNetworkSkeleton = computed(() =>
+  (canViewRoom.value || canViewConsole.value)
+  && !props.cluster
+  && !props.connectInfo
+  && Boolean((canViewRoom.value ? props.clusterLoading : props.connectLoading) ?? props.loading),
+)
+const showPlayersSkeleton = computed(() =>
+  canViewPlayers.value
+  && props.instance?.status === 'running'
+  && !props.onlinePlayers
+  && Boolean(props.playersLoading ?? props.loading),
+)
+const showModsSkeleton = computed(() =>
+  canViewMods.value && !props.modList && Boolean(props.modLoading ?? props.loading),
+)
+const anySectionLoading = computed(() =>
+  showClusterSkeleton.value
+  || showNetworkSkeleton.value
+  || showPlayersSkeleton.value
+  || showModsSkeleton.value,
+)
 
 const isDst = computed(() => Boolean(props.instance && instanceSupportsDstRoom(props.instance)))
 const installed = computed(() => Boolean(
@@ -137,42 +166,64 @@ function goMods() {
 <template>
   <NCard size="small">
     <h2 class="mb-4 text-base font-medium">房间概览</h2>
-    <NSpin v-if="loading && !instance" class="block mx-auto my-6" />
+    <div v-if="loading && !instance" class="space-y-4 overview-skeleton" aria-busy="true">
+      <span class="sr-only" role="status">正在加载房间概览</span>
+      <div class="space-y-1.5" aria-hidden="true">
+        <p class="text-sm text-muted-foreground">房间名</p>
+        <NSkeleton text :sharp="false" class="!w-44 !h-7" />
+      </div>
+      <div class="room-overview-grid" aria-hidden="true">
+        <div v-for="idx in 5" :key="idx" class="space-y-1.5">
+          <NSkeleton text :sharp="false" class="!w-16 !h-3.5" />
+          <NSkeleton text :sharp="false" class="!w-16 !h-6" />
+        </div>
+      </div>
+    </div>
     <template v-else-if="instance">
       <div
         v-if="isDst && installed"
-        class="space-y-4"
+        class="space-y-4 overview-skeleton"
+        :aria-busy="anySectionLoading ? 'true' : undefined"
       >
+        <span v-if="anySectionLoading" class="sr-only" role="status">正在加载房间概览</span>
         <div class="min-w-0">
           <p class="mb-1 text-sm text-muted-foreground">房间名</p>
-          <p class="break-words text-lg font-medium">{{ canViewRoom ? roomName : '—' }}</p>
+          <NSkeleton v-if="showClusterSkeleton" text :sharp="false" class="!w-44 !h-7" aria-hidden="true" />
+          <p v-else class="break-words text-lg font-medium dst-emoji-text">{{ canViewRoom ? roomName : '—' }}</p>
         </div>
         <div class="room-overview-grid">
           <NStatistic label="游戏模式">
-            {{ canViewRoom ? dstGameModeLabel(cluster?.gameMode) : '—' }}
+            <NSkeleton v-if="showClusterSkeleton" text :sharp="false" class="!w-16 !h-6" aria-hidden="true" />
+            <template v-else>{{ canViewRoom ? dstGameModeLabel(cluster?.gameMode) : '—' }}</template>
           </NStatistic>
           <NStatistic label="联网模式">
-            {{ canViewRoom || canViewConsole ? networkModeLabel : '—' }}
+            <NSkeleton v-if="showNetworkSkeleton" text :sharp="false" class="!w-16 !h-6" aria-hidden="true" />
+            <template v-else>{{ canViewRoom || canViewConsole ? networkModeLabel : '—' }}</template>
           </NStatistic>
           <NStatistic label="在线玩家">
-            <span :class="onlinePlayers?.running ? '' : 'text-muted-foreground'">
+            <NSkeleton v-if="showPlayersSkeleton" text :sharp="false" class="!w-14 !h-6" aria-hidden="true" />
+            <span v-else :class="onlinePlayers?.running ? '' : 'text-muted-foreground'">
               {{ canViewPlayers ? playerCountText : '—' }}
             </span>
           </NStatistic>
           <NStatistic label="Mod（已生效 / 总数）">
-            {{ canViewMods ? modCountText : '—' }}
-            <NTag
-              v-if="canViewMods && notReadyModCount > 0"
-              size="tiny"
-              :bordered="false"
-              type="warning"
-              class="ml-1"
-            >
-              {{ notReadyModCount }} 个未就绪
-            </NTag>
+            <NSkeleton v-if="showModsSkeleton" text :sharp="false" class="!w-14 !h-6" aria-hidden="true" />
+            <template v-else>
+              {{ canViewMods ? modCountText : '—' }}
+              <NTag
+                v-if="canViewMods && notReadyModCount > 0"
+                size="tiny"
+                :bordered="false"
+                type="warning"
+                class="ml-1"
+              >
+                {{ notReadyModCount }} 个未就绪
+              </NTag>
+            </template>
           </NStatistic>
           <NStatistic label="洞穴">
-            <NTag size="small" :bordered="false" :type="cavesText === '已开启' ? 'success' : 'default'">
+            <NSkeleton v-if="showClusterSkeleton" text :sharp="false" class="!w-14 !h-6 rounded" aria-hidden="true" />
+            <NTag v-else size="small" :bordered="false" :type="cavesText === '已开启' ? 'success' : 'default'">
               {{ canViewRoom ? cavesText : '—' }}
             </NTag>
           </NStatistic>
@@ -220,5 +271,15 @@ function goMods() {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
   gap: 16px 24px;
   font-variant-numeric: tabular-nums;
+}
+
+.overview-skeleton :deep(.n-skeleton) {
+  animation-delay: 150ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .overview-skeleton :deep(.n-skeleton) {
+    animation: none !important;
+  }
 }
 </style>

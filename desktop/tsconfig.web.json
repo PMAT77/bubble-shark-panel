@@ -20,6 +20,7 @@
     "src/shell/**/*.ts",
     "src/shell/**/*.d.ts",
     "src/shell/**/*.vue",
-    "../shared/contracts/desktop-ipc.ts"
+    "../shared/contracts/desktop-ipc.ts",
+    "../shared/desktop-release-notes.d.ts"
   ]
 }

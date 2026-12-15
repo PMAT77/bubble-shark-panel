@@ -4,6 +4,7 @@ import type {
   ClusterNetworkMode,
   ClusterSavePayload,
 } from '../../../../../shared/contracts/cluster'
+import { DEFAULT_CLUSTER_LANGUAGE } from '../../../../../shared/contracts/cluster'
 
 export interface ClusterIniFields {
   networkMode: ClusterNetworkMode
@@ -16,6 +17,7 @@ export interface ClusterIniFields {
   pauseWhenEmpty: boolean
   voteEnabled: boolean
   clusterIntention: ClusterIntention
+  clusterLanguage: string
   tickRate: number
   /** 白名单预留位；0 表示白名单未启用（DST 只在大于 0 时校验白名单） */
   whitelistSlots: number
@@ -33,6 +35,16 @@ export interface ClusterIniFields {
 
 const VALID_GAME_MODES: ClusterGameMode[] = ['survival', 'endless', 'wilderness', 'easy', 'darkandwildernes']
 const VALID_CLUSTER_INTENTIONS: ClusterIntention[] = ['cooperative', 'competitive', 'social', 'madness']
+const CLUSTER_LANGUAGE_PATTERN = /^[a-z]{2,8}(?:-[a-z0-9]{2,8})?$/i
+
+export function isValidClusterLanguage(value: string): boolean {
+  return CLUSTER_LANGUAGE_PATTERN.test(value.trim())
+}
+
+export function normalizeClusterLanguage(value: string | undefined): string {
+  const normalized = value?.trim().toLowerCase() ?? ''
+  return normalized || DEFAULT_CLUSTER_LANGUAGE
+}
 
 function parseBool(value: string | undefined, fallback: boolean): boolean {
   if (value === undefined) {
@@ -143,6 +155,17 @@ export function parseClusterIni(content: string): {
     ? rawIntention as ClusterIntention
     : 'cooperative'
 
+  const rawLanguage = getSectionValue(sections, 'NETWORK', 'cluster_language')?.trim()
+  let clusterLanguage = DEFAULT_CLUSTER_LANGUAGE
+  if (rawLanguage) {
+    if (isValidClusterLanguage(rawLanguage)) {
+      clusterLanguage = rawLanguage.toLowerCase()
+    }
+    else {
+      warnings.push(`cluster.ini 中 cluster_language (${rawLanguage}) 格式无效，已回退为 ${DEFAULT_CLUSTER_LANGUAGE}`)
+    }
+  }
+
   return {
     fields: {
       networkMode,
@@ -155,6 +178,7 @@ export function parseClusterIni(content: string): {
       pauseWhenEmpty: parseBool(getSectionValue(sections, 'GAMEPLAY', 'pause_when_empty'), true),
       voteEnabled: parseBool(getSectionValue(sections, 'GAMEPLAY', 'vote_enabled'), true),
       clusterIntention,
+      clusterLanguage,
       tickRate: parseIntField(getSectionValue(sections, 'NETWORK', 'tick_rate'), 15),
       whitelistSlots: Math.max(0, parseIntField(getSectionValue(sections, 'NETWORK', 'whitelist_slots'), 0)),
       maxSnapshots: parseIntField(getSectionValue(sections, 'MISC', 'max_snapshots'), 6),
@@ -235,6 +259,7 @@ export function buildClusterIni(fields: ClusterIniFields): string {
     `cluster_description = ${safeDescription}`,
     `cluster_password = ${safePassword}`,
     `cluster_intention = ${fields.clusterIntention}`,
+    `cluster_language = ${normalizeClusterLanguage(fields.clusterLanguage)}`,
     `lan_only_cluster = ${lan_only_cluster}`,
     `offline_cluster = ${offline_cluster}`,
     `tick_rate = ${fields.tickRate}`,
@@ -272,6 +297,9 @@ export function validateClusterFields(fields: ClusterIniFields): string[] {
   }
   if (!Number.isInteger(fields.tickRate) || fields.tickRate < 15 || fields.tickRate > 60) {
     errors.push('网络刷新率须在 15–60 之间')
+  }
+  if (!isValidClusterLanguage(fields.clusterLanguage)) {
+    errors.push('服务器语言格式无效')
   }
   if (!Number.isInteger(fields.maxSnapshots) || fields.maxSnapshots < 1) {
     errors.push('最大快照数须为正整数')
@@ -314,7 +342,7 @@ export function validateClusterFields(fields: ClusterIniFields): string[] {
  */
 export function payloadToIniFields(
   payload: Omit<ClusterSavePayload, 'instanceId' | 'restart' | 'clusterToken'>,
-  fallback?: { whitelistSlots?: number },
+  fallback?: { whitelistSlots?: number, clusterLanguage?: string },
 ): ClusterIniFields {
   return {
     networkMode: payload.networkMode,
@@ -327,6 +355,7 @@ export function payloadToIniFields(
     pauseWhenEmpty: payload.pauseWhenEmpty,
     voteEnabled: payload.voteEnabled,
     clusterIntention: payload.clusterIntention,
+    clusterLanguage: normalizeClusterLanguage(payload.clusterLanguage ?? fallback?.clusterLanguage),
     tickRate: payload.tickRate,
     whitelistSlots: payload.whitelistSlots ?? fallback?.whitelistSlots ?? 0,
     maxSnapshots: payload.maxSnapshots,
@@ -353,6 +382,7 @@ export function defaultClusterIniFields(instanceName?: string): ClusterIniFields
     pauseWhenEmpty: true,
     voteEnabled: true,
     clusterIntention: 'cooperative',
+    clusterLanguage: DEFAULT_CLUSTER_LANGUAGE,
     tickRate: 15,
     whitelistSlots: 0,
     maxSnapshots: 6,

@@ -1,6 +1,7 @@
 import { app, shell } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import type { DesktopUpdateStatus } from '@shared/contracts/desktop-ipc'
+import { simplifyGithubReleaseBody } from '@shared/desktop-release-notes'
 
 const GITHUB_RELEASES_URL = 'https://github.com/PMAT77/bubble-shark-panel/releases/latest'
 
@@ -31,6 +32,7 @@ export class DesktopUpdater {
       releaseUrl: GITHUB_RELEASES_URL,
       progressPercent: null,
       error: null,
+      releaseNotes: null,
     }
   }
 
@@ -56,11 +58,21 @@ export class DesktopUpdater {
       this.setStatus({ checking: true, error: null })
     })
     autoUpdater.on('update-available', (info) => {
+      const releaseUrl = `https://github.com/PMAT77/bubble-shark-panel/releases/tag/v${info.version}`
+      const releaseNotes = info.releaseNotes
+        ? simplifyGithubReleaseBody(
+            info.releaseNotes,
+            info.version,
+            typeof info.releaseDate === 'string' ? info.releaseDate : null,
+            releaseUrl,
+          )
+        : null
       this.setStatus({
         checking: false,
         updateAvailable: true,
         latestVersion: info.version,
-        releaseUrl: `https://github.com/PMAT77/bubble-shark-panel/releases/tag/v${info.version}`,
+        releaseUrl,
+        releaseNotes,
         error: null,
       })
     })
@@ -129,14 +141,24 @@ export class DesktopUpdater {
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`)
       }
-      const data = await response.json() as { tag_name?: string, html_url?: string }
+      const data = await response.json() as {
+        tag_name?: string
+        html_url?: string
+        body?: string
+        published_at?: string
+      }
       const latest = (data.tag_name ?? '').replace(/^v/i, '').trim() || null
+      const releaseUrl = data.html_url || GITHUB_RELEASES_URL
       const updateAvailable = Boolean(latest && latest !== this.status.currentVersion)
+      const releaseNotes = latest && data.body
+        ? simplifyGithubReleaseBody(data.body, latest, data.published_at ?? null, releaseUrl)
+        : null
       return this.setStatus({
         checking: false,
         updateAvailable,
         latestVersion: latest,
-        releaseUrl: data.html_url || GITHUB_RELEASES_URL,
+        releaseUrl,
+        releaseNotes,
       })
     }
     catch (error) {

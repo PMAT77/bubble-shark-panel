@@ -121,6 +121,10 @@ async function handleCheckForUpdates() {
     checkingUpdate.value = false
   }
 }
+
+async function handleOpenReleaseNotes() {
+  await window.bspShell.openReleaseNotes()
+}
 </script>
 
 <template>
@@ -202,6 +206,15 @@ async function handleCheckForUpdates() {
           @click="handleCheckForUpdates"
         >
           v{{ state?.version || '1.2.3' }}
+        </button>
+        <button
+          class="release-notes-btn"
+          type="button"
+          title="查看更新日志"
+          @click="handleOpenReleaseNotes"
+        >
+          更新日志
+          <span v-if="state?.hasUnreadReleaseNotes" class="release-notes-unread-dot" aria-label="有未读更新日志" />
         </button>
         <button
           class="icon-btn"
@@ -532,6 +545,37 @@ async function handleCheckForUpdates() {
   color: #f5b36b;
   font-size: 12px;
   cursor: pointer;
+}
+
+.update-badge-btn:hover {
+  background: rgba(232, 146, 58, 0.24);
+}
+
+.release-notes-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #aba095;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.release-notes-btn:hover {
+  background: #2a241f;
+  color: #f3ede6;
+}
+
+.release-notes-unread-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #e8923a;
 }
 
 .icon-btn,

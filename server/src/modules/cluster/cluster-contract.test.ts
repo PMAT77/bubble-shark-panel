@@ -42,10 +42,12 @@ describe('cluster API contracts', () => {
     assert.deepEqual(clusterSavePayloadSchema.parse({
       ...validPayload,
       clusterName: ' DST Server ',
+      clusterLanguage: ' EN ',
       restart: true,
     }), {
       ...validPayload,
       clusterName: 'DST Server',
+      clusterLanguage: 'en',
       restart: true,
     })
   })
@@ -54,6 +56,10 @@ describe('cluster API contracts', () => {
     assert.equal(clusterSavePayloadSchema.safeParse({
       ...validPayload,
       maxPlayers: 65,
+    }).success, false)
+    assert.equal(clusterSavePayloadSchema.safeParse({
+      ...validPayload,
+      clusterLanguage: '中文!',
     }).success, false)
     assert.equal(clusterSavePayloadSchema.safeParse({
       ...validPayload,

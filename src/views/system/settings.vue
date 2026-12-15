@@ -8,6 +8,7 @@ import NotifyPanel from './notify.vue'
 import OperationAuditSection from './OperationAuditSection.vue'
 import SelfCheckCard from './SelfCheckCard.vue'
 import DesktopNetworkSection from './DesktopNetworkSection.vue'
+import GlobalModBlacklistSection from './GlobalModBlacklistSection.vue'
 import SystemSettingsTabs from './SystemSettingsTabs.vue'
 import apiSystem from '@/api/modules/system'
 import { copyTextToClipboard } from '@/utils/copyToClipboard'
@@ -638,6 +639,10 @@ onMounted(async () => {
 
       <template #notify>
         <NotifyPanel />
+      </template>
+
+      <template #mod-blacklist>
+        <GlobalModBlacklistSection />
       </template>
 
       <template #audit>

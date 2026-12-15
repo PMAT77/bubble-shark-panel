@@ -74,6 +74,42 @@ export interface LocalKleiSaveCandidate {
   updatedAt: string | null
 }
 
+export type ReleaseNoteSectionKey = 'added' | 'fixed' | 'improved'
+
+export interface ReleaseNoteItem {
+  text: string
+  scope?: string | null
+}
+
+export interface ReleaseNoteVersionEntry {
+  version: string
+  date: string | null
+  summary: string
+  added: ReleaseNoteItem[]
+  fixed: ReleaseNoteItem[]
+  improved: ReleaseNoteItem[]
+  releaseUrl?: string | null
+  source: 'git' | 'changelog' | 'github' | 'fallback'
+}
+
+export interface DesktopReleaseNotesBundle {
+  generatedAt: string
+  currentVersion: string
+  versions: ReleaseNoteVersionEntry[]
+}
+
+export type DesktopReleaseNotesOpenReason = 'auto' | 'manual'
+
+export interface DesktopReleaseNotesState {
+  currentVersion: string
+  lastSeenVersion: string | null
+  hasUnread: boolean
+  currentEntry: ReleaseNoteVersionEntry | null
+  versions: ReleaseNoteVersionEntry[]
+  availableUpdate: ReleaseNoteVersionEntry | null
+  releaseUrl: string
+}
+
 export interface DesktopUpdateStatus {
   supported: boolean
   isPortable: boolean
@@ -86,6 +122,7 @@ export interface DesktopUpdateStatus {
   releaseUrl: string | null
   progressPercent: number | null
   error: string | null
+  releaseNotes?: ReleaseNoteVersionEntry | null
 }
 
 export interface DesktopPreferencesSnapshot {
@@ -121,4 +158,7 @@ export interface BspDesktopBridge {
   downloadAndInstallUpdate: () => Promise<void>
   getDesktopPreferences: () => Promise<DesktopPreferencesSnapshot>
   updateDesktopPreferences: (patch: DesktopPreferencesPatch) => Promise<DesktopPreferencesSnapshot>
+  getReleaseNotes: () => Promise<DesktopReleaseNotesState>
+  markReleaseNotesSeen: (version?: string) => Promise<DesktopReleaseNotesState>
+  onOpenReleaseNotes: (listener: (reason: DesktopReleaseNotesOpenReason) => void) => () => void
 }

@@ -24,8 +24,13 @@ import { copyTextToClipboard } from '@/utils/copyToClipboard'
 import { getDesktopBridge } from '@/utils/desktop-bridge'
 import { dstSeasonLabel } from '@/views/node/instance/instanceCommandShortcuts'
 import { isInstanceWorldReady } from '@/views/node/instance/startupPresentation'
-import type { LocalKleiSaveCandidate } from '../../../shared/contracts/desktop-ipc'
-import { DESKTOP_WORKBENCH_REFRESH_KEY, persistLastActiveInstanceId } from './desktop-preferences'
+import type { DesktopReleaseNotesState, LocalKleiSaveCandidate } from '../../../shared/contracts/desktop-ipc'
+import DesktopReleaseNotesModal from './DesktopReleaseNotesModal.vue'
+import {
+  DESKTOP_WORKBENCH_INSTANCES_KEY,
+  DESKTOP_WORKBENCH_REFRESH_KEY,
+  persistLastActiveInstanceId,
+} from './desktop-preferences'
 import {
   DESKTOP_PATHS,
   type DesktopWorldTabKey,
@@ -72,6 +77,12 @@ const firewallBusy = ref(false)
 const showDeleteModal = ref(false)
 const deleteConfirmName = ref('')
 const deletingInstance = ref(false)
+
+const releaseNotesModalOpen = ref(false)
+const releaseNotesLoading = ref(false)
+const releaseNotesState = ref<DesktopReleaseNotesState | null>(null)
+let releaseNotesAutoChecked = false
+let unsubscribeOpenReleaseNotes: (() => void) | null = null
 
 const mainScrollRef = ref<HTMLElement | null>(null)
 const { height: mainAreaHeight } = useElementSize(mainScrollRef)
@@ -290,12 +301,49 @@ async function fetchWorkbenchData(silent = false) {
   }
 }
 
+const DESKTOP_KEEP_ALIVE_COMPONENTS = ['NodeInstanceDetail']
+
 provide(DESKTOP_WORKBENCH_REFRESH_KEY, () => fetchWorkbenchData(true))
+provide(DESKTOP_WORKBENCH_INSTANCES_KEY, computed(() => instances.value))
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
+async function loadReleaseNotes(autoOpenIfUnread: boolean) {
+  if (!bridge?.getReleaseNotes) return
+  releaseNotesLoading.value = true
+  try {
+    const next = await bridge.getReleaseNotes()
+    releaseNotesState.value = next
+    if (autoOpenIfUnread && next.hasUnread && !releaseNotesAutoChecked) {
+      releaseNotesAutoChecked = true
+      releaseNotesModalOpen.value = true
+    }
+  }
+  catch {
+    // 读取失败不阻断工作台正常使用
+  }
+  finally {
+    releaseNotesLoading.value = false
+  }
+}
+
+async function handleReleaseNotesSeen() {
+  if (!releaseNotesState.value?.hasUnread || !bridge?.markReleaseNotesSeen) return
+  try {
+    releaseNotesState.value = await bridge.markReleaseNotesSeen(releaseNotesState.value.currentVersion)
+  }
+  catch {
+    // 忽略标记失败
+  }
+}
+
 onMounted(() => {
   void fetchWorkbenchData(false)
+  void loadReleaseNotes(true)
+  unsubscribeOpenReleaseNotes = bridge?.onOpenReleaseNotes?.(() => {
+    releaseNotesModalOpen.value = true
+    void loadReleaseNotes(false)
+  }) ?? null
   pollTimer = setInterval(() => {
     void fetchWorkbenchData(true)
   }, 5000)
@@ -306,6 +354,8 @@ onBeforeUnmount(() => {
     clearInterval(pollTimer)
     pollTimer = null
   }
+  unsubscribeOpenReleaseNotes?.()
+  unsubscribeOpenReleaseNotes = null
 })
 
 watch(
@@ -512,6 +562,7 @@ async function handleSaveFixedToken() {
       pauseWhenEmpty: cfg.pauseWhenEmpty,
       voteEnabled: cfg.voteEnabled,
       clusterIntention: cfg.clusterIntention,
+      clusterLanguage: cfg.clusterLanguage,
       tickRate: cfg.tickRate,
       whitelistSlots: cfg.whitelistSlots,
       maxSnapshots: cfg.maxSnapshots,
@@ -635,7 +686,7 @@ async function handleConfirmDeleteInstance() {
               <div class="flex min-w-0 items-center gap-2">
                 <span class="h-2 w-2 shrink-0 rounded-full" :class="getWorldStatusTone(item).dotClass" />
                 <span
-                  class="truncate text-xs font-medium"
+                  class="truncate text-xs font-medium dst-emoji-text"
                   :class="isWorldRoute && item.id === activeInstanceId ? 'text-[#F8D0A3]' : 'text-[#E5DCD2]'"
                 >
                   {{ item.name }}
@@ -691,7 +742,7 @@ async function handleConfirmDeleteInstance() {
         <div class="flex flex-wrap items-center justify-between gap-3 pb-3">
           <div class="min-w-0">
             <div class="flex flex-wrap items-center gap-2.5">
-              <h2 class="m-0 max-w-md truncate text-lg font-semibold text-[#FAF4EE]">
+              <h2 class="m-0 max-w-md truncate text-lg font-semibold text-[#FAF4EE] dst-emoji-text">
                 {{ activeInstance.name }}
               </h2>
               <span
@@ -766,7 +817,9 @@ async function handleConfirmDeleteInstance() {
         :style="contentHeightVars"
       >
         <RouterView v-slot="{ Component, route: childRoute }">
-          <Component :is="Component" :key="resolveRouterViewKey(childRoute)" />
+          <KeepAlive :include="DESKTOP_KEEP_ALIVE_COMPONENTS" :max="6">
+            <Component :is="Component" :key="resolveRouterViewKey(childRoute)" />
+          </KeepAlive>
         </RouterView>
       </div>
 
@@ -793,7 +846,7 @@ async function handleConfirmDeleteInstance() {
         <div v-else class="max-h-80 space-y-2 overflow-y-auto">
           <div v-for="save in localSaves" :key="save.id" class="flex items-center justify-between gap-3 rounded border border-[#322B24] p-2.5">
             <div class="min-w-0">
-              <div class="truncate text-sm font-medium">
+              <div class="truncate text-sm font-medium dst-emoji-text">
                 {{ save.clusterName || save.clusterDirName }}
               </div>
               <div class="truncate text-xs text-[#9E9184]">
@@ -878,6 +931,13 @@ async function handleConfirmDeleteInstance() {
         </div>
       </div>
     </NModal>
+
+    <DesktopReleaseNotesModal
+      v-model:show="releaseNotesModalOpen"
+      :state="releaseNotesState"
+      :loading="releaseNotesLoading"
+      @seen="handleReleaseNotesSeen"
+    />
   </div>
 </template>
 

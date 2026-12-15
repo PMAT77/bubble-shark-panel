@@ -1,9 +1,11 @@
 import type { FastifyInstance } from 'fastify'
 import type { Readable } from 'node:stream'
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import { modImportCommitSchema, modInstanceParamsSchema, type ModItemDto } from '../../../../shared/contracts/mod'
 import { authorizeInstance } from '../system/auth'
 import { resolveLocalDstInstance } from '../../shared/dst/local-dst-instance'
 import { businessError, success } from '../../shared/http/response'
+import { ModBlacklistedError } from './mod-blacklist-service'
 import { commitLocalMods, discardLocalMod, inspectLocalMod, modImportLimits } from './mod-import-service'
 
 export function registerModImportRoutes(app: FastifyInstance, buildDto: (instanceId: string, workshopId: string) => Promise<ModItemDto | null>): void {
@@ -49,7 +51,14 @@ export function registerModImportRoutes(app: FastifyInstance, buildDto: (instanc
       return success({ saved: result.summary.installed > 0, riskTip, results: result.results, mods,
         summary: result.summary, retryBlocked: result.retryBlocked, error: result.error }, request)
     }
-    catch (error) { return businessError(error instanceof Error ? error.message : 'Mod 导入失败', request) }
+    catch (error) {
+      if (error instanceof ModBlacklistedError) {
+        return businessError(error.message, request, ErrorCode.MOD_BLACKLISTED, {
+          blacklistedWorkshopIds: error.blacklistedWorkshopIds,
+        })
+      }
+      return businessError(error instanceof Error ? error.message : 'Mod 导入失败', request)
+    }
   })
   app.delete('/app/instances/:instanceId/mods/import/:importId', async (request) => {
     const params = request.params as { instanceId: string, importId: string }

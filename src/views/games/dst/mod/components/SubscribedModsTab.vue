@@ -121,8 +121,10 @@ function enabledProps(row: ModItemDto) {
     name: row.name,
     ready: row.installStatus === 'ready',
     enabled: row.enabled,
-    disabled: !props.hasSelectedInstance || props.isPendingWorkshop(row.workshopId) || props.unsubscribingIds.has(row.workshopId),
+    disabled: !props.hasSelectedInstance || props.isPendingWorkshop(row.workshopId) || props.unsubscribingIds.has(row.workshopId) || Boolean(row.blacklisted),
     loading: props.unsubscribingIds.has(row.workshopId),
+    blacklisted: row.blacklisted,
+    blacklistReason: row.blacklistReason,
     onToggle: () => emit('toggleMod', row),
   }
 }
@@ -136,6 +138,7 @@ function actionsProps(row: ModItemDto) {
     unsubscribing: props.unsubscribingIds.has(row.workshopId),
     updatable: props.isModUpdatable(row),
     redownloadable: props.canRedownloadMod(row),
+    blacklisted: row.blacklisted,
     onRetry: () => emit('retryMod', row),
     onUpdate: () => emit('updateMod', row),
     onConfigure: () => emit('configureMod', row),
@@ -171,6 +174,7 @@ const columns: DataTableColumns<ModItemDto> = [
       h('div', { class: 'min-w-0 space-y-1' }, [
         h('span', { class: 'block break-words font-medium' }, row.name),
         ...(!isModNameIdentified(row) ? [h(NTag, { size: 'tiny', bordered: false, type: 'warning' }, { default: () => '未识别名称' })] : []),
+        ...(row.blacklisted ? [h(NTag, { size: 'tiny', bordered: false, type: 'error', title: row.blacklistReason ? `禁用原因：${row.blacklistReason}` : '全局黑名单已禁用' }, { default: () => row.blacklistReason ? `全局禁用：${row.blacklistReason}` : '全局禁用' })] : []),
         h('span', { class: 'block text-xs text-muted-foreground font-mono' }, `ID ${row.workshopId}`),
         ...(row.rating != null ? [renderModRating(row.rating)] : []),
       ]),
@@ -310,6 +314,9 @@ const columns: DataTableColumns<ModItemDto> = [
             <div class="min-w-0 flex-1">
               <h2 class="break-words text-sm font-medium">{{ mod.name }}</h2>
               <NTag v-if="!isModNameIdentified(mod)" size="tiny" :bordered="false" type="warning">未识别名称</NTag>
+              <NTag v-if="mod.blacklisted" size="tiny" :bordered="false" type="error" :title="mod.blacklistReason || '全局黑名单已禁用'">
+                {{ mod.blacklistReason ? `全局禁用：${mod.blacklistReason}` : '全局禁用' }}
+              </NTag>
               <p class="mt-1 break-all font-mono text-xs text-muted-foreground">ID {{ mod.workshopId }}</p>
               <NRate v-if="mod.rating != null" class="mt-1" readonly allow-half size="small" :value="mod.rating" />
             </div>

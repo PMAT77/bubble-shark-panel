@@ -14,8 +14,9 @@ import type {
 } from '@/api/modules/mod'
 import type { InstanceSummaryItem } from '@/api/modules/instance'
 import { useDebounceFn, useElementSize } from '@vueuse/core'
-import { NAlert, NButton, NSelect, NTabPane, NTabs, useDialog, useMessage, useNotification } from 'naive-ui'
+import { NAlert, NButton, NDrawer, NDrawerContent, NSelect, NTabPane, NTabs, useDialog, useMessage, useNotification } from 'naive-ui'
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import GlobalModBlacklistSection from '@/views/system/GlobalModBlacklistSection.vue'
 import apiInstance from '@/api/modules/instance'
 import apiMod from '@/api/modules/mod'
 import { isInstallableGameInstance } from '@/composables/useGameInstance'
@@ -85,6 +86,8 @@ const batchUpdating = ref(false)
 const queueActionPending = ref(false)
 const configModalShow = ref(false)
 const localImportShow = ref(false)
+const blacklistDrawerShow = ref(false)
+const blacklistedInstalledMods = computed(() => installedMods.value.filter(mod => mod.blacklisted))
 let listRequest = 0
 let pageActive = true
 const modInstanceStatus = ref('')
@@ -323,6 +326,8 @@ function mergeSteamRowsWithInstalled(
       subscribeStatus: local.installStatus,
       installed: local.installStatus === 'ready',
       pendingDownload: isPending,
+      blacklisted: local.blacklisted ?? item.blacklisted,
+      blacklistReason: local.blacklistReason ?? item.blacklistReason,
     }
   })
 }
@@ -717,6 +722,14 @@ async function unsubscribeMod(workshopId: string) {
   }
 }
 
+async function onBlacklistChanged() {
+  if (!selectedInstanceId.value) return
+  await Promise.all([
+    loadInstalledMods(),
+    activeTab.value === 'market' ? loadSteamMods(false, true) : Promise.resolve(),
+  ])
+}
+
 async function subscribeManualWorkshop(workshopId: string) {
   if (manualSubscribing.value) return
   const action = actionScope.capture()
@@ -868,6 +881,14 @@ onBeforeUnmount(() => {
             @subscribe="subscribeManualWorkshop"
             @open-local-import="localImportShow = true"
           />
+          <NButton
+            v-if="hasPermission('mod:read') || hasPermission('settings:read')"
+            size="small"
+            secondary
+            @click="blacklistDrawerShow = true"
+          >
+            全局黑名单
+          </NButton>
         </div>
       </template>
 
@@ -879,6 +900,9 @@ onBeforeUnmount(() => {
       >
         前往实例管理
       </NButton>
+      <NAlert v-if="blacklistedInstalledMods.length > 0" type="error" :bordered="false" class="mb-3">
+        当前实例中有 {{ blacklistedInstalledMods.length }} 个已订阅 Mod 命中全局黑名单，无法启用或更新。
+      </NAlert>
       <NAlert v-if="riskTipBanner" type="warning" class="mb-3" closable @close="riskTipBanner = null">
         {{ riskTipBanner }}
       </NAlert>
@@ -988,6 +1012,11 @@ onBeforeUnmount(() => {
         :existing-ids="installedMods.map(mod => mod.workshopId)"
         @imported="loadInstalledMods"
       />
+      <NDrawer v-model:show="blacklistDrawerShow" :width="isMobileMode ? '100%' : 720" placement="right">
+        <NDrawerContent title="全局禁用 Mod 黑名单" closable>
+          <GlobalModBlacklistSection v-if="blacklistDrawerShow" compact @changed="onBlacklistChanged" />
+        </NDrawerContent>
+      </NDrawer>
     </FaPageMain>
   </div>
 </template>

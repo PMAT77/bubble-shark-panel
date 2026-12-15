@@ -37,6 +37,9 @@ export interface DesktopConfig {
   remoteWorkspaces: RemoteWorkspaceEntry[]
   trustedCerts: Record<string, TrustedCertificateRecord>
   windowBounds?: WindowBoundsConfig
+  lastSeenVersion?: string
+  pendingReleaseNotesVersion?: string | null
+  dismissedReleaseNotesVersion?: string | null
 }
 
 export interface DesktopNetworkConfig {
@@ -65,6 +68,7 @@ export interface ShellStateSnapshot {
   runningInstanceCount: number
   runningInstances: DesktopRunningInstanceInfo[]
   updateStatus: DesktopUpdateStatus
+  hasUnreadReleaseNotes: boolean
   trayPromptPendingCert: PendingCertificatePrompt | null
 }
 
@@ -88,6 +92,7 @@ export interface BspShellBridge {
   restartBackend: () => Promise<{ ok: boolean, port?: number, error?: string }>
   checkForUpdates: () => Promise<DesktopUpdateStatus>
   installUpdate: () => Promise<void>
+  openReleaseNotes: () => Promise<void>
   setOverlayOpen: (open: boolean) => Promise<void>
   respondCertificatePrompt: (requestId: string, trust: boolean) => Promise<void>
   minimizeWindow: () => Promise<void>

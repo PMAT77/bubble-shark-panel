@@ -10,6 +10,7 @@ export interface TrayControllerOptions {
   onStopInstance: (instanceId: string) => void
   onOpenDataRoot: () => void
   onCheckUpdate: () => void
+  onOpenReleaseNotes: () => void
   onQuitRequested: () => void
 }
 
@@ -135,6 +136,10 @@ export class DesktopTrayController {
       {
         label: '检查桌面端更新',
         click: () => this.options.onCheckUpdate(),
+      },
+      {
+        label: '查看更新日志',
+        click: () => this.options.onOpenReleaseNotes(),
       },
       { type: 'separator' },
       {

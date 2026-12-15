@@ -1,7 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { reactive } from 'vue'
+import { defineComponent, h, inject, onActivated, onDeactivated, onMounted, reactive } from 'vue'
 import DesktopWorkbenchLayout from '../DesktopWorkbenchLayout.vue'
+import { DESKTOP_WORKBENCH_INSTANCES_KEY } from '../desktop-preferences'
 import { DESKTOP_PATHS, DESKTOP_ROUTE_NAMES } from '../desktop-routes'
 
 const {
@@ -200,6 +201,17 @@ describe('DesktopWorkbenchLayout.vue', () => {
       downloadAndInstallUpdate: vi.fn(),
       getDesktopPreferences: vi.fn(),
       updateDesktopPreferences: updateDesktopPreferencesMock,
+      getReleaseNotes: vi.fn().mockResolvedValue({
+        currentVersion: '1.2.3',
+        lastSeenVersion: '1.2.3',
+        hasUnread: false,
+        currentEntry: null,
+        versions: [],
+        availableUpdate: null,
+        releaseUrl: 'https://github.com/PMAT77/bubble-shark-panel/releases/tag/v1.2.3',
+      }),
+      markReleaseNotesSeen: vi.fn(),
+      onOpenReleaseNotes: vi.fn(() => () => {}),
     }
   })
 
@@ -248,5 +260,78 @@ describe('DesktopWorkbenchLayout.vue', () => {
 
     expect(wrapper.text()).toContain('我的世界 (2)')
     expect(wrapper.find('nav[aria-label="世界工作台页签"]').exists()).toBe(false)
+  })
+
+  it('provides read-only workbench instances snapshot and preserves NodeInstanceDetail via KeepAlive across tab switches', async () => {
+    let mountedOverviewCount = 0
+    let activatedOverviewCount = 0
+    let deactivatedOverviewCount = 0
+    let readInjectedNames = (): string[] => []
+
+    const MockOverviewPage = defineComponent({
+      name: 'NodeInstanceDetail',
+      setup() {
+        const workbenchInstances = inject(DESKTOP_WORKBENCH_INSTANCES_KEY, null)
+        readInjectedNames = () => workbenchInstances?.value.map(item => item.name) ?? []
+        onMounted(() => {
+          mountedOverviewCount += 1
+        })
+        onActivated(() => {
+          activatedOverviewCount += 1
+        })
+        onDeactivated(() => {
+          deactivatedOverviewCount += 1
+        })
+        return () => h('div', { 'data-testid': 'mock-overview' }, workbenchInstances?.value.map(item => item.name).join(',') ?? '')
+      },
+    })
+
+    const MockRoomPage = defineComponent({
+      name: 'MockRoomSettings',
+      setup() {
+        return () => h('div', { 'data-testid': 'mock-room' }, 'room-page')
+      },
+    })
+
+    const RouterViewStub = defineComponent({
+      name: 'RouterView',
+      setup(_, { slots }) {
+        return () => slots.default?.({
+          Component: reactiveRoute.name === DESKTOP_ROUTE_NAMES.worldOverview ? MockOverviewPage : MockRoomPage,
+          route: reactiveRoute,
+        })
+      },
+    })
+
+    const wrapper = mount(DesktopWorkbenchLayout, {
+      global: {
+        stubs: {
+          FaIcon: true,
+          RouterView: RouterViewStub,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(mountedOverviewCount).toBe(1)
+    expect(activatedOverviewCount).toBe(1)
+    expect(readInjectedNames()).toEqual(['主世界档', '测试档二'])
+    expect(wrapper.find('[data-testid="mock-overview"]').text()).toContain('主世界档')
+
+    // 切到房间设置，再切回概览：NodeInstanceDetail 走 KeepAlive 激活而不是重新挂载
+    reactiveRoute.path = '/desktop/world/inst-1/room'
+    reactiveRoute.name = DESKTOP_ROUTE_NAMES.worldRoom
+    await flushPromises()
+
+    expect(deactivatedOverviewCount).toBe(1)
+    expect(wrapper.find('[data-testid="mock-room"]').exists()).toBe(true)
+
+    reactiveRoute.path = '/desktop/world/inst-1/overview'
+    reactiveRoute.name = DESKTOP_ROUTE_NAMES.worldOverview
+    await flushPromises()
+
+    expect(mountedOverviewCount).toBe(1)
+    expect(activatedOverviewCount).toBe(2)
+    expect(wrapper.find('[data-testid="mock-overview"]').exists()).toBe(true)
   })
 })

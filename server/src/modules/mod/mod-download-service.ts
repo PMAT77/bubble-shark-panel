@@ -9,6 +9,7 @@ import { cancelSteamcmdInstallContainer } from '../../infra/container/steamcmd-r
 import { resolveDstSteamWorkshopModDir } from '../../infra/game-adapter/dst/constants'
 import { readLocalModInfo, resolveModDisplayName } from '../../infra/game-adapter/dst/mod-config'
 import { resolveLocalModContentVersion } from '../../infra/game-adapter/dst/mod-content-version'
+import { getBlacklistLookupMapSafe } from './mod-blacklist-service'
 import { downloadDstWorkshopMods, isDstWorkshopModPresent } from '../../infra/game-adapter/dst/mod-download'
 import { readModDependencies, readModDependencyMap, writeModDependencyMap } from '../../infra/game-adapter/dst/mod-service'
 import { observeSteamAccess } from '../../infra/game-adapter/dst/steam-access-observation'
@@ -319,8 +320,19 @@ async function markBatchReady(
     finishJobRecord(state.instanceId, workshopId, 'success', null)
 
     if (mod?.downloadIntent) {
-      for (const dependencyId of readModDependencies(state.installPath, workshopId, dependencyMap)) {
+      const dependencies = readModDependencies(state.installPath, workshopId, dependencyMap)
+      const blacklistMap = dependencies.length > 0
+        ? await modDownloadRuntime.getGlobalModBlacklistMap(dependencies)
+        : new Map()
+      for (const dependencyId of dependencies) {
         if (dependencyId === workshopId) continue
+        if (blacklistMap.has(dependencyId)) {
+          state.warnings = uniqueWarnings([
+            ...state.warnings,
+            `Mod ${workshopId} 的依赖 ${dependencyId} 已被全局禁用，已跳过自动补全`,
+          ])
+          continue
+        }
         const existing = await modDownloadRuntime.getInstanceModByWorkshopId(state.instanceId, dependencyId)
         if (existing?.installStatus === 'ready' || state.active.some(item => item.workshopId === dependencyId)) continue
         await upsertPendingModRecord({
@@ -817,12 +829,14 @@ export function setModDownloadDbHooksForTest(hooks: {
   upsertInstanceMod?: typeof upsertInstanceMod
   updateInstanceModByWorkshopId?: typeof updateInstanceModByWorkshopId
   fetchWorkshopModMetadata?: typeof fetchWorkshopModMetadata
+  getGlobalModBlacklistMap?: typeof getBlacklistLookupMapSafe
 }) {
   if (hooks.listInstanceMods) modDownloadRuntime.listInstanceMods = hooks.listInstanceMods
   if (hooks.getInstanceModByWorkshopId) modDownloadRuntime.getInstanceModByWorkshopId = hooks.getInstanceModByWorkshopId
   if (hooks.upsertInstanceMod) modDownloadRuntime.upsertInstanceMod = hooks.upsertInstanceMod
   if (hooks.updateInstanceModByWorkshopId) modDownloadRuntime.updateInstanceModByWorkshopId = hooks.updateInstanceModByWorkshopId
   if (hooks.fetchWorkshopModMetadata) modDownloadRuntime.fetchWorkshopModMetadata = hooks.fetchWorkshopModMetadata
+  if (hooks.getGlobalModBlacklistMap) modDownloadRuntime.getGlobalModBlacklistMap = hooks.getGlobalModBlacklistMap
 }
 
 export function resetModDownloadDbHooksForTest() {
@@ -831,4 +845,5 @@ export function resetModDownloadDbHooksForTest() {
   modDownloadRuntime.upsertInstanceMod = upsertInstanceMod
   modDownloadRuntime.updateInstanceModByWorkshopId = updateInstanceModByWorkshopId
   modDownloadRuntime.fetchWorkshopModMetadata = fetchWorkshopModMetadata
+  modDownloadRuntime.getGlobalModBlacklistMap = getBlacklistLookupMapSafe
 }

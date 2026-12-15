@@ -22,7 +22,9 @@ import {
   getInstanceModByWorkshopId,
   listInstanceMods,
   updateInstanceModByWorkshopId,
+  type DbGlobalModBlacklistEntry,
 } from '../../shared/db/index'
+import { getBlacklistLookupMapSafe } from './mod-blacklist-service'
 import { authorizeInstance } from '../system/auth'
 import { getModDownloadQueueSnapshot, listModInstallJobs } from './mod-download-service'
 import type { ModReadinessResult } from './mod-readiness-service'
@@ -205,12 +207,14 @@ function toDto(
   dependencyMap: Record<string, string[]>,
   installedIds: Set<string>,
   ratingMap: Map<string, number | null>,
+  blacklistMap: Map<string, DbGlobalModBlacklistEntry> = new Map(),
 ): ModItemDto {
   const dependencyIds = dependencyMap[mod.workshopId] ?? []
   const missingDependencyIds = dependencyIds.filter(id => !installedIds.has(id))
   const dependentModIds = Object.entries(dependencyMap)
     .filter(([workshopId, dependencies]) => workshopId !== mod.workshopId && dependencies.includes(mod.workshopId))
     .map(([workshopId]) => workshopId)
+  const blacklistEntry = blacklistMap.get(mod.workshopId)
   return {
     id: mod.id,
     workshopId: mod.workshopId,
@@ -230,6 +234,8 @@ function toDto(
     dependencyIds,
     missingDependencyIds,
     dependentModIds,
+    blacklisted: Boolean(blacklistEntry),
+    blacklistReason: blacklistEntry?.reason ?? null,
     createdAt: mod.createdAt,
     updatedAt: mod.updatedAt,
   }
@@ -322,12 +328,13 @@ export async function buildModListPayload(
   const ratingMap = options?.enrichRatings
     ? await fetchWorkshopRatings(mods.map(item => item.workshopId))
     : new Map<string, number | null>(mods.map(item => [item.workshopId, null]))
+  const blacklistMap = await getBlacklistLookupMapSafe(mods.map(item => item.workshopId))
   return {
     instanceId,
     instanceName: instance.name,
     instanceStatus: instance.status,
     riskTip: getRuntimeRiskTip(instance.status),
-    mods: mods.map(item => toDto(item, dependencyMap, installedIds, ratingMap)),
+    mods: mods.map(item => toDto(item, dependencyMap, installedIds, ratingMap, blacklistMap)),
     activeInstallJobs: buildActiveInstallJobs(instanceId, mods),
   }
 }
@@ -347,7 +354,8 @@ export async function buildLightweightModDto(instanceId: string, workshopId: str
   const installedIds = new Set(
     readyMods.filter(item => item.installStatus === 'ready').map(item => item.workshopId),
   )
-  return toDto(mod, dependencyMap, installedIds, new Map([[mod.workshopId, null]]))
+  const blacklistMap = await getBlacklistLookupMapSafe([mod.workshopId])
+  return toDto(mod, dependencyMap, installedIds, new Map([[mod.workshopId, null]]), blacklistMap)
 }
 
 export async function enrichInstallJobDto(instanceId: string, job: ModInstallJobDto): Promise<ModInstallJobDto> {

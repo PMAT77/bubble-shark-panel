@@ -21,6 +21,7 @@ import {
   upsertInstanceMod,
 } from '../../shared/db/index'
 import { MISSING_MOD_CONTENT_ERROR } from './mod-readiness-service'
+import { getBlacklistLookupMapSafe } from './mod-blacklist-service'
 
 export interface ModDownloadJobInput {
   instanceId: string
@@ -101,6 +102,7 @@ export const modDownloadRuntime = {
   upsertInstanceMod: upsertInstanceMod as typeof upsertInstanceMod,
   updateInstanceModByWorkshopId: updateInstanceModByWorkshopId as typeof updateInstanceModByWorkshopId,
   fetchWorkshopModMetadata: fetchWorkshopModMetadata as typeof fetchWorkshopModMetadata,
+  getGlobalModBlacklistMap: getBlacklistLookupMapSafe as typeof getBlacklistLookupMapSafe,
 }
 
 export function readPositiveIntEnv(key: string, fallback: number): number {

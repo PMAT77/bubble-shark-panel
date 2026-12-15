@@ -1,3 +1,5 @@
+@import './dst-emoji.css';
+
 /* 页面布局 CSS 变量 */
 :root {
   color-scheme: light;

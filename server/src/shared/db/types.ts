@@ -37,6 +37,15 @@ export interface DbSystemSteamcmdConfig {
   installRoot: string
 }
 
+export interface DbGlobalModBlacklistEntry {
+  workshopId: string
+  modName: string | null
+  reason: string
+  createdBy: string
+  createdAt: string
+  updatedAt: string
+}
+
 export interface DbSystemBackupSettings {
   /** 每实例存档备份保留上限（含自动钩子备份，0 = 不限制） */
   perInstanceRetention: number

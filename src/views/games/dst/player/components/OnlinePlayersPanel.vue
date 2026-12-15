@@ -122,7 +122,7 @@ function displayId(player: PlayerOnlineEntry): string {
               class="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2"
             >
               <div class="min-w-0">
-                <p class="text-sm truncate">
+                <p class="text-sm truncate dst-emoji-text">
                   {{ displayName(player) }}
                   <NTag v-if="!player.kleiAccount" size="tiny" :bordered="false" class="ml-1">
                     临时身份

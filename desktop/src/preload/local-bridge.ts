@@ -1,5 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { BspDesktopBridge, DesktopPreferencesPatch } from '@shared/contracts/desktop-ipc'
+import type {
+  BspDesktopBridge,
+  DesktopPreferencesPatch,
+  DesktopReleaseNotesOpenReason,
+} from '@shared/contracts/desktop-ipc'
 
 const meta = (ipcRenderer.sendSync('bsp-desktop:get-meta-sync') as { version: string, isPortable: boolean } | null)
   ?? { version: '1.2.3', isPortable: false }
@@ -22,6 +26,17 @@ const desktopBridge: BspDesktopBridge = {
   downloadAndInstallUpdate: () => ipcRenderer.invoke('bsp-desktop:install-update'),
   getDesktopPreferences: () => ipcRenderer.invoke('bsp-desktop:get-preferences'),
   updateDesktopPreferences: (patch: DesktopPreferencesPatch) => ipcRenderer.invoke('bsp-desktop:update-preferences', patch),
+  getReleaseNotes: () => ipcRenderer.invoke('bsp-desktop:get-release-notes'),
+  markReleaseNotesSeen: (version?: string) => ipcRenderer.invoke('bsp-desktop:mark-release-notes-seen', version),
+  onOpenReleaseNotes: (listener: (reason: DesktopReleaseNotesOpenReason) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, reason: DesktopReleaseNotesOpenReason) => {
+      listener(reason)
+    }
+    ipcRenderer.on('bsp-desktop:open-release-notes', handler)
+    return () => {
+      ipcRenderer.removeListener('bsp-desktop:open-release-notes', handler)
+    }
+  },
 }
 
 contextBridge.exposeInMainWorld('bspDesktop', desktopBridge)

@@ -310,6 +310,14 @@ export class WorkspaceManager {
     return this.remoteViews.get(this.activeWorkspaceId) ?? this.localView
   }
 
+  sendToLocalView(channel: string, ...args: unknown[]): boolean {
+    if (!this.localView || this.localView.webContents.isDestroyed()) {
+      return false
+    }
+    this.localView.webContents.send(channel, ...args)
+    return true
+  }
+
   private updateViewVisibility(): void {
     const active = this.getActiveView()
     if (this.localView) {

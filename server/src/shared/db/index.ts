@@ -37,6 +37,7 @@ export * from './backup-repository'
 export * from './schedule-repository'
 export * from './notify-repository'
 export * from './player-profile-repository'
+export * from './mod-blacklist-repository'
 
 interface DbUserRow {
   id: string

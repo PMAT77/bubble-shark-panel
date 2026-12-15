@@ -20,12 +20,17 @@ const percent = ref(0)
 const error = ref('')
 const fileName = ref('')
 const maxBytes = ref(256 * 1024 ** 2)
+const remoteBlacklistMap = ref<Record<string, string>>({})
 let controller: AbortController | null = null
 let previewInstance = ''
 const resultById = computed(() => new Map(results.value.map(item => [item.itemId, item])))
 const pendingRows = computed(() => rows.value.filter(item => resultById.value.get(item.itemId)?.status !== 'installed'))
 const existingCount = computed(() => pendingRows.value.filter(item => props.existingIds.includes(item.workshopId.trim())).length)
-const idErrors = computed(() => validateModImportIds(rows.value, preview.value?.reservedWorkshopIds ?? []))
+const mergedBlacklistedIds = computed(() => ({
+  ...remoteBlacklistMap.value,
+  ...preview.value?.blacklistedWorkshopIds,
+}))
+const idErrors = computed(() => validateModImportIds(rows.value, preview.value?.reservedWorkshopIds ?? [], mergedBlacklistedIds.value))
 const summary = computed(() => ({
   installed: results.value.filter(item => item.status === 'installed').length,
   failed: results.value.filter(item => item.status === 'failed').length,
@@ -111,7 +116,18 @@ watch(() => [props.show, props.instanceId] as const, async ([show]) => {
   overwrite.value = false
   const instanceId = props.instanceId
   try {
-    const limits = await apiMod.getImportLimits(instanceId)
+    const [limits] = await Promise.all([
+      apiMod.getImportLimits(instanceId),
+      hasPermission('mod:read') || hasPermission('settings:read')
+        ? apiMod.getGlobalModBlacklist()
+            .then((res) => {
+              if (props.show && instanceId === props.instanceId) {
+                remoteBlacklistMap.value = Object.fromEntries(res.data.items.map(item => [item.workshopId, item.reason]))
+              }
+            })
+            .catch(() => {})
+        : Promise.resolve(),
+    ])
     if (props.show && instanceId === props.instanceId) maxBytes.value = limits.data.maxArchiveBytes
   }
   catch (value) { error.value = errorMessage(value) }

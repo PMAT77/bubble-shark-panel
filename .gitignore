@@ -90,3 +90,4 @@ coverage/
 
 # DSH 本地工作目录（验证产物与临时文件）
 .agent/
+desktop/resources/release-notes.json

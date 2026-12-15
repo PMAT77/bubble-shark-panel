@@ -105,7 +105,7 @@ it('the real Mod page defers Steam, deduplicates loads, presents failures inline
         let contents
         if (args.path === 'naive-ui') contents = `import {h,inject,provide,toRef} from 'vue';
           const box={setup:(_p,{slots,attrs})=>()=>h('div',attrs,slots.default?.()??slots.empty?.()??[])};
-          export {box as NAlert,box as NButton,box as NDropdown,box as NCard,box as NDataTable,box as NEmpty,box as NImage,box as NInput,box as NPagination,box as NRate,box as NSelect,box as NTag,box as NTooltip};
+          export {box as NAlert,box as NButton,box as NDrawer,box as NDrawerContent,box as NDropdown,box as NCard,box as NDataTable,box as NEmpty,box as NImage,box as NInput,box as NPagination,box as NRate,box as NSelect,box as NTag,box as NTooltip};
           export const NPopover={setup:(_p,{slots})=>()=>h('div',null,[slots.trigger?.(),slots.default?.()])};
           export const NSwitch={props:['value','disabled'],emits:['update:value'],setup:(p,{emit,attrs})=>()=>h('button',{...attrs,disabled:p.disabled,onClick:()=>emit('update:value',!p.value)},p.value?'启用':'停用')};
           export const NCheckbox={inheritAttrs:false,props:['checked'],emits:['update:checked'],setup:(p,{emit,attrs,slots})=>()=>h('label',null,[h('input',{...attrs,type:'checkbox',checked:p.checked,onChange:e=>emit('update:checked',e.target.checked)}),slots.default?.()])};

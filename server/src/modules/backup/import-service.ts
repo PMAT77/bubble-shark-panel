@@ -37,6 +37,7 @@ import { findDstServerBinary } from '../../infra/game-adapter/dst/cluster-config
 import { normalizeDirectoryPath } from '../../infra/filesystem-browse'
 import { replaceDirectory } from '../../infra/backup/archive'
 import { LOCAL_NODE_ID } from '../../shared/dst/local-dst-instance'
+import { getBlacklistLookupMapSafe } from '../mod/mod-blacklist-service'
 import {
   deleteInstanceModsByInstanceId,
   getGameInstanceById,
@@ -396,28 +397,34 @@ async function syncImportedModsToDb(options: {
   instanceId: string
   installPath: string
   clusterRoot: string
-}): Promise<{ modCount: number, missingWorkshopContent: string[], modSyncOk: boolean }> {
+}): Promise<{ modCount: number, missingWorkshopContent: string[], blacklistedWorkshopIds: string[], modSyncOk: boolean }> {
   const { app, instanceId, installPath, clusterRoot } = options
   const entries = readSourceModEntries(clusterRoot)
   const missingWorkshopContent: string[] = []
+  const blacklistedWorkshopIds: string[] = []
   try {
+    const blacklistMap = await getBlacklistLookupMapSafe(entries.map(entry => entry.workshopId))
     // 导入是整个替换库里的 Mod 清单：先按旧清单收掉 mods/workshop-<id> 接入，
     // 否则被换掉的那些 Mod 会留下链接、继续被 DST 当成仍订阅的 Mod 加载
     const previousMods = await listInstanceMods(instanceId)
     await deleteInstanceModsByInstanceId(instanceId)
     removeDstLegacyModLinks(installPath, previousMods.map(mod => mod.workshopId))
     for (const [index, entry] of entries.entries()) {
+      const blacklisted = blacklistMap.has(entry.workshopId)
+      if (blacklisted && entry.enabled) {
+        blacklistedWorkshopIds.push(entry.workshopId)
+      }
       // 源档 modoverrides.lua 只有创意工坊 ID，内容在不在本机必须按磁盘判定：
       // 把没下载的记成「已就绪」会让面板显示全部开启、游戏里却只加载出有文件的那几个。
       const contentPresent = isDstWorkshopModPresent(installPath, entry.workshopId)
-      if (!contentPresent) {
+      if (!contentPresent && !blacklisted) {
         missingWorkshopContent.push(entry.workshopId)
       }
       await upsertInstanceMod({
         instanceId,
         workshopId: entry.workshopId,
         name: `workshop-${entry.workshopId}`,
-        enabled: entry.enabled,
+        enabled: blacklisted ? false : entry.enabled,
         loadOrder: index,
         installStatus: contentPresent ? 'ready' : 'pending',
         installError: contentPresent ? null : MISSING_MOD_CONTENT_ERROR,
@@ -425,11 +432,11 @@ async function syncImportedModsToDb(options: {
         config: JSON.stringify(entry.configurationOptions),
       })
     }
-    return { modCount: entries.length, missingWorkshopContent, modSyncOk: true }
+    return { modCount: entries.length, missingWorkshopContent, blacklistedWorkshopIds, modSyncOk: true }
   }
   catch (error) {
     app?.log.warn({ instanceId, error }, '导入后 Mod 入库失败，请到 Mod 页面手动核对')
-    return { modCount: entries.length, missingWorkshopContent, modSyncOk: false }
+    return { modCount: entries.length, missingWorkshopContent, blacklistedWorkshopIds, modSyncOk: false }
   }
 }
 
@@ -674,6 +681,9 @@ async function importSaveToInstanceLocked(options: ImportSaveToInstanceOptions):
     }
     if (modSync.missingWorkshopContent.length > 0) {
       warnings.push(`${modSync.missingWorkshopContent.length} 个 Mod 文件尚未准备好，请在「Mod 管理 → 已订阅」处理缺失 Mod`)
+    }
+    if (modSync.blacklistedWorkshopIds.length > 0) {
+      warnings.push(`${modSync.blacklistedWorkshopIds.length} 个 Mod 命中全局黑名单，已自动保持禁用（${modSync.blacklistedWorkshopIds.join(', ')}）`)
     }
     if (modSync.modSyncOk) {
       try {

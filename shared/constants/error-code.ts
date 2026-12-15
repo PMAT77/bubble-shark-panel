@@ -33,6 +33,8 @@ export const ErrorCode = {
   BACKUP_IMPORT_FAILED: 'BACKUP_IMPORT_FAILED',
   /** DST 房间集群令牌缺失、格式非法或已被 Klei 拒绝 */
   DST_CLUSTER_TOKEN_INVALID: 'DST_CLUSTER_TOKEN_INVALID',
+  /** 目标 Mod 已被加入全局禁用黑名单 */
+  MOD_BLACKLISTED: 'MOD_BLACKLISTED',
 } as const
 
 export type ErrorCodeValue = (typeof ErrorCode)[keyof typeof ErrorCode]

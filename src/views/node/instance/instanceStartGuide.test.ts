@@ -35,6 +35,7 @@ function baseCluster(overrides: Partial<ClusterConfigDto> = {}): ClusterConfigDt
     pauseWhenEmpty: true,
     voteEnabled: true,
     clusterIntention: 'cooperative',
+    clusterLanguage: 'zh',
     tickRate: 15,
     maxSnapshots: 6,
     shardEnabled: false,

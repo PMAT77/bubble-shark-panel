@@ -61,6 +61,9 @@ describe('DesktopNetworkSection.vue', () => {
       downloadAndInstallUpdate: vi.fn(),
       getDesktopPreferences: vi.fn(),
       updateDesktopPreferences: vi.fn(),
+      getReleaseNotes: vi.fn(),
+      markReleaseNotesSeen: vi.fn(),
+      onOpenReleaseNotes: vi.fn(() => () => {}),
     }
   })
 

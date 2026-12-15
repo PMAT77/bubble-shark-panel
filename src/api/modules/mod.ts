@@ -27,6 +27,13 @@ import type {
   SteamModSort,
   SteamModTrendDays,
   ModUpdatePayload,
+  GlobalModBlacklistAddPayload,
+  GlobalModBlacklistBatchAddPayload,
+  GlobalModBlacklistBatchResult,
+  GlobalModBlacklistEntryDto,
+  GlobalModBlacklistListDto,
+  GlobalModBlacklistMutationResult,
+  GlobalModBlacklistUpdatePayload,
 } from '../../../shared/contracts/mod'
 import api from '../index'
 
@@ -66,6 +73,14 @@ export type {
   SteamModSort,
   SteamModTrendDays,
   ModUpdatePayload,
+  GlobalModBlacklistAddPayload,
+  GlobalModBlacklistAffectedInstanceDto,
+  GlobalModBlacklistBatchAddPayload,
+  GlobalModBlacklistBatchResult,
+  GlobalModBlacklistEntryDto,
+  GlobalModBlacklistListDto,
+  GlobalModBlacklistMutationResult,
+  GlobalModBlacklistUpdatePayload,
 } from '../../../shared/contracts/mod'
 
 const MOD_INSTALL_JOB_POLL_INTERVAL_MS = 2000
@@ -214,4 +229,14 @@ export default {
     api.post(`app/instances/${instanceId}/mods/download-queue/cancel`, {}) as Promise<{ data: ModDownloadQueueDto }>,
   deleteMod: (instanceId: string, modId: string) =>
     api.delete(`app/instances/${instanceId}/mods/${modId}`) as Promise<{ data: ModDeleteResult }>,
+  getGlobalModBlacklist: () =>
+    api.get('app/mod-blacklist') as Promise<{ data: GlobalModBlacklistListDto }>,
+  addGlobalModBlacklist: (payload: GlobalModBlacklistAddPayload) =>
+    api.post('app/mod-blacklist', payload) as Promise<{ data: GlobalModBlacklistMutationResult }>,
+  batchAddGlobalModBlacklist: (payload: GlobalModBlacklistBatchAddPayload) =>
+    api.post('app/mod-blacklist/batch', payload) as Promise<{ data: GlobalModBlacklistBatchResult }>,
+  updateGlobalModBlacklist: (workshopId: string, payload: GlobalModBlacklistUpdatePayload) =>
+    api.put(`app/mod-blacklist/${encodeURIComponent(workshopId)}`, payload) as Promise<{ data: GlobalModBlacklistEntryDto }>,
+  deleteGlobalModBlacklist: (workshopId: string) =>
+    api.delete(`app/mod-blacklist/${encodeURIComponent(workshopId)}`) as Promise<{ data: { workshopId: string, deleted: boolean } }>,
 }

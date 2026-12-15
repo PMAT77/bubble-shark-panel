@@ -99,16 +99,34 @@ function actionLabel(row: SteamModListQueryResultItem): string {
   return status === 'failed' ? '重试' : '订阅'
 }
 
-function actionDisabled(row: SteamModListQueryResultItem): boolean {
+function isUnsubscribeAction(row: SteamModListQueryResultItem): boolean {
+  const status = resolveStatus(row)
+  return Boolean(row.installed || status === 'ready')
+}
+
+function unsubscribeDisabled(row: SteamModListQueryResultItem): boolean {
   return !props.hasSelectedInstance
     || props.unsubscribingIds.has(row.workshopId)
     || props.isPendingWorkshop(row.workshopId)
+}
+
+function actionDisabled(row: SteamModListQueryResultItem): boolean {
+  if (unsubscribeDisabled(row)) {
+    return true
+  }
+  if (!isUnsubscribeAction(row) && row.blacklisted) {
+    return true
+  }
+  return false
 }
 
 function handleAction(row: SteamModListQueryResultItem) {
   const status = resolveStatus(row)
   if (row.installed || status === 'ready') {
     emit('unsubscribe', row)
+    return
+  }
+  if (row.blacklisted) {
     return
   }
   if (status === 'failed' || status === 'pending') {
@@ -120,16 +138,27 @@ function handleAction(row: SteamModListQueryResultItem) {
 
 function renderStatusTag(row: SteamModListQueryResultItem) {
   const status = resolveStatus(row)
-  if (!status) {
-    return h(NTag, { size: 'small', bordered: false, type: 'default' }, { default: () => '未订阅' })
+  const baseTag = !status
+    ? h(NTag, { size: 'small', bordered: false, type: 'default' }, { default: () => '未订阅' })
+    : status === 'pending'
+      ? h(NTag, { size: 'small', bordered: false, type: 'warning' }, { default: () => props.pendingDownloadLabel(row.workshopId) })
+      : status === 'failed'
+        ? h(NTag, { size: 'small', bordered: false, type: 'error' }, { default: () => '已订阅 · 下载失败' })
+        : h(NTag, { size: 'small', bordered: false, type: 'success' }, { default: () => '已订阅' })
+  if (!row.blacklisted) {
+    return baseTag
   }
-  if (status === 'pending') {
-    return h(NTag, { size: 'small', bordered: false, type: 'warning' }, { default: () => props.pendingDownloadLabel(row.workshopId) })
-  }
-  if (status === 'failed') {
-    return h(NTag, { size: 'small', bordered: false, type: 'error' }, { default: () => '已订阅 · 下载失败' })
-  }
-  return h(NTag, { size: 'small', bordered: false, type: 'success' }, { default: () => '已订阅' })
+  const blacklistTag = h(
+    NTag,
+    {
+      size: 'small',
+      bordered: false,
+      type: 'error',
+      title: row.blacklistReason ? `禁用原因：${row.blacklistReason}` : '全局黑名单已禁用',
+    },
+    { default: () => '全局禁用' },
+  )
+  return h('div', { class: 'flex flex-wrap items-center gap-1' }, [blacklistTag, baseTag])
 }
 
 const marketColumns: DataTableColumns<SteamModListQueryResultItem> = [
@@ -174,7 +203,7 @@ const marketColumns: DataTableColumns<SteamModListQueryResultItem> = [
       ...(resolveStatus(row) === 'failed' && hasPermission('mod:install')
         ? [h(NButton, {
             size: 'tiny',
-            disabled: actionDisabled(row),
+            disabled: unsubscribeDisabled(row),
             loading: props.unsubscribingIds.has(row.workshopId),
             onClick: () => emit('unsubscribe', row),
           }, { default: () => '取消订阅' })]
@@ -290,7 +319,18 @@ const marketColumns: DataTableColumns<SteamModListQueryResultItem> = [
             <p class="mt-1 font-mono text-xs text-muted-foreground">ID {{ mod.workshopId }}</p>
             <NRate v-if="mod.rating != null" class="mt-1" readonly allow-half size="small" :value="mod.rating" />
           </div>
-          <NTag size="small" :bordered="false" :type="statusType(mod)">{{ statusLabel(mod) }}</NTag>
+          <div class="flex flex-col items-end gap-1">
+            <NTag
+              v-if="mod.blacklisted"
+              size="small"
+              :bordered="false"
+              type="error"
+              :title="mod.blacklistReason ? `禁用原因：${mod.blacklistReason}` : '全局黑名单已禁用'"
+            >
+              全局禁用
+            </NTag>
+            <NTag size="small" :bordered="false" :type="statusType(mod)">{{ statusLabel(mod) }}</NTag>
+          </div>
         </div>
         <div class="flex flex-wrap gap-2">
           <NButton
@@ -308,7 +348,7 @@ const marketColumns: DataTableColumns<SteamModListQueryResultItem> = [
             v-if="resolveStatus(mod) === 'failed' && hasPermission('mod:install')"
             size="small"
             :loading="unsubscribingIds.has(mod.workshopId)"
-            :disabled="actionDisabled(mod)"
+            :disabled="unsubscribeDisabled(mod)"
             @click="emit('unsubscribe', mod)"
           >
             取消订阅

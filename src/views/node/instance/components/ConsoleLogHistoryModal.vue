@@ -36,7 +36,7 @@ const emit = defineEmits<{
       />
       <pre
         v-else
-        class="max-h-[min(60vh,560px)] overflow-auto whitespace-pre-wrap break-all rounded-md border border-border p-3 text-xs"
+        class="dst-emoji-mono max-h-[min(60vh,560px)] overflow-auto whitespace-pre-wrap break-all rounded-md border border-border p-3 text-xs"
       >{{ content }}</pre>
     </NSpin>
   </NModal>

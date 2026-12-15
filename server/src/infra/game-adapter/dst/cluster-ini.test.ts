@@ -36,6 +36,7 @@ describe('cluster-ini', () => {
       pauseWhenEmpty: false,
       voteEnabled: true,
       clusterIntention: 'cooperative' as const,
+      clusterLanguage: 'zh',
       tickRate: 20,
       whitelistSlots: 0,
       maxSnapshots: 6,
@@ -76,6 +77,7 @@ describe('cluster-ini', () => {
       pauseWhenEmpty: true,
       voteEnabled: true,
       clusterIntention: 'cooperative',
+      clusterLanguage: 'zh',
       tickRate: 15,
       whitelistSlots: 0,
       maxSnapshots: 6,
@@ -111,6 +113,7 @@ describe('cluster-ini', () => {
       pauseWhenEmpty: true,
       voteEnabled: true,
       clusterIntention: 'cooperative',
+      clusterLanguage: 'zh',
       tickRate: 15,
       whitelistSlots: 0,
       maxSnapshots: 6,
@@ -138,6 +141,7 @@ describe('cluster-ini', () => {
       pauseWhenEmpty: true,
       voteEnabled: true,
       clusterIntention: 'cooperative',
+      clusterLanguage: 'zh',
       tickRate: 15,
       whitelistSlots: 0,
       maxSnapshots: 6,
@@ -196,6 +200,7 @@ describe('cluster-ini', () => {
         pauseWhenEmpty: true,
         voteEnabled: true,
         clusterIntention: 'cooperative',
+        clusterLanguage: 'zh',
         tickRate: 15,
         whitelistSlots: 0,
         maxSnapshots: 6,
@@ -225,6 +230,7 @@ describe('cluster-ini', () => {
       pauseWhenEmpty: true,
       voteEnabled: true,
       clusterIntention: 'cooperative' as const,
+      clusterLanguage: 'zh',
       tickRate: 15,
       whitelistSlots: 4,
       maxSnapshots: 6,
@@ -250,6 +256,45 @@ describe('cluster-ini', () => {
         .some(item => item.includes('不能大于最大玩家数')),
     )
     assert.ok(validateClusterFields({ ...base, whitelistSlots: -1 }).some(item => item.includes('白名单预留位')))
+  })
+
+  it('defaults cluster_language to zh and round-trips custom language codes', () => {
+    const base = {
+      networkMode: 'offline' as const,
+      clusterName: 'Room',
+      clusterDescription: '',
+      clusterPassword: '',
+      gameMode: 'survival' as const,
+      maxPlayers: 6,
+      pvp: false,
+      pauseWhenEmpty: true,
+      voteEnabled: true,
+      clusterIntention: 'cooperative' as const,
+      clusterLanguage: 'en',
+      tickRate: 15,
+      whitelistSlots: 0,
+      maxSnapshots: 6,
+      shardEnabled: false,
+      bindIp: '127.0.0.1',
+      masterIp: '127.0.0.1',
+      masterPort: 10888,
+      clusterKey: 'key',
+      steamGroupOnly: false,
+      steamGroupId: '0',
+      steamGroupAdmins: false,
+    }
+    const content = buildClusterIni(base)
+    assert.match(content, /cluster_language = en/)
+    assert.equal(parseClusterIni(content).fields.clusterLanguage, 'en')
+    // 缺失 cluster_language 时默认简体中文 zh
+    assert.equal(parseClusterIni('[NETWORK]\ncluster_name = Room\n').fields.clusterLanguage, 'zh')
+    // 大小写与前后空白规范化
+    assert.equal(parseClusterIni('[NETWORK]\ncluster_language =  ZHT \n').fields.clusterLanguage, 'zht')
+    // 非法语言码触发告警并回退 zh
+    const invalidParsed = parseClusterIni('[NETWORK]\ncluster_language = chinese@123\n')
+    assert.equal(invalidParsed.fields.clusterLanguage, 'zh')
+    assert.ok(invalidParsed.warnings.some(item => item.includes('cluster_language')))
+    assert.ok(validateClusterFields({ ...base, clusterLanguage: 'bad value!' }).some(item => item.includes('服务器语言')))
   })
 })
 

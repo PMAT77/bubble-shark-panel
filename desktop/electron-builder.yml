@@ -18,6 +18,8 @@ extraResources:
     to: panel/package.json
   - from: ./resources/tray.png
     to: tray.png
+  - from: ./resources/release-notes.json
+    to: release-notes.json
 win:
   icon: build/icon.ico
   target:

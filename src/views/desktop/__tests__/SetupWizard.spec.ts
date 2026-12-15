@@ -60,6 +60,7 @@ vi.mock('@/api/modules/cluster', () => ({
         pauseWhenEmpty: true,
         voteEnabled: true,
         clusterIntention: 'cooperative',
+        clusterLanguage: 'zh',
         tickRate: 15,
         whitelistSlots: 0,
         maxSnapshots: 5,
@@ -137,6 +138,9 @@ describe('SetupWizard.vue', () => {
         minimizeToTray: true,
         followSystemProxy: true,
       }),
+      getReleaseNotes: vi.fn(),
+      markReleaseNotesSeen: vi.fn(),
+      onOpenReleaseNotes: vi.fn(() => () => {}),
     }
   })
 

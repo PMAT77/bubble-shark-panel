@@ -73,7 +73,7 @@ const columns: DataTableColumns<RoomRow> = [
   {
     title: '房间名称',
     key: 'clusterName',
-    render: row => row.room.clusterName ?? '—',
+    render: row => h('span', { class: 'dst-emoji-text' }, row.room.clusterName ?? '—'),
   },
   {
     title: '运行状态',
@@ -259,7 +259,7 @@ onMounted(() => {
               <h2 class="truncate font-medium">
                 {{ row.instance.name }}
               </h2>
-              <p class="mt-1 text-sm text-muted-foreground truncate">
+              <p class="mt-1 text-sm text-muted-foreground truncate dst-emoji-text">
                 {{ row.room.clusterName || '尚未配置房间名称' }}
               </p>
             </div>

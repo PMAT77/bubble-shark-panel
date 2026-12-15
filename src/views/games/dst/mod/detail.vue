@@ -2,6 +2,7 @@
 import type { SteamModDetailDto } from '@/api/modules/mod'
 import dayjs from 'dayjs'
 import {
+  NAlert,
   NButton,
   NCard,
   NDescriptions,
@@ -101,11 +102,16 @@ const installButtonText = computed(() => {
   return '订阅'
 })
 
-const installButtonDisabled = computed(() =>
+const unsubscribeButtonDisabled = computed(() =>
   !detail.value
   || !instanceId.value
   || isDownloading.value
   || unsubscribing.value,
+)
+
+const installButtonDisabled = computed(() =>
+  unsubscribeButtonDisabled.value
+  || (!isSubscribedReady.value && Boolean(detail.value?.blacklisted)),
 )
 
 function pendingDownloadLabel(): string {
@@ -418,6 +424,9 @@ watch(contentLocale, () => {
       </NEmpty>
 
       <div v-else class="flex min-h-0 flex-1 flex-col gap-4">
+        <NAlert v-if="detail.blacklisted" type="error" :bordered="false" class="shrink-0">
+          该 Mod 已被全局黑名单禁用{{ detail.blacklistReason ? `（原因：${detail.blacklistReason}）` : '' }}，无法订阅或启用。
+        </NAlert>
         <NCard size="small" class="shrink-0">
           <AdminSettingsSection
             title="基本信息"
@@ -481,13 +490,23 @@ watch(contentLocale, () => {
                 {{ formatDateTime(detail.updatedAt) }}
               </NDescriptionsItem>
               <NDescriptionsItem label="订阅状态">
-                <NTag
-                  size="small"
-                  :bordered="false"
-                  :type="renderSubscribeStatusType()"
-                >
-                  {{ renderSubscribeStatusLabel() }}
-                </NTag>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <NTag
+                    v-if="detail.blacklisted"
+                    size="small"
+                    :bordered="false"
+                    type="error"
+                  >
+                    全局禁用
+                  </NTag>
+                  <NTag
+                    size="small"
+                    :bordered="false"
+                    :type="renderSubscribeStatusType()"
+                  >
+                    {{ renderSubscribeStatusLabel() }}
+                  </NTag>
+                </div>
               </NDescriptionsItem>
             </NDescriptions>
           </div>
@@ -526,7 +545,7 @@ watch(contentLocale, () => {
           <NButton
             v-if="(isSubscribedReady || detail.subscribeStatus === 'failed') && hasPermission('mod:install')"
             :loading="unsubscribing"
-            :disabled="installButtonDisabled"
+            :disabled="unsubscribeButtonDisabled"
             @click="confirmUnsubscribe"
           >
             取消订阅

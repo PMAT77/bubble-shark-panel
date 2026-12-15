@@ -14,7 +14,13 @@ import { scanLocalKleiSaves } from './local-saves'
 import { SleepPreventionController } from './power'
 import { SystemProxyBridge } from './proxy-bridge'
 import { DesktopTrayController } from './tray'
-import type { DesktopPreferencesPatch, DesktopRunningInstanceInfo, DesktopUpdateStatus } from '@shared/contracts/desktop-ipc'
+import type {
+  DesktopPreferencesPatch,
+  DesktopReleaseNotesOpenReason,
+  DesktopRunningInstanceInfo,
+  DesktopUpdateStatus,
+} from '@shared/contracts/desktop-ipc'
+import { DesktopReleaseNotesService } from './release-notes-service'
 import type { PendingCertificatePrompt, ShellStateSnapshot } from './types'
 import { DesktopUpdater } from './updater'
 import { WorkspaceManager } from './workspace-manager'
@@ -49,6 +55,11 @@ async function bootstrapApplication(): Promise<void> {
   const dataRoot = await configStore.ensureInitialDataRoot()
   const proxyBridge = new SystemProxyBridge(configStore.get().followSystemProxy)
   const sleepPrevention = new SleepPreventionController()
+  const releaseNotesService = new DesktopReleaseNotesService({
+    appVersion: app.getVersion(),
+    configStore,
+  })
+  releaseNotesService.initializeOnStartup()
 
   let runningInstances: DesktopRunningInstanceInfo[] = []
   let pendingCertPrompt: PendingCertificatePrompt | null = null
@@ -98,6 +109,7 @@ async function bootstrapApplication(): Promise<void> {
       runningInstanceCount: runningInstances.length,
       runningInstances,
       updateStatus: updater.getStatus(),
+      hasUnreadReleaseNotes: releaseNotesService.hasUnread(),
       trayPromptPendingCert: pendingCertPrompt,
     }
   }
@@ -126,13 +138,23 @@ async function bootstrapApplication(): Promise<void> {
 
   updater = new DesktopUpdater({
     isPortable: configStore.isPortable,
-    onStatusChange: () => {
+    onStatusChange: (status) => {
+      releaseNotesService.setAvailableUpdateNotes(
+        status.updateAvailable ? (status.releaseNotes ?? null) : null,
+      )
       broadcastShellState()
     },
     onBeforeQuitAndInstall: async () => {
       await performQuit(true)
     },
   })
+
+  const openReleaseNotesInLocalView = (reason: DesktopReleaseNotesOpenReason) => {
+    workspaceManager.showWindow()
+    workspaceManager.selectWorkspace('local')
+    broadcastShellState()
+    workspaceManager.sendToLocalView('bsp-desktop:open-release-notes', reason)
+  }
 
   trayController = new DesktopTrayController({
     isPortable: configStore.isPortable,
@@ -147,6 +169,9 @@ async function bootstrapApplication(): Promise<void> {
     onCheckUpdate: () => {
       workspaceManager.showWindow()
       void updater.checkForUpdates()
+    },
+    onOpenReleaseNotes: () => {
+      openReleaseNotesInLocalView('manual')
     },
     onQuitRequested: () => {
       void performQuit(false)
@@ -304,6 +329,18 @@ async function bootstrapApplication(): Promise<void> {
     return next
   })
 
+  ipcMain.handle('bsp-desktop:get-release-notes', async (event) => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    return releaseNotesService.getState()
+  })
+
+  ipcMain.handle('bsp-desktop:mark-release-notes-seen', async (event, version?: string) => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    const nextState = await releaseNotesService.markSeen(version)
+    broadcastShellState()
+    return nextState
+  })
+
   // 注册 Shell 控制 IPC（仅允许外框 BrowserWindow 调用）
   ipcMain.handle('bsp-shell:get-state', (event) => {
     assertShellSender(event, workspaceManager)
@@ -352,6 +389,11 @@ async function bootstrapApplication(): Promise<void> {
   ipcMain.handle('bsp-shell:install-update', async (event) => {
     assertShellSender(event, workspaceManager)
     await updater.downloadAndInstall()
+  })
+
+  ipcMain.handle('bsp-shell:open-release-notes', (event) => {
+    assertShellSender(event, workspaceManager)
+    openReleaseNotesInLocalView('manual')
   })
 
   ipcMain.handle('bsp-shell:set-overlay-open', (event, open: boolean) => {

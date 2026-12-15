@@ -59,6 +59,22 @@ export type {
   SteamcmdConfigResponse,
 }
 
+type RuntimeMetaResponse = {
+  data: {
+    runtimeMode: RuntimeModeDto
+    runtimeStatus: 'running' | 'stopped'
+    platform?: RuntimePlatformDto
+    desktopShell?: boolean
+  }
+}
+
+let runtimeMetaPromise: Promise<RuntimeMetaResponse> | null = null
+
+/** 清理运行时元数据会话缓存（供测试或重连场景使用） */
+export function resetRuntimeMetaCache(): void {
+  runtimeMetaPromise = null
+}
+
 export default {
   getSettings: () => api.get('app/system/settings') as Promise<{ data: PanelSettingsResponse }>,
   saveSettings: (data: PanelSettingsPayload) => api.post('app/system/settings', data) as Promise<{
@@ -110,14 +126,15 @@ export default {
   applyPanelUpdate: (data?: PanelUpdateApplyRequest) => api.post('app/system/panel-update/apply', data ?? {}) as Promise<{
     data: PanelUpdateApplyResponse
   }>,
-  getRuntimeMeta: () => api.get('api/meta/runtime') as Promise<{
-    data: {
-      runtimeMode: RuntimeModeDto
-      runtimeStatus: 'running' | 'stopped'
-      platform?: RuntimePlatformDto
-      desktopShell?: boolean
+  getRuntimeMeta: () => {
+    if (!runtimeMetaPromise) {
+      runtimeMetaPromise = (api.get('api/meta/runtime') as Promise<RuntimeMetaResponse>).catch((error: unknown) => {
+        runtimeMetaPromise = null
+        throw error
+      })
     }
-  }>,
+    return runtimeMetaPromise
+  },
   getDesktopNetworkSettings: () => api.get('app/system/desktop/network') as Promise<{ data: DesktopNetworkSettings }>,
   saveDesktopNetworkSettings: (payload: DesktopNetworkSettingsUpdateRequest) => api.post('app/system/desktop/network', payload) as Promise<{ data: DesktopNetworkSettings }>,
 }

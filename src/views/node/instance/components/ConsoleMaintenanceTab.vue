@@ -132,7 +132,7 @@ defineExpose({
       :maxlength="500"
       show-count
       :autosize="{ minRows: 4, maxRows: 8 }"
-      class="mb-3"
+      class="mb-3 dst-emoji-input"
     />
     <p v-if="draftUpdatedAt" class="text-xs text-muted-foreground mb-3">
       草稿上次保存：{{ formatDateTime(draftUpdatedAt) }}
@@ -179,7 +179,7 @@ defineExpose({
           <span class="text-muted-foreground">{{ formatDateTime(item.pushedAt) }}</span>
           <span class="text-muted-foreground">· {{ item.operatorAccount }}</span>
         </div>
-        <p class="whitespace-pre-wrap break-all">
+        <p class="whitespace-pre-wrap break-all dst-emoji-text">
           {{ item.message }}
         </p>
         <p v-if="item.errorMessage" class="text-rose-500 mt-1">

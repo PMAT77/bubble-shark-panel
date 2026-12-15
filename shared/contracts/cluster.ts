@@ -14,6 +14,31 @@ export const clusterGameModeSchema = z.enum([
 ])
 export type ClusterGameMode = z.infer<typeof clusterGameModeSchema>
 
+export const DEFAULT_CLUSTER_LANGUAGE = 'zh'
+
+export const CLUSTER_LANGUAGE_OPTIONS = [
+  { label: '简体中文 (zh)', value: 'zh' },
+  { label: '繁體中文 (zht)', value: 'zht' },
+  { label: 'English (en)', value: 'en' },
+  { label: '日本語 (ja)', value: 'ja' },
+  { label: '한국어 (ko)', value: 'ko' },
+  { label: 'Русский (ru)', value: 'ru' },
+  { label: 'Français (fr)', value: 'fr' },
+  { label: 'Deutsch (de)', value: 'de' },
+  { label: 'Español (es)', value: 'es' },
+  { label: 'Português (pt)', value: 'pt' },
+  { label: 'Italiano (it)', value: 'it' },
+  { label: 'Polski (pl)', value: 'pl' },
+] as const
+
+export const clusterLanguageSchema = z
+  .string()
+  .trim()
+  .min(2)
+  .max(16)
+  .regex(/^[a-z]{2,8}(?:-[a-z0-9]{2,8})?$/i, '服务器语言格式无效')
+  .transform(value => value.toLowerCase())
+
 export const clusterIntentionSchema = z.enum([
   'cooperative',
   'competitive',
@@ -45,6 +70,7 @@ export const clusterConfigSchema = z.object({
   pauseWhenEmpty: z.boolean(),
   voteEnabled: z.boolean(),
   clusterIntention: clusterIntentionSchema,
+  clusterLanguage: clusterLanguageSchema,
   tickRate: z.number().int().min(15).max(60),
   /** 白名单预留位；0 表示白名单未启用 */
   whitelistSlots: z.number().int().min(0).max(64),
@@ -83,6 +109,8 @@ export const clusterSavePayloadSchema = z.object({
   pauseWhenEmpty: z.boolean(),
   voteEnabled: z.boolean(),
   clusterIntention: clusterIntentionSchema,
+  /** 可选：省略时保留磁盘上的现值或默认简体中文（zh），兼容旧版请求体 */
+  clusterLanguage: clusterLanguageSchema.optional(),
   tickRate: z.number().int().min(15).max(60),
   /**
    * 可选：省略时保留磁盘上的现值。

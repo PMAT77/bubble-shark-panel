@@ -30,7 +30,10 @@ import {
 import ConfigActionBar from '@/components/ConfigActionBar.vue'
 import { useUnsavedChangesGuard } from '@/composables/useUnsavedChangesGuard'
 import { computed, nextTick, onActivated, reactive, ref, shallowRef, watch } from 'vue'
-import apiCluster from '@/api/modules/cluster'
+import apiCluster, {
+  CLUSTER_LANGUAGE_OPTIONS,
+  DEFAULT_CLUSTER_LANGUAGE,
+} from '@/api/modules/cluster'
 import apiInstance from '@/api/modules/instance'
 import { useHostMemoryGuidance } from '@/composables/useHostMemoryGuidance'
 import { useNarrowFormLayout } from '@/composables/useNarrowFormLayout'
@@ -78,6 +81,7 @@ const formModel = reactive({
   clusterName: '',
   clusterDescription: '',
   clusterPassword: '',
+  clusterLanguage: DEFAULT_CLUSTER_LANGUAGE,
   gameMode: 'survival' as ClusterGameMode,
   maxPlayers: 6,
   pvp: false,
@@ -103,6 +107,15 @@ const gameModeOptions = [
   { label: '轻松', value: 'easy' },
   { label: '暗无天日', value: 'darkandwildernes' },
 ]
+
+const clusterLanguageOptions = computed<Array<{ label: string, value: string }>>(() => {
+  const options: Array<{ label: string, value: string }> = CLUSTER_LANGUAGE_OPTIONS.map(option => ({ ...option }))
+  const current = formModel.clusterLanguage.trim().toLowerCase()
+  if (current && !options.some(option => option.value === current)) {
+    options.push({ label: `${current}（自定义）`, value: current })
+  }
+  return options
+})
 
 /** 游戏模式选择后的说明（随选择联动展示在表单反馈区） */
 const gameModeHint = computed(() => ({
@@ -251,6 +264,7 @@ function applyConfig(config: ClusterConfigDto) {
   formModel.clusterName = config.clusterName
   formModel.clusterDescription = config.clusterDescription
   formModel.clusterPassword = config.clusterPassword
+  formModel.clusterLanguage = config.clusterLanguage || DEFAULT_CLUSTER_LANGUAGE
   formModel.gameMode = config.gameMode
   formModel.maxPlayers = config.maxPlayers
   formModel.pvp = config.pvp
@@ -331,6 +345,7 @@ function buildSavePayload(restart = false): ClusterSavePayload {
     pauseWhenEmpty: formModel.pauseWhenEmpty,
     voteEnabled: formModel.voteEnabled,
     clusterIntention: serverConfig.value?.clusterIntention ?? 'cooperative',
+    clusterLanguage: formModel.clusterLanguage,
     tickRate: formModel.tickRate,
     whitelistSlots: formModel.whitelistSlots,
     maxSnapshots: formModel.maxSnapshots,
@@ -459,7 +474,7 @@ onActivated(() => {
   <FaPageMain :class="{ '!m-0': isDesktopEmbedded }">
     <template v-if="!isDesktopEmbedded" #title>
       <div class="flex flex-wrap items-center justify-between gap-4">
-        <h1 class="text-lg font-semibold">
+        <h1 class="text-lg font-semibold dst-emoji-text">
           {{ pageTitle }}
         </h1>
 
@@ -549,12 +564,13 @@ onActivated(() => {
 
           <NCard title="房间信息" size="small" class="mt-4">
             <NFormItem label="房间名称" path="clusterName">
-              <NInput :input-props="{ 'aria-label': '房间名称' }" v-model:value="formModel.clusterName" placeholder="游戏大厅显示的名称" />
+              <NInput :input-props="{ 'aria-label': '房间名称' }" v-model:value="formModel.clusterName" class="dst-emoji-input" placeholder="游戏大厅显示的名称" />
             </NFormItem>
             <NFormItem label="房间描述">
               <NInput :input-props="{ 'aria-label': '房间描述' }"
                 v-model:value="formModel.clusterDescription"
                 type="textarea"
+                class="dst-emoji-input"
                 placeholder="可选"
                 :rows="2"
               />
@@ -565,6 +581,14 @@ onActivated(() => {
                 placeholder="留空则无需密码"
                 show-password-on="click"
                 type="password"
+              />
+            </NFormItem>
+            <NFormItem label="服务器语言">
+              <NSelect
+                aria-label="服务器语言"
+                v-model:value="formModel.clusterLanguage"
+                :options="clusterLanguageOptions"
+                class="max-w-xs"
               />
             </NFormItem>
           </NCard>

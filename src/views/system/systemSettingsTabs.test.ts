@@ -33,6 +33,7 @@ describe('系统设置页内 tab 的权限', () => {
     const byName = new Map(SYSTEM_SETTINGS_TABS.map(tab => [tab.name, tab.auth]))
     assert.deepEqual(byName.get('settings'), ['settings:read'])
     assert.deepEqual(byName.get('notify'), ['settings:read'])
+    assert.deepEqual(byName.get('mod-blacklist'), ['settings:read'])
     assert.deepEqual(byName.get('audit'), ['audit:read'])
   })
 
@@ -45,11 +46,11 @@ describe('系统设置页内 tab 的权限', () => {
     )
     assert.deepEqual(
       visibleSettingsTabs(has(['settings:read'])).map(tab => tab.name),
-      ['settings', 'notify'],
+      ['settings', 'notify', 'mod-blacklist'],
     )
     assert.deepEqual(
       visibleSettingsTabs(has(['settings:read', 'audit:read'])).map(tab => tab.name),
-      ['settings', 'notify', 'audit'],
+      ['settings', 'notify', 'mod-blacklist', 'audit'],
       '权限齐全时顺序与定义一致',
     )
   })

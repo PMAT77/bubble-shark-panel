@@ -467,7 +467,7 @@ onBeforeUnmount(deactivate)
           <div class="relative">
             <div
               ref="logViewportRef"
-              class="font-mono text-xs leading-5 p-3 pb-14 border rounded-lg bg-zinc-950 text-zinc-100 h-[min(52vh,560px)] overflow-y-auto"
+              class="font-mono dst-emoji-mono text-xs leading-5 p-3 pb-14 border rounded-lg bg-zinc-950 text-zinc-100 h-[min(52vh,560px)] overflow-y-auto"
             >
               <p v-if="displayedLogs.length === 0" class="text-zinc-500">
                 {{ emptyLogHint }}
@@ -525,7 +525,7 @@ onBeforeUnmount(deactivate)
               <NInput
                 v-model:value="commandInput"
                 :input-props="{ 'aria-label': '游戏控制台命令' }"
-                class="flex-1 font-mono"
+                class="flex-1 font-mono dst-emoji-mono"
                 placeholder="例如 c_save() 或 TheNet:Announce('hello')"
                 :disabled="!running || !commandTargetAvailable || commandSending || maintenanceBusy"
               />

@@ -92,6 +92,7 @@ describe('cluster-service', () => {
 
     const loaded = getClusterConfig(instance)
     assert.equal(loaded.clusterName, 'My Saved Room')
+    assert.equal(loaded.clusterLanguage, 'zh')
     assert.equal(loaded.clusterTokenMasked, null)
     assert.equal(loaded.maxPlayers, 10)
     assert.equal(loaded.pvp, true)
@@ -238,5 +239,40 @@ describe('cluster-service', () => {
     assert.ok(fs.existsSync(resolveCavesServerIniPath(installPath)))
     const loaded = getClusterConfig(instance)
     assert.equal(loaded.shardEnabled, false)
+  })
+
+  it('persists clusterLanguage and preserves existing disk value when omitted', () => {
+    const installPath = createTempInstallDir()
+    const instance = buildInstance(installPath)
+    const basePayload = {
+      instanceId: instance.id,
+      networkMode: 'offline' as const,
+      clusterName: 'Lang Room',
+      clusterDescription: '',
+      clusterPassword: '',
+      gameMode: 'survival' as const,
+      maxPlayers: 6,
+      pvp: false,
+      pauseWhenEmpty: true,
+      voteEnabled: true,
+      clusterIntention: 'cooperative' as const,
+      tickRate: 15,
+      maxSnapshots: 6,
+      shardEnabled: false,
+      bindIp: '127.0.0.1',
+      masterIp: '127.0.0.1',
+      masterPort: 10888,
+      clusterKey: 'secret-key',
+      steamGroupOnly: false,
+      steamGroupId: '0',
+      steamGroupAdmins: false,
+    }
+
+    saveClusterConfig(instance, { ...basePayload, clusterLanguage: 'en' })
+    assert.equal(getClusterConfig(instance).clusterLanguage, 'en')
+
+    // 请求体省略 clusterLanguage（如旧版本客户端或未携带该字段的保存调用）时保留磁盘值 en
+    saveClusterConfig(instance, basePayload)
+    assert.equal(getClusterConfig(instance).clusterLanguage, 'en')
   })
 })

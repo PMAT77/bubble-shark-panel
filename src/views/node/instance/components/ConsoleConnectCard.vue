@@ -115,7 +115,7 @@ async function copyConnectCommand(mode: ConnectCopyMode) {
     <template v-else-if="connectInfo">
       <NDescriptions :column="1" label-placement="left" size="small" class="mb-3">
         <NDescriptionsItem label="房间名">
-          {{ connectInfo.roomName }}
+          <span class="dst-emoji-text">{{ connectInfo.roomName }}</span>
         </NDescriptionsItem>
         <NDescriptionsItem label="联网模式">
           {{ connectInfo.networkModeLabel }}

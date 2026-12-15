@@ -57,6 +57,7 @@ export async function buildBackfillPlan(input: {
 }): Promise<BackfillPlan> {
   const { instanceId, installPath, mods, now } = input
   const dependencyMap = readModDependencyMap(installPath)
+  const blacklistMap = await modDownloadRuntime.getGlobalModBlacklistMap()
   const byId = new Map(mods.map(mod => [mod.workshopId, mod]))
   const warnings: string[] = []
   const included = new Set<string>()
@@ -76,6 +77,10 @@ export async function buildBackfillPlan(input: {
     if ((input.rootIds ? !input.rootIds.has(mod.workshopId) : (!mod.enabled && !mod.downloadIntent)) || included.has(mod.workshopId)) {
       continue
     }
+    if (blacklistMap.has(mod.workshopId)) {
+      warnings.push(`Mod ${mod.workshopId} 已被全局禁用，已跳过下载`)
+      continue
+    }
     included.add(mod.workshopId)
     seeds.push(mod)
   }
@@ -86,6 +91,10 @@ export async function buildBackfillPlan(input: {
     const current = queue.shift() as string
     for (const dependencyId of resolveDependencies(current)) {
       if (included.has(dependencyId)) {
+        continue
+      }
+      if (blacklistMap.has(dependencyId)) {
+        warnings.push(`Mod ${current} 的依赖 ${dependencyId} 已被全局禁用，已跳过自动补全`)
         continue
       }
       const dependencyMod = byId.get(dependencyId)

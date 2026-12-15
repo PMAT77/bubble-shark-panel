@@ -19,6 +19,7 @@ const shellBridge: BspShellBridge = {
   restartBackend: () => ipcRenderer.invoke('bsp-shell:restart-backend'),
   checkForUpdates: () => ipcRenderer.invoke('bsp-shell:check-update'),
   installUpdate: () => ipcRenderer.invoke('bsp-shell:install-update'),
+  openReleaseNotes: () => ipcRenderer.invoke('bsp-shell:open-release-notes'),
   setOverlayOpen: (open: boolean) => ipcRenderer.invoke('bsp-shell:set-overlay-open', open),
   respondCertificatePrompt: (requestId: string, trust: boolean) => ipcRenderer.invoke('bsp-shell:respond-cert-prompt', requestId, trust),
   minimizeWindow: () => ipcRenderer.invoke('bsp-shell:window-minimize'),

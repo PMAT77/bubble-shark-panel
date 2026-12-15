@@ -93,6 +93,9 @@ describe('game-routes', () => {
       downloadAndInstallUpdate: vi.fn(),
       getDesktopPreferences: vi.fn(),
       updateDesktopPreferences: vi.fn(),
+      getReleaseNotes: vi.fn(),
+      markReleaseNotesSeen: vi.fn(),
+      onOpenReleaseNotes: vi.fn(() => () => {}),
     }
 
     expect(routeToConsoleMonitor()).toEqual({ path: DESKTOP_PATHS.gallery })

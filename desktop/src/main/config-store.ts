@@ -299,6 +299,15 @@ export class DesktopConfigStore {
         windowBounds: parsed.windowBounds && typeof parsed.windowBounds.width === 'number' && typeof parsed.windowBounds.height === 'number'
           ? parsed.windowBounds
           : defaults.windowBounds,
+        lastSeenVersion: typeof parsed.lastSeenVersion === 'string' && parsed.lastSeenVersion.trim()
+          ? parsed.lastSeenVersion.trim()
+          : undefined,
+        pendingReleaseNotesVersion: typeof parsed.pendingReleaseNotesVersion === 'string' && parsed.pendingReleaseNotesVersion.trim()
+          ? parsed.pendingReleaseNotesVersion.trim()
+          : null,
+        dismissedReleaseNotesVersion: typeof parsed.dismissedReleaseNotesVersion === 'string' && parsed.dismissedReleaseNotesVersion.trim()
+          ? parsed.dismissedReleaseNotesVersion.trim()
+          : null,
       }
     }
     catch {
@@ -335,6 +344,35 @@ export class DesktopConfigStore {
     }
     this.persist()
     return this.get()
+  }
+
+  getReleaseNotesMeta(): {
+    lastSeenVersion: string | null
+    pendingReleaseNotesVersion: string | null
+    dismissedReleaseNotesVersion: string | null
+  } {
+    return {
+      lastSeenVersion: this.config.lastSeenVersion?.trim() || null,
+      pendingReleaseNotesVersion: this.config.pendingReleaseNotesVersion?.trim() || null,
+      dismissedReleaseNotesVersion: this.config.dismissedReleaseNotesVersion?.trim() || null,
+    }
+  }
+
+  updateReleaseNotesMeta(patch: {
+    lastSeenVersion?: string
+    pendingReleaseNotesVersion?: string | null
+    dismissedReleaseNotesVersion?: string | null
+  }): void {
+    if (patch.lastSeenVersion !== undefined) {
+      this.config.lastSeenVersion = patch.lastSeenVersion.trim() || undefined
+    }
+    if (patch.pendingReleaseNotesVersion !== undefined) {
+      this.config.pendingReleaseNotesVersion = patch.pendingReleaseNotesVersion?.trim() || null
+    }
+    if (patch.dismissedReleaseNotesVersion !== undefined) {
+      this.config.dismissedReleaseNotesVersion = patch.dismissedReleaseNotesVersion?.trim() || null
+    }
+    this.persist()
   }
 
   getDefaultWorldRoot(): string {

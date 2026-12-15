@@ -13,6 +13,7 @@ import { markContentRecoveryFailed } from '../../shared/instance-content/operati
 import { withDstPortOperation } from '../../shared/instance/dst-port-operation'
 import { listInstanceMods, replaceInstanceModRecords } from '../../shared/db'
 import { readServerIni } from '../../infra/game-adapter/dst/server-ini'
+import { getBlacklistLookupMapSafe } from '../mod/mod-blacklist-service'
 import {
   getGameInstanceById,
   getSystemBackupSettings,
@@ -354,9 +355,12 @@ async function restorePreparedStorage(instance: DbGameInstance, prepared: string
   const transaction = await beginContentTransaction(instanceId, installPath)
   try {
     const previous = new Map((await listInstanceMods(instanceId)).map(mod => [mod.workshopId, mod]))
-    const mods = readArchiveMods(cluster).map((mod, index) => {
+    const archiveMods = readArchiveMods(cluster)
+    const blacklistMap = await getBlacklistLookupMapSafe(archiveMods.map(mod => mod.workshopId))
+    const mods = archiveMods.map((mod, index) => {
       const present = isDstWorkshopModPresent(installPath, mod.workshopId)
-      return makeModRecord(instanceId, mod.workshopId, { ...previous.get(mod.workshopId), enabled: mod.enabled, loadOrder: index,
+      const blacklisted = blacklistMap.has(mod.workshopId)
+      return makeModRecord(instanceId, mod.workshopId, { ...previous.get(mod.workshopId), enabled: blacklisted ? false : mod.enabled, loadOrder: index,
         config: JSON.stringify(mod.configurationOptions), installStatus: present ? 'ready' : 'pending', downloadIntent: null,
         installError: present ? null : '备份不包含 Mod 文件，请在 Mod 页面补齐' })
     })

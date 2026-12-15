@@ -22,6 +22,7 @@ import type { MigrationMod } from '../../../../shared/contracts/migration'
 import { readArchiveWorlds, readArchiveMods, archiveWorldDefinitions } from '../../infra/game-adapter/dst/world-archive'
 import { rewriteArchiveWorldPorts } from './world-archive'
 import { readInstanceWorldRegistry, hasInstanceWorldManifest } from '../../infra/game-adapter/dst/world-registry'
+import { getBlacklistLookupMapSafe } from '../mod/mod-blacklist-service'
 
 /** 已持有实例独占锁；全部校验先于旧数据替换，禁止在线补齐。 */
 export async function importMigrationBundle(options: ImportSaveToInstanceOptions, instance: DbGameInstance, installPath: string, bundle: NonNullable<Awaited<ReturnType<typeof readMigrationBundle>>> | null): Promise<ImportSaveToInstanceResult> {
@@ -64,13 +65,19 @@ export async function importMigrationBundle(options: ImportSaveToInstanceOptions
     if (tokenSource === 'none') warnings.push('未配置 Klei 集群令牌，公网游玩需在房间设置补填')
     markPanelRoomSaved(stagedInstall)
     markPanelMasterWorldSaved(stagedInstall)
+    const blacklistMap = await getBlacklistLookupMapSafe(manifestMods.map(mod => mod.workshopId))
+    const blacklistedMods: string[] = []
     const sources = new Map<string, string>()
     for (const mod of manifestMods) {
+      if (blacklistMap.has(mod.workshopId)) {
+        blacklistedMods.push(mod.workshopId)
+        continue
+      }
       const content = mod.content && bundle ? path.join(bundle.modRoot, mod.workshopId) : !bundle ? await resolveInstanceMigrationModSource(installPath, mod.workshopId) : null
       if (content) sources.set(mod.workshopId, content)
     }
     const mods = manifestMods.map(mod => makeModRecord(instanceId, mod.workshopId, {
-      name: mod.name, enabled: mod.enabled, loadOrder: mod.loadOrder, version: mod.version,
+      name: mod.name, enabled: blacklistMap.has(mod.workshopId) ? false : mod.enabled, loadOrder: mod.loadOrder, version: mod.version,
       config: JSON.stringify(mod.configurationOptions), contentSource: bundle ? 'migration' : 'steam',
       localUpdatedAt: mod.content ? mod.localUpdatedAt : null,
       installStatus: sources.has(mod.workshopId) ? 'ready' : 'pending', installError: sources.has(mod.workshopId) ? null : '存档未包含该 Mod 文件，请手动补齐',
@@ -94,8 +101,9 @@ export async function importMigrationBundle(options: ImportSaveToInstanceOptions
     const gamePortSynced = instance.gamePort !== gamePort
     replaceInstanceModRecords(instanceId, mods, gamePort, null)
     transaction.commit()
-    const missingWorkshopContent = mods.filter(mod => mod.installStatus === 'pending').map(mod => mod.workshopId)
+    const missingWorkshopContent = mods.filter(mod => mod.installStatus === 'pending' && !blacklistMap.has(mod.workshopId)).map(mod => mod.workshopId)
     if (missingWorkshopContent.length) warnings.push(`${missingWorkshopContent.length} 个 Mod 只恢复了配置，请在 Mod 页手动补齐文件`)
+    if (blacklistedMods.length) warnings.push(`${blacklistedMods.length} 个 Mod 命中全局黑名单，未安装且已保持禁用（${blacklistedMods.join(', ')}）`)
     return { ok: true, result: { importedShards, ...(importedWorlds ? { importedWorlds } : {}), modCount: mods.length, missingWorkshopContent, tokenSource, safetyBackupId, gamePortSynced, warnings } }
   }
   catch (error) {

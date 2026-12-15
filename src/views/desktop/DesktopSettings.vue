@@ -20,7 +20,13 @@ import { getDesktopBridge, isDesktopShell } from '@/utils/desktop-bridge'
 import { keyboardTabProps } from '@/utils/keyboardTab'
 import MembersSection from '@/views/system/MembersSection.vue'
 import RolesSection from '@/views/system/RolesSection.vue'
-import type { DesktopPreferencesSnapshot, DesktopUpdateStatus } from '../../../shared/contracts/desktop-ipc'
+import type {
+  DesktopPreferencesSnapshot,
+  DesktopReleaseNotesState,
+  DesktopUpdateStatus,
+  ReleaseNoteVersionEntry,
+} from '../../../shared/contracts/desktop-ipc'
+import DesktopReleaseNotesModal from './DesktopReleaseNotesModal.vue'
 import { DESKTOP_WORKBENCH_REFRESH_KEY } from './desktop-preferences'
 
 defineOptions({
@@ -56,6 +62,10 @@ const firewallBusy = ref(false)
 const updateStatus = ref<DesktopUpdateStatus | null>(null)
 const checkingUpdate = ref(false)
 const installingUpdate = ref(false)
+const releaseNotesModalOpen = ref(false)
+const releaseNotesLoading = ref(false)
+const releaseNotesState = ref<DesktopReleaseNotesState | null>(null)
+const previewUpdateNotes = ref<ReleaseNoteVersionEntry | null>(null)
 
 const subAccountsExpanded = ref(false)
 const canManageSubAccounts = computed(() =>
@@ -269,6 +279,39 @@ async function handleInstallUpdate() {
   }
   finally {
     installingUpdate.value = false
+  }
+}
+
+async function openReleaseNotes() {
+  previewUpdateNotes.value = null
+  releaseNotesModalOpen.value = true
+  if (!bridge?.getReleaseNotes) return
+  releaseNotesLoading.value = true
+  try {
+    releaseNotesState.value = await bridge.getReleaseNotes()
+  }
+  finally {
+    releaseNotesLoading.value = false
+  }
+}
+
+function openAvailableUpdateNotes() {
+  if (!updateStatus.value?.releaseNotes) return
+  previewUpdateNotes.value = updateStatus.value.releaseNotes
+  releaseNotesModalOpen.value = true
+}
+
+async function handleReleaseNotesSeen() {
+  if (previewUpdateNotes.value) {
+    previewUpdateNotes.value = null
+    return
+  }
+  if (!releaseNotesState.value?.hasUnread || !bridge?.markReleaseNotesSeen) return
+  try {
+    releaseNotesState.value = await bridge.markReleaseNotesSeen(releaseNotesState.value.currentVersion)
+  }
+  catch {
+    // 忽略标记失败
   }
 }
 </script>
@@ -527,7 +570,18 @@ async function handleInstallUpdate() {
             当前已是最新版本
           </div>
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <NButton size="small" @click="openReleaseNotes">
+            更新日志
+          </NButton>
+          <NButton
+            v-if="updateStatus?.updateAvailable && updateStatus.releaseNotes"
+            size="small"
+            secondary
+            @click="openAvailableUpdateNotes"
+          >
+            查看新版本内容
+          </NButton>
           <NButton size="small" :loading="checkingUpdate" @click="handleCheckUpdate">
             检查更新
           </NButton>
@@ -543,5 +597,13 @@ async function handleInstallUpdate() {
         </div>
       </div>
     </NCard>
+
+    <DesktopReleaseNotesModal
+      v-model:show="releaseNotesModalOpen"
+      :state="releaseNotesState"
+      :loading="releaseNotesLoading"
+      :preview-entry="previewUpdateNotes"
+      @seen="handleReleaseNotesSeen"
+    />
   </div>
 </template>

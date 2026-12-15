@@ -36,6 +36,7 @@ export interface ModImportInspection extends Omit<ModImportItemInspection, 'item
   importId: string
   items: ModImportItemInspection[]
   reservedWorkshopIds: string[]
+  blacklistedWorkshopIds?: Record<string, string>
 }
 export interface ModImportItemResult {
   itemId: string
@@ -84,6 +85,8 @@ export interface ModItemDto {
   dependencyIds: string[]
   missingDependencyIds: string[]
   dependentModIds: string[]
+  blacklisted?: boolean
+  blacklistReason?: string | null
   createdAt: string
   updatedAt: string
 }
@@ -322,6 +325,8 @@ export interface SteamModListQueryResultItem {
   installed: boolean
   /** 已发起订阅但文件尚未就绪（DB pending 或 job downloading） */
   pendingDownload: boolean
+  blacklisted?: boolean
+  blacklistReason?: string | null
 }
 
 export const MOD_CONTENT_LOCALES = ['zh-CN', 'en-US'] as const
@@ -380,6 +385,8 @@ export interface SteamModDetailDto {
   installed: boolean
   /** 创作者显示名；无法解析时为 null */
   creatorName: string | null
+  blacklisted?: boolean
+  blacklistReason?: string | null
 }
 
 export type SteamModSort = 'trend' | 'mostrecent' | 'relevance' | 'totaluniquesubscribers'
@@ -552,3 +559,68 @@ export const modInstallJobsQuerySchema = z.object({
     z.array(workshopIdSchema).max(512),
   ]).optional(),
 })
+
+export const modBlacklistWorkshopIdSchema = z
+  .string()
+  .trim()
+  .regex(/^[1-9]\d{0,19}$/, '请输入有效的纯数字创意工坊 ID')
+
+export const globalModBlacklistParamsSchema = z.object({
+  workshopId: modBlacklistWorkshopIdSchema,
+})
+
+export const globalModBlacklistAddSchema = z.object({
+  workshopId: modBlacklistWorkshopIdSchema,
+  modName: z.string().trim().max(256).optional(),
+  reason: z.string().trim().max(500).default(''),
+  disableExisting: z.boolean().default(true),
+})
+export type GlobalModBlacklistAddPayload = z.infer<typeof globalModBlacklistAddSchema>
+
+export const globalModBlacklistBatchAddSchema = z.object({
+  entries: z.array(z.object({
+    workshopId: modBlacklistWorkshopIdSchema,
+    modName: z.string().trim().max(256).optional(),
+    reason: z.string().trim().max(500).optional(),
+  })).min(1).max(200),
+  reason: z.string().trim().max(500).default(''),
+  disableExisting: z.boolean().default(true),
+})
+export type GlobalModBlacklistBatchAddPayload = z.infer<typeof globalModBlacklistBatchAddSchema>
+
+export const globalModBlacklistUpdateSchema = z.object({
+  modName: z.string().trim().max(256).nullable().optional(),
+  reason: z.string().trim().max(500),
+})
+export type GlobalModBlacklistUpdatePayload = z.infer<typeof globalModBlacklistUpdateSchema>
+
+export interface GlobalModBlacklistEntryDto {
+  workshopId: string
+  modName: string | null
+  reason: string
+  createdBy: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface GlobalModBlacklistListDto {
+  items: GlobalModBlacklistEntryDto[]
+}
+
+export interface GlobalModBlacklistAffectedInstanceDto {
+  instanceId: string
+  instanceName: string
+  running: boolean
+  wasEnabled: boolean
+  disabled: boolean
+}
+
+export interface GlobalModBlacklistMutationResult {
+  entry: GlobalModBlacklistEntryDto
+  affectedInstances: GlobalModBlacklistAffectedInstanceDto[]
+}
+
+export interface GlobalModBlacklistBatchResult {
+  entries: GlobalModBlacklistEntryDto[]
+  affectedInstances: GlobalModBlacklistAffectedInstanceDto[]
+}

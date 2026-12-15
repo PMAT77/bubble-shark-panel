@@ -20,6 +20,7 @@ import { getGameInstanceById, listInstanceMods, replaceInstanceModRecords } from
 import type { DbInstanceMod } from '../../shared/db/types'
 import { withInstanceContentOperation, markContentRecoveryFailed } from '../../shared/instance-content/operation'
 import { beginContentTransaction, makeModRecord, protectModConfiguration, rollbackContentSnapshot } from '../../shared/instance-content/state'
+import { findBlacklistedWorkshopEntries, getBlacklistLookupMapSafe, ModBlacklistedError } from './mod-blacklist-service'
 import { loadServerConfig } from '../../shared/config'
 
 const TTL = 60 * 60 * 1000
@@ -133,9 +134,17 @@ export async function inspectLocalMod(payload: Readable, instanceId: string, own
     }
     const outside = archive.fileCount - items.reduce((count, item) => count + item.fileCount, 0)
     const warnings = outside ? [`有 ${outside} 个文件位于 Mod 目录之外，不会安装`] : []
+    const candidateIds = [...new Set(items.flatMap(item => [
+      item.workshopId,
+      ...item.idCandidates.map(candidate => candidate.workshopId),
+    ]).filter((id): id is string => Boolean(id)))]
+    const blacklistMap = await getBlacklistLookupMapSafe(candidateIds)
+    const blacklistedWorkshopIds = Object.fromEntries(
+      [...blacklistMap.entries()].map(([id, entry]) => [id, entry.reason]),
+    )
     saveRecord(root, record)
     const single = items.length === 1 ? items[0]! : null
-    return { importId: received.uploadId, items, reservedWorkshopIds: [BSP_WORLD_SEED_MOD_ID],
+    return { importId: received.uploadId, items, reservedWorkshopIds: [BSP_WORLD_SEED_MOD_ID], blacklistedWorkshopIds,
       workshopId: single?.workshopId ?? null, idCandidates: single?.idCandidates ?? [], name: single?.name ?? null,
       version: single?.version ?? null, fileCount: archive.fileCount, sizeBytes: archive.sizeBytes,
       warnings: [...warnings, ...(single?.warnings ?? [])], existing: single?.existing ?? false }
@@ -210,6 +219,10 @@ export async function commitLocalMods(input: ModImportCommit, instanceId: string
       seenIds.add(item.workshopId)
     }
     if (record.items.some(item => !item.installedWorkshopId && !seen.has(item.itemId))) throw new Error('请提交全部未完成的 Mod')
+    const blockedEntries = await findBlacklistedWorkshopEntries(requested.map(item => item.workshopId))
+    if (blockedEntries.length > 0) {
+      throw new ModBlacklistedError(blockedEntries)
+    }
     const instance = await getGameInstanceById(instanceId)
     if (!instance || instance.status !== 'stopped') throw new Error('请先停止实例再导入 Mod')
     await assertInstanceRuntimeStopped(instanceId)

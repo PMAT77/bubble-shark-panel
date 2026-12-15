@@ -276,6 +276,7 @@ async function handleSaveToken() {
       pauseWhenEmpty: cfg.pauseWhenEmpty,
       voteEnabled: cfg.voteEnabled,
       clusterIntention: cfg.clusterIntention,
+      clusterLanguage: cfg.clusterLanguage,
       tickRate: cfg.tickRate,
       whitelistSlots: cfg.whitelistSlots,
       maxSnapshots: cfg.maxSnapshots,
@@ -381,7 +382,7 @@ async function handleSkipToGallery() {
             <div class="field-label">
               世界名称
             </div>
-            <NInput v-model:value="worldName" :disabled="preparing" placeholder="输入世界名称" maxlength="64" />
+            <NInput v-model:value="worldName" :disabled="preparing" class="dst-emoji-input" placeholder="输入世界名称" maxlength="64" />
           </div>
 
           <div>
@@ -492,7 +493,7 @@ async function handleSkipToGallery() {
           <div v-if="localSaves.length > 0" class="save-list">
             <div v-for="save in localSaves" :key="save.id" class="save-item">
               <div class="min-w-0">
-                <div class="font-medium text-sm text-[#F3EDE6] truncate">
+                <div class="font-medium text-sm text-[#F3EDE6] truncate dst-emoji-text">
                   {{ save.clusterName || save.clusterDirName }}
                 </div>
                 <div class="text-xs text-[#A39689] truncate mt-0.5">

@@ -4,7 +4,7 @@ import type { ShardId } from '@/api/modules/shard'
 import type { InstanceWorldOverview } from '@/api/modules/world-config'
 import apiShard from '@/api/modules/shard'
 import apiSystem from '@/api/modules/system'
-import { NButton, NCard, NEmpty, NSpin, NTag } from 'naive-ui'
+import { NButton, NCard, NEmpty, NSkeleton, NTag } from 'naive-ui'
 import { computed, onMounted, ref } from 'vue'
 import { routeToDstWorldSettings } from '@/navigation/game-routes'
 import { resolveShardDisplayStatus, statusTagType } from '@/constants/statusDictionary'
@@ -31,7 +31,10 @@ const props = defineProps<{
   error?: string
   worldState?: InstanceWorldState | null
   loading?: boolean
+  expectedWorldCount?: number
 }>()
+
+const skeletonCardCount = computed(() => Math.max(1, Math.min(4, props.expectedWorldCount ?? 1)))
 
 const emit = defineEmits<{
   refreshed: []
@@ -156,8 +159,45 @@ function goWorldSettings() {
 
 <template>
   <NCard size="small">
-    <h2 class="mb-4 text-base font-medium">世界概览</h2>
-    <NSpin v-if="loading && !overview" class="block mx-auto my-6" />
+    <div class="mb-4 flex items-center justify-between gap-2">
+      <h2 class="text-base font-medium">世界概览</h2>
+      <NButton v-if="instance && overview && canViewWorld" size="tiny" quaternary @click="goWorldSettings">
+        世界设置
+      </NButton>
+    </div>
+    <div v-if="loading && !overview" class="overview-skeleton" aria-busy="true">
+      <span class="sr-only" role="status">正在加载世界概览</span>
+      <p class="mb-3 flex items-center gap-1 text-sm text-muted-foreground">
+        <span>游戏进度：</span>
+        <NSkeleton text :sharp="false" class="!w-28 !h-4" aria-hidden="true" />
+      </p>
+      <div class="world-overview-grid" aria-hidden="true">
+        <div
+          v-for="idx in skeletonCardCount"
+          :key="idx"
+          class="rounded-lg border border-border p-3 space-y-2"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <NSkeleton text :sharp="false" class="!w-16 !h-5" />
+            <NSkeleton text :sharp="false" class="!w-14 !h-5 rounded" />
+          </div>
+          <dl class="text-sm text-muted-foreground space-y-1">
+            <div class="flex items-center justify-between gap-2">
+              <dt>世界生成</dt>
+              <dd><NSkeleton text :sharp="false" class="!w-12 !h-4" /></dd>
+            </div>
+            <div class="flex items-center justify-between gap-2">
+              <dt>地图预设</dt>
+              <dd><NSkeleton text :sharp="false" class="!w-16 !h-4" /></dd>
+            </div>
+            <div class="flex items-center justify-between gap-2">
+              <dt>游戏端口</dt>
+              <dd><NSkeleton text :sharp="false" class="!w-12 !h-4" /></dd>
+            </div>
+          </dl>
+        </div>
+      </div>
+    </div>
     <template v-else-if="instance && overview">
       <!--
         这一行始终占位：读数在刷新与轮询之间会短暂为空（实例未运行、查询失败或还没回来），
@@ -209,17 +249,8 @@ function goWorldSettings() {
         单容器 bridge 模式需在 NAS 容器设置中映射以上 UDP 游戏端口（host 模式无需配置）。
       </p>
 
-      <div v-if="overview.source === 'manifest'" class="mt-3 flex justify-end">
-        <NButton size="tiny" secondary @click="goWorldSettings">世界设置</NButton>
-      </div>
-      <div v-else-if="!cavesEnabled" class="mt-3 rounded-md bg-muted/50 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
-        <span class="text-xs text-muted-foreground">未开启洞穴</span>
-        <NButton v-if="canViewWorld" size="tiny" secondary @click="goWorldSettings">
-          世界设置
-        </NButton>
-      </div>
       <div
-        v-else-if="cavesEnabled && cavesShard && !cavesShard.configured"
+        v-if="cavesEnabled && cavesShard && !cavesShard.configured"
         class="mt-3 rounded-md bg-muted/50 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2"
       >
         <span class="text-sm text-muted-foreground">洞穴尚未准备好</span>
@@ -247,5 +278,15 @@ function goWorldSettings() {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
   gap: 12px;
+}
+
+.overview-skeleton :deep(.n-skeleton) {
+  animation-delay: 150ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .overview-skeleton :deep(.n-skeleton) {
+    animation: none !important;
+  }
 }
 </style>

@@ -105,6 +105,17 @@ describe('DesktopSettings.vue', () => {
       downloadAndInstallUpdate: vi.fn(),
       getDesktopPreferences: getDesktopPreferencesMock,
       updateDesktopPreferences: updateDesktopPreferencesMock,
+      getReleaseNotes: vi.fn().mockResolvedValue({
+        currentVersion: '1.1.0',
+        lastSeenVersion: '1.1.0',
+        hasUnread: false,
+        currentEntry: null,
+        versions: [],
+        availableUpdate: null,
+        releaseUrl: 'https://github.com/PMAT77/bubble-shark-panel/releases/tag/v1.1.0',
+      }),
+      markReleaseNotesSeen: vi.fn(),
+      onOpenReleaseNotes: vi.fn(() => () => {}),
     }
   })
 

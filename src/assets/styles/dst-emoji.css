@@ -16,13 +16,28 @@
 }
 
 .dst-emoji-text,
+.dst-emoji-input,
+.dst-emoji-input.n-input .n-input__input-el,
+.dst-emoji-input.n-input .n-input__textarea-el,
+.dst-emoji-input.n-input .n-input__input-mirror,
+.dst-emoji-input.n-input .n-input__textarea-mirror,
+.dst-emoji-input.n-input .n-input__placeholder,
+.dst-emoji-input .n-input__input-el,
+.dst-emoji-input .n-input__textarea-el,
 .dst-emoji-input input,
 .dst-emoji-input textarea {
-  font-family: 'DstEmoji', var(--n-font-family, inherit);
+  font-family: 'DstEmoji', var(--n-font-family, v-sans, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
   font-size-adjust: from-font;
 }
 
 .dst-emoji-mono,
+.dst-emoji-mono.n-input .n-input__input-el,
+.dst-emoji-mono.n-input .n-input__textarea-el,
+.dst-emoji-mono.n-input .n-input__input-mirror,
+.dst-emoji-mono.n-input .n-input__textarea-mirror,
+.dst-emoji-mono.n-input .n-input__placeholder,
+.dst-emoji-mono .n-input__input-el,
+.dst-emoji-mono .n-input__textarea-el,
 .dst-emoji-mono input,
 .dst-emoji-mono textarea {
   font-family: 'DstEmoji', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;

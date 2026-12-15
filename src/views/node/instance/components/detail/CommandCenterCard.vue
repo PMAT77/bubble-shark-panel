@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import type { InstanceConnectInfo, InstanceConsoleCommandShard, InstanceItem, InstanceMaintenancePushLog } from '@/api/modules/instance'
 import apiInstance from '@/api/modules/instance'
+import DstEmojiPicker from '@/components/DstEmojiPicker.vue'
+import type { DstEmojiItem } from '@/constants/dstEmoji'
+import { createDstEmojiInserter } from '@/utils/dstEmojiInsert'
 import { keyboardTabProps } from '@/utils/keyboardTab'
 import { NButton, NCard, NEmpty, NInput, NRadioButton, NRadioGroup, NTabPane, NTabs, NTag, useDialog } from 'naive-ui'
 import { computed, ref, watch } from 'vue'
@@ -86,6 +89,19 @@ async function sendCommand(command: string) {
 /* ------------------------------ 自定义指令 ------------------------------ */
 
 const customCommand = ref('')
+const customCommandInputRef = ref<InstanceType<typeof NInput> | null>(null)
+
+const customCommandEmoji = createDstEmojiInserter({
+  getValue: () => customCommand.value,
+  setValue: (next) => {
+    customCommand.value = next
+  },
+  getInputRef: () => customCommandInputRef.value,
+})
+
+function handleInsertCustomCommandEmoji(emoji: DstEmojiItem) {
+  customCommandEmoji.insert(emoji.char)
+}
 
 function sendCustomCommand() {
   const text = customCommand.value.trim()
@@ -100,11 +116,27 @@ function sendCustomCommand() {
 /* ------------------------------ 世界公告 ------------------------------ */
 
 const maintenanceMessage = ref('')
+const maintenanceMessageInputRef = ref<InstanceType<typeof NInput> | null>(null)
 const maintenanceDraftUpdatedAt = ref<string | null>(null)
 const maintenancePushLogs = ref<InstanceMaintenancePushLog[]>([])
 const maintenanceLoading = ref(false)
 const maintenanceSaving = ref(false)
 const maintenancePushing = ref(false)
+
+const maintenanceMessageEmoji = createDstEmojiInserter({
+  getValue: () => maintenanceMessage.value,
+  setValue: (next) => {
+    maintenanceMessage.value = next
+  },
+  getInputRef: () => maintenanceMessageInputRef.value,
+  maxLength: 500,
+})
+
+function handleInsertMaintenanceMessageEmoji(emoji: DstEmojiItem) {
+  if (!maintenanceMessageEmoji.insert(emoji.char)) {
+    faToast.warning('公告内容已达 500 字符上限')
+  }
+}
 
 async function loadMaintenanceAnnounce() {
   if (!props.instance) {
@@ -230,13 +262,22 @@ defineExpose({
             （{{ cavesCommandDisabledHint }}）
           </span>
         </div>
-        <form class="flex gap-2 items-start" @submit.prevent="sendCustomCommand">
+        <form class="flex gap-2 items-center" @submit.prevent="sendCustomCommand">
           <NInput
+            ref="customCommandInputRef"
             v-model:value="customCommand"
             :input-props="{ 'aria-label': '游戏控制台命令', spellcheck: false }"
-            class="flex-1"
+            class="flex-1 font-mono dst-emoji-mono"
             placeholder="例如 c_listallplayers() 或 TheNet:Announce('hello')"
             :disabled="!running || commandSending || maintenanceBusy"
+          />
+          <DstEmojiPicker
+            size="medium"
+            trigger-label="向自定义指令插入饥荒表情"
+            :disabled="!running || commandSending || maintenanceBusy"
+            @open="customCommandEmoji.captureSelection()"
+            @close="customCommandEmoji.clearSelection()"
+            @select="handleInsertCustomCommandEmoji"
           />
           <NButton
             attr-type="submit"
@@ -259,6 +300,7 @@ defineExpose({
 
       <NTabPane v-if="hasPermission('instance.console:read')" :tab-props="keyboardTabProps(activeTab === 'announce')" name="announce" tab="世界公告">
         <NInput
+          ref="maintenanceMessageInputRef"
           v-model:value="maintenanceMessage"
           :input-props="{ 'aria-label': '世界公告' }"
           type="textarea"
@@ -267,32 +309,45 @@ defineExpose({
           :maxlength="500"
           show-count
           :autosize="{ minRows: 4, maxRows: 8 }"
-          class="mb-3"
+          class="mb-3 dst-emoji-input"
         />
         <p v-if="maintenanceDraftUpdatedAt" class="text-xs text-muted-foreground mb-3">
           草稿上次保存：{{ formatDateTime(maintenanceDraftUpdatedAt) }}
         </p>
-        <NSpace class="mb-6" justify="start" wrap>
-          <NButton
-            size="small"
-            :loading="maintenanceSaving"
-            :disabled="maintenanceLoading || maintenancePushing"
-            @click="saveMaintenanceDraft"
+        <div class="mb-6 flex flex-wrap items-center justify-between gap-2">
+          <NSpace :size="8" wrap>
+            <NButton
+              size="small"
+              :loading="maintenanceSaving"
+              :disabled="maintenanceLoading || maintenancePushing"
+              @click="saveMaintenanceDraft"
+              v-if="hasPermission('maintenance:write')"
+            >
+              保存草稿
+            </NButton>
+            <NButton
+              size="small"
+              type="primary"
+              :loading="maintenancePushing"
+              :disabled="!running || maintenanceLoading || maintenanceSaving"
+              @click="confirmPushMaintenanceAnnounce"
+              v-if="hasPermission('maintenance:write')"
+            >
+              推送到房间
+            </NButton>
+          </NSpace>
+          <DstEmojiPicker
             v-if="hasPermission('maintenance:write')"
-          >
-            保存草稿
-          </NButton>
-          <NButton
             size="small"
-            type="primary"
-            :loading="maintenancePushing"
-            :disabled="!running || maintenanceLoading || maintenanceSaving"
-            @click="confirmPushMaintenanceAnnounce"
-            v-if="hasPermission('maintenance:write')"
-          >
-            推送到房间
-          </NButton>
-        </NSpace>
+            show-text
+            placement="bottom-end"
+            trigger-label="向世界公告插入饥荒表情"
+            :disabled="maintenanceLoading || maintenanceSaving || maintenancePushing"
+            @open="maintenanceMessageEmoji.captureSelection()"
+            @close="maintenanceMessageEmoji.clearSelection()"
+            @select="handleInsertMaintenanceMessageEmoji"
+          />
+        </div>
         <p class="text-xs text-muted-foreground mb-2">
           最近推送记录
         </p>
@@ -314,7 +369,7 @@ defineExpose({
               <span class="text-muted-foreground">{{ formatDateTime(item.pushedAt) }}</span>
               <span class="text-muted-foreground">· {{ item.operatorAccount }}</span>
             </div>
-            <p class="whitespace-pre-wrap break-all">
+            <p class="whitespace-pre-wrap break-all dst-emoji-text">
               {{ item.message }}
             </p>
             <p v-if="item.errorMessage" class="text-rose-500 mt-1">

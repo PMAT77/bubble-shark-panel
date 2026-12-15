@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import type { InstanceMaintenancePushLog } from '@/api/modules/instance'
 import apiInstance from '@/api/modules/instance'
+import DstEmojiPicker from '@/components/DstEmojiPicker.vue'
+import type { DstEmojiItem } from '@/constants/dstEmoji'
+import { createDstEmojiInserter } from '@/utils/dstEmojiInsert'
 import { NButton, NEmpty, NInput, NSpace, NTag, useDialog } from 'naive-ui'
 import { formatDateTime } from '../utils'
 
@@ -21,7 +24,23 @@ const { auth: hasPermission } = useAppAuth()
 const dialog = useDialog()
 
 const message = ref('')
+const messageInputRef = ref<InstanceType<typeof NInput> | null>(null)
 const draftUpdatedAt = ref<string | null>(null)
+
+const messageEmoji = createDstEmojiInserter({
+  getValue: () => message.value,
+  setValue: (next) => {
+    message.value = next
+  },
+  getInputRef: () => messageInputRef.value,
+  maxLength: 500,
+})
+
+function handleInsertMessageEmoji(emoji: DstEmojiItem) {
+  if (!messageEmoji.insert(emoji.char)) {
+    faToast.warning('公告内容已达 500 字符上限')
+  }
+}
 const pushLogs = ref<InstanceMaintenancePushLog[]>([])
 const loading = ref(false)
 const saving = ref(false)
@@ -125,6 +144,7 @@ defineExpose({
 <template>
   <div>
     <NInput
+      ref="messageInputRef"
       v-model:value="message"
       type="textarea"
       placeholder="例如：10 分钟后面板升级，游戏服保持在线，暂无法打开管理页"
@@ -137,27 +157,40 @@ defineExpose({
     <p v-if="draftUpdatedAt" class="text-xs text-muted-foreground mb-3">
       草稿上次保存：{{ formatDateTime(draftUpdatedAt) }}
     </p>
-    <NSpace class="mb-6" justify="start" wrap>
-      <NButton
+    <div class="mb-6 flex flex-wrap items-center justify-between gap-2">
+      <NSpace :size="8" wrap>
+        <NButton
+          v-if="hasPermission('maintenance:write')"
+          size="small"
+          :loading="saving"
+          :disabled="loading || pushing"
+          @click="saveDraft"
+        >
+          保存草稿
+        </NButton>
+        <NButton
+          v-if="hasPermission('maintenance:write')"
+          size="small"
+          type="primary"
+          :loading="pushing"
+          :disabled="!running || loading || saving"
+          @click="confirmPush"
+        >
+          推送到房间
+        </NButton>
+      </NSpace>
+      <DstEmojiPicker
         v-if="hasPermission('maintenance:write')"
         size="small"
-        :loading="saving"
-        :disabled="loading || pushing"
-        @click="saveDraft"
-      >
-        保存草稿
-      </NButton>
-      <NButton
-        v-if="hasPermission('maintenance:write')"
-        size="small"
-        type="primary"
-        :loading="pushing"
-        :disabled="!running || loading || saving"
-        @click="confirmPush"
-      >
-        推送到房间
-      </NButton>
-    </NSpace>
+        show-text
+        placement="bottom-end"
+        trigger-label="向维护公告插入饥荒表情"
+        :disabled="loading || saving || pushing"
+        @open="messageEmoji.captureSelection()"
+        @close="messageEmoji.clearSelection()"
+        @select="handleInsertMessageEmoji"
+      />
+    </div>
     <p class="text-xs text-muted-foreground mb-2">
       最近推送记录
     </p>

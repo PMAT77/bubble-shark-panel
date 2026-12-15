@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { downloadBlob } from '@/utils/downloadBlob'
+import DstEmojiPicker from '@/components/DstEmojiPicker.vue'
 import WorldMaintenancePanel from '@/components/WorldMaintenancePanel.vue'
+import type { DstEmojiItem } from '@/constants/dstEmoji'
+import { createDstEmojiInserter } from '@/utils/dstEmojiInsert'
 import ConsoleConnectCard from './components/ConsoleConnectCard.vue'
 import ConsoleLogHistoryModal from './components/ConsoleLogHistoryModal.vue'
 import ConsoleMaintenanceTab from './components/ConsoleMaintenanceTab.vue'
@@ -56,6 +59,17 @@ const connectInfoLoading = ref(false)
 const running = ref(false)
 const activeTab = ref<ConsoleTab>('console')
 const commandInput = ref('')
+const commandInputRef = ref<InstanceType<typeof NInput> | null>(null)
+const commandInputEmoji = createDstEmojiInserter({
+  getValue: () => commandInput.value,
+  setValue: (next) => {
+    commandInput.value = next
+  },
+  getInputRef: () => commandInputRef.value,
+})
+function handleInsertConsoleCommandEmoji(emoji: DstEmojiItem) {
+  commandInputEmoji.insert(emoji.char)
+}
 const commandShard = ref<string | null>('master')
 let commandTargetInitialized = false
 const commandSending = ref(false)
@@ -521,13 +535,23 @@ onBeforeUnmount(deactivate)
             <p class="text-sm text-muted-foreground mb-4 leading-relaxed">
               修改玩家属性、生成物品时，请选择玩家所在的世界。
             </p>
-            <form class="flex gap-2 items-start" @submit.prevent="sendCommand()">
+            <form class="flex gap-2 items-center" @submit.prevent="sendCommand()">
               <NInput
+                ref="commandInputRef"
                 v-model:value="commandInput"
                 :input-props="{ 'aria-label': '游戏控制台命令' }"
                 class="flex-1 font-mono dst-emoji-mono"
                 placeholder="例如 c_save() 或 TheNet:Announce('hello')"
                 :disabled="!running || !commandTargetAvailable || commandSending || maintenanceBusy"
+              />
+              <DstEmojiPicker
+                v-if="hasPermission('console:command')"
+                size="medium"
+                trigger-label="向控制台命令插入饥荒表情"
+                :disabled="!running || !commandTargetAvailable || commandSending || maintenanceBusy"
+                @open="commandInputEmoji.captureSelection()"
+                @close="commandInputEmoji.clearSelection()"
+                @select="handleInsertConsoleCommandEmoji"
               />
               <NButton
                 v-if="hasPermission('console:command')"

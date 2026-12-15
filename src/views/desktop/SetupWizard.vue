@@ -15,7 +15,10 @@ import apiBackup from '@/api/modules/backup'
 import apiCluster from '@/api/modules/cluster'
 import apiInstance from '@/api/modules/instance'
 import apiNode from '@/api/modules/node'
+import DstEmojiPicker from '@/components/DstEmojiPicker.vue'
+import type { DstEmojiItem } from '@/constants/dstEmoji'
 import { getDesktopBridge } from '@/utils/desktop-bridge'
+import { createDstEmojiInserter } from '@/utils/dstEmojiInsert'
 import type { LocalKleiSaveCandidate } from '../../../shared/contracts/desktop-ipc'
 import { persistLastActiveInstanceId } from './desktop-preferences'
 import { DESKTOP_PATHS, desktopWorldLocation } from './desktop-routes'
@@ -33,11 +36,27 @@ const currentStep = ref(1)
 const worldInstallRoot = ref('D:\\BubbleSharkData\\instances')
 const freeGb = ref<number | null>(null)
 const worldName = ref('MyDSTWorld')
+const worldNameInputRef = ref<InstanceType<typeof NInput> | null>(null)
 const proxyEnabled = ref(false)
 const detectedProxy = ref<string | null>(null)
 const followSystemProxy = ref(true)
 
 const preparing = ref(false)
+
+const worldNameEmoji = createDstEmojiInserter({
+  getValue: () => worldName.value,
+  setValue: (next) => {
+    worldName.value = next
+  },
+  getInputRef: () => worldNameInputRef.value,
+  maxLength: 64,
+})
+
+function handleInsertWorldNameEmoji(emoji: DstEmojiItem) {
+  if (!worldNameEmoji.insert(emoji.char)) {
+    message.warning('世界名称已达 64 字符上限')
+  }
+}
 const installPercent = ref(0)
 const installPhaseText = ref('')
 const installError = ref('')
@@ -382,7 +401,24 @@ async function handleSkipToGallery() {
             <div class="field-label">
               世界名称
             </div>
-            <NInput v-model:value="worldName" :disabled="preparing" class="dst-emoji-input" placeholder="输入世界名称" maxlength="64" />
+            <div class="flex items-center gap-2">
+              <NInput
+                ref="worldNameInputRef"
+                v-model:value="worldName"
+                :disabled="preparing"
+                class="flex-1 dst-emoji-input"
+                placeholder="输入世界名称"
+                maxlength="64"
+              />
+              <DstEmojiPicker
+                size="medium"
+                trigger-label="向世界名称插入饥荒表情"
+                :disabled="preparing"
+                @open="worldNameEmoji.captureSelection()"
+                @close="worldNameEmoji.clearSelection()"
+                @select="handleInsertWorldNameEmoji"
+              />
+            </div>
           </div>
 
           <div>

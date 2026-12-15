@@ -906,14 +906,14 @@ async function handleConfirmDeleteInstance() {
     <!-- 删除世界二次确认弹窗 -->
     <NModal v-model:show="showDeleteModal" preset="card" title="删除世界" style="width: 440px; max-width: 94vw;">
       <div v-if="activeInstance" class="space-y-3 text-sm">
-        <NAlert type="error" :bordered="false">
+        <NAlert type="error" :bordered="false" class="dst-emoji-text">
           将永久删除「{{ activeInstance.name }}」及其世界存档与服务端文件，此操作不可恢复。
         </NAlert>
         <div>
-          <div class="mb-1 text-xs text-muted-foreground">
+          <div class="mb-1 text-xs text-muted-foreground dst-emoji-text">
             请输入世界名称「{{ activeInstance.name }}」以确认删除：
           </div>
-          <NInput v-model:value="deleteConfirmName" :placeholder="activeInstance.name" />
+          <NInput v-model:value="deleteConfirmName" class="dst-emoji-input" :placeholder="activeInstance.name" />
         </div>
         <div class="flex justify-end gap-2">
           <NButton @click="showDeleteModal = false">

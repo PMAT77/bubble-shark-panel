@@ -96,6 +96,12 @@ function triangle(x1, y1, x2, y2, x3, y3) {
 function buildIconLayers(codePoint) {
   // 图层格式: Array<{ colorIndex: number, contours: Array<Array<[number, number]>> }>
   switch (codePoint) {
+    case 0xF0000: // 魔法骷髅 Arcane
+      return [
+        { colorIndex: 6, contours: [circle(500, 410, 320, 14)] },
+        { colorIndex: 8, contours: [circle(500, 465, 210, 14), rect(380, 160, 620, 350)] },
+        { colorIndex: 6, contours: [circle(420, 475, 48, 10), circle(580, 475, 48, 10), rect(430, 160, 465, 255), rect(535, 160, 570, 255)] },
+      ]
     case 0xF0001: // 皮弗娄牛 Beefalo
       return [
         { colorIndex: 7, contours: [circle(500, 360, 270, 14), rect(350, 80, 430, 240), rect(570, 80, 650, 240)] },
@@ -124,6 +130,40 @@ function buildIconLayers(codePoint) {
         { colorIndex: 8, contours: [circle(500, 380, 310, 14)] },
         { colorIndex: 5, contours: [circle(500, 380, 170, 12)] },
         { colorIndex: 9, contours: [circle(500, 380, 85, 10)] },
+      ]
+    case 0xF0006: // 假牙 Faketeeth
+      return [
+        { colorIndex: 10, contours: [rect(190, 470, 810, 650), rect(190, 130, 810, 310)] },
+        {
+          colorIndex: 8,
+          contours: [
+            rect(230, 395, 345, 515),
+            rect(370, 395, 485, 515),
+            rect(515, 395, 630, 515),
+            rect(655, 395, 770, 515),
+            rect(230, 265, 345, 375),
+            rect(370, 265, 485, 375),
+            rect(515, 265, 630, 375),
+            rect(655, 265, 770, 375),
+          ],
+        },
+        { colorIndex: 9, contours: [rect(210, 372, 790, 398)] },
+      ]
+    case 0xF0007: // 农田 Farm
+      return [
+        { colorIndex: 7, contours: [rect(130, 110, 870, 340), rect(190, 340, 810, 420)] },
+        {
+          colorIndex: 4,
+          contours: [
+            rect(275, 390, 325, 590),
+            triangle(300, 560, 190, 660, 290, 700),
+            rect(475, 390, 525, 650),
+            triangle(500, 600, 380, 730, 495, 760),
+            rect(675, 390, 725, 590),
+            triangle(700, 560, 810, 660, 710, 700),
+          ],
+        },
+        { colorIndex: 3, contours: [circle(500, 690, 55, 10), circle(300, 610, 45, 10), circle(700, 610, 45, 10)] },
       ]
     case 0xF0008: // 火焰 Fire
       return [
@@ -197,6 +237,12 @@ function buildIconLayers(codePoint) {
       return [
         { colorIndex: 8, contours: [circle(500, 490, 260, 14), rect(350, 140, 650, 350)] },
         { colorIndex: 9, contours: [circle(400, 500, 58, 10), circle(600, 500, 58, 10), rect(410, 140, 450, 250), rect(550, 140, 590, 250)] },
+      ]
+    case 0xF0016: // 高礼帽 Tophat
+      return [
+        { colorIndex: 9, contours: [rect(130, 150, 870, 255), cw([[270, 240], [230, 720], [770, 720], [730, 240]])] },
+        { colorIndex: 2, contours: [rect(258, 255, 742, 365)] },
+        { colorIndex: 1, contours: [rect(445, 270, 555, 350)] },
       ]
     case 0xF0017: // 蜘蛛网 Web
       return [

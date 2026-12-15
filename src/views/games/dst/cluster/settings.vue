@@ -28,6 +28,8 @@ import {
   useNotification,
 } from 'naive-ui'
 import ConfigActionBar from '@/components/ConfigActionBar.vue'
+import DstEmojiPicker from '@/components/DstEmojiPicker.vue'
+import type { DstEmojiItem } from '@/constants/dstEmoji'
 import { useUnsavedChangesGuard } from '@/composables/useUnsavedChangesGuard'
 import { computed, nextTick, onActivated, reactive, ref, shallowRef, watch } from 'vue'
 import apiCluster, {
@@ -40,6 +42,7 @@ import { useNarrowFormLayout } from '@/composables/useNarrowFormLayout'
 import { routeToConsoleMonitor, routeToDstPlayerManage, routeToDstRoomList, routeToDstWorldSettings } from '@/navigation/game-routes'
 import { isDesktopRouteName } from '@/views/desktop/desktop-routes'
 import { isInstanceInstallingStatus } from '@/views/node/instance/instanceDisplay'
+import { createDstEmojiInserter } from '@/utils/dstEmojiInsert'
 import { getPortConflictDialogLabels, isInstancePortConflictError } from '@/utils/instancePortConflict'
 import { tryNotifyHostMemoryPressure } from '@/utils/hostMemoryPressure'
 
@@ -74,6 +77,8 @@ const isSaving = computed(() => activeSaveOperation.value !== null)
 const resetting = ref(false)
 const formRef = ref<FormInst | null>(null)
 const serverConfig = ref<ClusterConfigDto | null>(null)
+const clusterNameInputRef = ref<InstanceType<typeof NInput> | null>(null)
+const clusterDescInputRef = ref<InstanceType<typeof NInput> | null>(null)
 
 const formModel = reactive({
   networkMode: 'offline' as ClusterNetworkMode,
@@ -99,6 +104,36 @@ const formModel = reactive({
   steamGroupId: '',
   steamGroupAdmins: false,
 })
+
+const clusterNameEmoji = createDstEmojiInserter({
+  getValue: () => formModel.clusterName,
+  setValue: (next) => {
+    formModel.clusterName = next
+  },
+  getInputRef: () => clusterNameInputRef.value,
+  maxLength: 128,
+})
+
+const clusterDescEmoji = createDstEmojiInserter({
+  getValue: () => formModel.clusterDescription,
+  setValue: (next) => {
+    formModel.clusterDescription = next
+  },
+  getInputRef: () => clusterDescInputRef.value,
+  maxLength: 2048,
+})
+
+function handleInsertClusterNameEmoji(emoji: DstEmojiItem) {
+  if (!clusterNameEmoji.insert(emoji.char)) {
+    message.warning('房间名称已达 128 字符上限')
+  }
+}
+
+function handleInsertClusterDescEmoji(emoji: DstEmojiItem) {
+  if (!clusterDescEmoji.insert(emoji.char)) {
+    message.warning('房间描述已达 2048 字符上限')
+  }
+}
 
 const gameModeOptions = [
   { label: '生存', value: 'survival' },
@@ -564,16 +599,48 @@ onActivated(() => {
 
           <NCard title="房间信息" size="small" class="mt-4">
             <NFormItem label="房间名称" path="clusterName">
-              <NInput :input-props="{ 'aria-label': '房间名称' }" v-model:value="formModel.clusterName" class="dst-emoji-input" placeholder="游戏大厅显示的名称" />
+              <div class="flex w-full items-center gap-2">
+                <NInput
+                  ref="clusterNameInputRef"
+                  v-model:value="formModel.clusterName"
+                  :input-props="{ 'aria-label': '房间名称', maxlength: 128 }"
+                  class="flex-1 dst-emoji-input"
+                  placeholder="游戏大厅显示的名称"
+                />
+                <DstEmojiPicker
+                  size="medium"
+                  trigger-label="向房间名称插入饥荒表情"
+                  :disabled="isSaving"
+                  @open="clusterNameEmoji.captureSelection()"
+                  @close="clusterNameEmoji.clearSelection()"
+                  @select="handleInsertClusterNameEmoji"
+                />
+              </div>
             </NFormItem>
             <NFormItem label="房间描述">
-              <NInput :input-props="{ 'aria-label': '房间描述' }"
-                v-model:value="formModel.clusterDescription"
-                type="textarea"
-                class="dst-emoji-input"
-                placeholder="可选"
-                :rows="2"
-              />
+              <div class="w-full space-y-1.5">
+                <NInput
+                  ref="clusterDescInputRef"
+                  v-model:value="formModel.clusterDescription"
+                  :input-props="{ 'aria-label': '房间描述', maxlength: 2048 }"
+                  type="textarea"
+                  class="dst-emoji-input"
+                  placeholder="可选"
+                  :rows="2"
+                />
+                <div class="flex justify-end">
+                  <DstEmojiPicker
+                    size="small"
+                    show-text
+                    placement="bottom-end"
+                    trigger-label="向房间描述插入饥荒表情"
+                    :disabled="isSaving"
+                    @open="clusterDescEmoji.captureSelection()"
+                    @close="clusterDescEmoji.clearSelection()"
+                    @select="handleInsertClusterDescEmoji"
+                  />
+                </div>
+              </div>
             </NFormItem>
             <NFormItem label="房间密码">
               <NInput :input-props="{ 'aria-label': '房间密码' }"

@@ -1,24 +1,34 @@
 <div align="center">
 
-<img src="desktop/build/logo.png" alt="BubbleSharkPanel Logo" width="84" />
+<p>
+  <img src="desktop/build/logo.png" alt="BubbleSharkPanel Logo" width="84" />
+</p>
 
-# BubbleSharkPanel
+<h1>BubbleSharkPanel</h1>
 
-**Self-hosted Open-Source Server Management Panel for Don't Starve Together (DST)**
+<p><strong>Self-hosted Open-Source Server Management Panel for Don't Starve Together (DST)</strong></p>
 
-[简体中文](README.md) | English
+<p><a href="README.md">简体中文</a> | English</p>
 
-[![GitHub Stars](https://img.shields.io/github/stars/PMAT77/bubble-shark-panel?style=flat-square&color=E8923A)](https://github.com/PMAT77/bubble-shark-panel/stargazers)
-[![Release](https://img.shields.io/badge/release-v1.3.0-brightgreen?style=flat-square)](https://github.com/PMAT77/bubble-shark-panel/releases/latest)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
-[![CI](https://github.com/PMAT77/bubble-shark-panel/actions/workflows/ci.yml/badge.svg)](https://github.com/PMAT77/bubble-shark-panel/actions/workflows/ci.yml)
-![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20NAS-2b251f?style=flat-square)
+<p>
+  <a href="https://github.com/PMAT77/bubble-shark-panel/stargazers"><img src="https://img.shields.io/github/stars/PMAT77/bubble-shark-panel?style=flat-square&color=E8923A" alt="GitHub Stars" height="20" /></a>
+  <a href="https://github.com/PMAT77/bubble-shark-panel/releases/latest"><img src="https://img.shields.io/badge/release-v1.3.0-brightgreen?style=flat-square" alt="Release v1.3.0" height="20" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT" height="20" /></a>
+  <a href="https://github.com/PMAT77/bubble-shark-panel/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/PMAT77/bubble-shark-panel/ci.yml?branch=main&style=flat-square&label=CI" alt="CI" height="20" /></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20NAS-2b251f?style=flat-square" alt="Platform" height="20" />
+</p>
 
-[Website](https://bubble-shark.online/) · [Live Read-Only Demo](http://111.170.172.120:50155) · [Visual Preview](#visual-preview) · [Quick Start](#quick-start) · [Save Import](#save-import)
+<p>
+  <a href="https://bubble-shark.online/">Website</a> ·
+  <a href="http://111.170.172.120:50155">Live Read-Only Demo</a> ·
+  <a href="#visual-preview">Visual Preview</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#save-import">Save Import</a>
+</p>
 
-<br />
-
-<img src="docs/assets/hero-desktop-workbench.png" alt="BubbleSharkPanel Windows Desktop Workbench" width="100%" />
+<p>
+  <img src="docs/assets/hero-desktop-workbench.png" alt="BubbleSharkPanel Windows Desktop Workbench" width="100%" />
+</p>
 
 </div>
 
@@ -43,34 +53,44 @@ Open the [Live Demo](http://111.170.172.120:50155) to inspect instances, world c
 
 <table>
   <tr>
-    <td width="50%" align="center">
+    <td width="50%" align="center" valign="top">
       <img src="docs/assets/feature-terrain-map.webp" alt="Interactive Hand-Drawn Terrain Map" width="100%" />
       <br />
-      <strong>Interactive Hand-Drawn Terrain Map</strong>: Zoom/pan canvas, live world coordinates, wormhole pair highlights, and 19 landmark categories
+      <strong>Interactive Hand-Drawn Terrain Map</strong>
+      <br />
+      <sub>Zoom/pan canvas, live coordinates, wormhole pair highlights, and 19 landmark categories</sub>
     </td>
-    <td width="50%" align="center">
+    <td width="50%" align="center" valign="top">
       <img src="docs/assets/feature-portal-pairing.webp" alt="Dual-Map Multi-World Portal Pairing" width="100%" />
       <br />
-      <strong>Multi-World Dual-Map Portal Pairing</strong>: Multiple surface & cave worlds per instance with side-by-side map pairing and topology view
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="docs/assets/feature-dst-emoji.gif" alt="DST Official Vector Emoji Picker Demo" width="88%" />
+      <strong>Multi-World Dual-Map Portal Pairing</strong>
       <br />
-      <strong>DST Official Emoji Picker (48 Vector Glyphs)</strong>: Search, filter, and insert PUA icons directly into room names, notices, and console commands
+      <sub>Multiple surface & cave worlds per instance with side-by-side map pairing and topology view</sub>
     </td>
   </tr>
   <tr>
-    <td width="50%" align="center">
+    <td colspan="2" align="center" valign="top">
+      <img src="docs/assets/feature-dst-emoji.gif" alt="DST Official Vector Emoji Picker Demo" width="100%" />
+      <br />
+      <strong>DST Official Emoji Picker (48 Vector Glyphs)</strong>
+      <br />
+      <sub>Search, filter, and insert PUA icons directly into room names, notices, and console commands</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
       <img src="docs/assets/feature-web-overview.webp" alt="Linux and NAS Host Monitor and Web Cockpit" width="100%" />
       <br />
-      <strong>Host Monitor & Web Cockpit</strong>: Available memory + swap headroom guard, shard states, and auto-start controls
+      <strong>Host Monitor & Web Cockpit</strong>
+      <br />
+      <sub>Available memory + swap headroom guard, shard states, and auto-start controls</sub>
     </td>
-    <td width="50%" align="center">
+    <td width="50%" align="center" valign="top">
       <img src="docs/assets/feature-mods-rbac.webp" alt="Workshop Mod Blacklist and 53-Permission RBAC" width="100%" />
       <br />
-      <strong>Mod Blacklist & 53-Permission RBAC</strong>: Chunked Steam CDN downloader, global mod blacklist, role permissions, and operation audit logs
+      <strong>Mod Blacklist & 53-Permission RBAC</strong>
+      <br />
+      <sub>Chunked Steam CDN downloader, global mod blacklist, role permissions, and operation audit logs</sub>
     </td>
   </tr>
 </table>

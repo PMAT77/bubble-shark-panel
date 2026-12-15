@@ -1,25 +1,35 @@
 <div align="center">
 
-<img src="desktop/build/logo.png" alt="BubbleSharkPanel Logo" width="84" />
+<p>
+  <img src="desktop/build/logo.png" alt="BubbleSharkPanel Logo" width="84" />
+</p>
 
-# BubbleSharkPanel
+<h1>BubbleSharkPanel</h1>
 
-**面向《饥荒联机版》（DST）的开源自托管专用服务器管理面板**
+<p><strong>面向《饥荒联机版》（DST）的开源自托管专用服务器管理面板</strong></p>
 
-简体中文 | [English](README_EN.md)
+<p>简体中文 | <a href="README_EN.md">English</a></p>
 
-[![GitHub Stars](https://img.shields.io/github/stars/PMAT77/bubble-shark-panel?style=flat-square&color=E8923A)](https://github.com/PMAT77/bubble-shark-panel/stargazers)
-[![Release](https://img.shields.io/badge/release-v1.3.0-brightgreen?style=flat-square)](https://github.com/PMAT77/bubble-shark-panel/releases/latest)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
-[![CI](https://github.com/PMAT77/bubble-shark-panel/actions/workflows/ci.yml/badge.svg)](https://github.com/PMAT77/bubble-shark-panel/actions/workflows/ci.yml)
-![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20NAS-2b251f?style=flat-square)
-[![QQ群](https://img.shields.io/badge/QQ%E7%BE%A4-1055694763-12B7F5?style=flat-square&logo=tencentqq&logoColor=white)](#交流与反馈)
+<p>
+  <a href="https://github.com/PMAT77/bubble-shark-panel/stargazers"><img src="https://img.shields.io/github/stars/PMAT77/bubble-shark-panel?style=flat-square&color=E8923A" alt="GitHub Stars" height="20" /></a>
+  <a href="https://github.com/PMAT77/bubble-shark-panel/releases/latest"><img src="https://img.shields.io/badge/release-v1.3.0-brightgreen?style=flat-square" alt="Release v1.3.0" height="20" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT" height="20" /></a>
+  <a href="https://github.com/PMAT77/bubble-shark-panel/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/PMAT77/bubble-shark-panel/ci.yml?branch=main&style=flat-square&label=CI" alt="CI" height="20" /></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20NAS-2b251f?style=flat-square" alt="Platform" height="20" />
+  <a href="#交流与反馈"><img src="https://img.shields.io/badge/QQ%E7%BE%A4-1055694763-12B7F5?style=flat-square&logo=tencentqq&logoColor=white" alt="QQ 群 1055694763" height="20" /></a>
+</p>
 
-[官方社区](https://bubble-shark.online/) · [在线预览](http://111.170.172.120:50155) · [界面预览](#界面与特性预览) · [快速安装](#快速安装) · [存档导入](#存档导入)
+<p>
+  <a href="https://bubble-shark.online/">官方社区</a> ·
+  <a href="http://111.170.172.120:50155">在线预览</a> ·
+  <a href="#界面与特性预览">界面预览</a> ·
+  <a href="#快速安装">快速安装</a> ·
+  <a href="#存档导入">存档导入</a>
+</p>
 
-<br />
-
-<img src="docs/assets/hero-desktop-workbench.png" alt="BubbleSharkPanel Windows 桌面端深炭篝火工作台" width="100%" />
+<p>
+  <img src="docs/assets/hero-desktop-workbench.png" alt="BubbleSharkPanel Windows 桌面端运行界面" width="100%" />
+</p>
 
 </div>
 
@@ -44,34 +54,44 @@
 
 <table>
   <tr>
-    <td width="50%" align="center">
+    <td width="50%" align="center" valign="top">
       <img src="docs/assets/feature-terrain-map.webp" alt="手绘质感交互地形图与 19 类地标图例" width="100%" />
       <br />
-      <strong>原生手绘质感交互地形图</strong>：支持缩放平移、坐标读数、虫洞互通高亮与 19 类矢量地标筛选
+      <strong>原生手绘质感交互地形图</strong>
+      <br />
+      <sub>支持缩放平移、坐标读数、虫洞互通高亮与 19 类矢量地标筛选</sub>
     </td>
-    <td width="50%" align="center">
+    <td width="50%" align="center" valign="top">
       <img src="docs/assets/feature-portal-pairing.webp" alt="多世界双地图并排可视化入口配对" width="100%" />
       <br />
-      <strong>多世界双地图入口配对</strong>：单实例支持多地上 / 多洞穴世界，并排点选配对与连线拓扑视图
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="docs/assets/feature-dst-emoji.gif" alt="48 枚饥荒官方矢量 Emoji 点选插入演示" width="88%" />
+      <strong>多世界双地图入口配对</strong>
       <br />
-      <strong>饥荒官方 Emoji 点选面板（48 枚彩色矢量图标）</strong>：支持搜索、分类、最近使用与在房间名/公告/控制台光标处连续插入
+      <sub>单实例支持多地上 / 多洞穴世界，并排点选配对与连线拓扑视图</sub>
     </td>
   </tr>
   <tr>
-    <td width="50%" align="center">
+    <td colspan="2" align="center" valign="top">
+      <img src="docs/assets/feature-dst-emoji.gif" alt="48 枚饥荒官方矢量 Emoji 点选插入演示" width="100%" />
+      <br />
+      <strong>饥荒官方 Emoji 点选面板（48 枚彩色矢量图标）</strong>
+      <br />
+      <sub>支持搜索、分类、最近使用与在房间名、公告及控制台光标处连续插入</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
       <img src="docs/assets/feature-web-overview.webp" alt="Linux 与 NAS 主机监控与 Web 实例驾驶舱" width="100%" />
       <br />
-      <strong>主机监控与 Web 运维驾驶舱</strong>：可用内存与缓存区余量预警、实例运行态总览与容器自启
+      <strong>主机监控与 Web 运维驾驶舱</strong>
+      <br />
+      <sub>可用内存与缓存区余量预警、实例运行态总览与容器自启</sub>
     </td>
-    <td width="50%" align="center">
+    <td width="50%" align="center" valign="top">
       <img src="docs/assets/feature-mods-rbac.webp" alt="工坊 Mod 管理黑名单与 53 项细粒度权限矩阵" width="100%" />
       <br />
-      <strong>Mod 黑名单与 53 项细粒度权限</strong>：工坊分块直连下载、全局禁用黑名单、角色权限点与操作审计
+      <strong>Mod 黑名单与 53 项细粒度权限</strong>
+      <br />
+      <sub>工坊分块直连下载、全局禁用黑名单、角色权限点与操作审计</sub>
     </td>
   </tr>
 </table>
@@ -213,7 +233,9 @@ curl -fsSL "https://raw.githubusercontent.com/PMAT77/bubble-shark-panel/v1.3.0/s
 
 ## 交流与反馈
 
-![QQ 群：1055694763](https://img.shields.io/badge/QQ%E7%BE%A4-1055694763-12B7F5?logo=tencentqq&logoColor=white)
+<p>
+  <img src="https://img.shields.io/badge/QQ%E7%BE%A4-1055694763-12B7F5?style=flat-square&logo=tencentqq&logoColor=white" alt="QQ 群：1055694763" height="20" />
+</p>
 
 - 部署、配置与使用问题 → QQ 群 `1055694763`
 - 可复现 Bug 与功能建议 → [提交 Issue](https://github.com/PMAT77/bubble-shark-panel/issues)
@@ -233,8 +255,8 @@ curl -fsSL "https://raw.githubusercontent.com/PMAT77/bubble-shark-panel/v1.3.0/s
 
 <table>
   <tr>
-    <td align="center"><img src="https://cdn.jsdelivr.net/gh/PMAT77/PMAT77CDN@main/imgs/common/collection_wechat.jpg" alt="微信赞助" width="200" /><br />微信赞赏</td>
-    <td align="center"><img src="https://cdn.jsdelivr.net/gh/PMAT77/PMAT77CDN@main/imgs/common/WeChat.jpg" alt="微信联系：PMAT77" width="195" /><br />微信联系</td>
+    <td align="center" valign="top"><img src="https://cdn.jsdelivr.net/gh/PMAT77/PMAT77CDN@main/imgs/common/collection_wechat.jpg" alt="微信赞助" width="200" /><br /><strong>微信赞赏</strong></td>
+    <td align="center" valign="top"><img src="https://cdn.jsdelivr.net/gh/PMAT77/PMAT77CDN@main/imgs/common/WeChat.jpg" alt="微信联系：PMAT77" width="195" /><br /><strong>微信联系</strong></td>
   </tr>
 </table>
 

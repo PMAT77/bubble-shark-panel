@@ -356,6 +356,9 @@ export function simplifyGithubReleaseBody(bodyOrNotes, version, publishedAt = nu
   else if (typeof bodyOrNotes === 'string') {
     rawText = bodyOrNotes
   }
+  if (/<(?:h[1-6]|ul|ol|li|p|div|br)\b[^>]*>/i.test(rawText)) {
+    rawText = htmlReleaseNotesToMarkdown(rawText)
+  }
 
   const lines = rawText.split(/\r?\n/)
   const grouped = {
@@ -441,4 +444,49 @@ export function simplifyGithubReleaseBody(bodyOrNotes, version, publishedAt = nu
     releaseUrl: releaseUrl ?? null,
     source: 'github',
   }
+}
+
+const HTML_ENTITIES = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: '\'',
+  nbsp: ' ',
+  ensp: ' ',
+  emsp: ' ',
+  hellip: '…',
+  mdash: '—',
+  ndash: '–',
+  middot: '·',
+  lsquo: '‘',
+  rsquo: '’',
+  ldquo: '“',
+  rdquo: '”',
+}
+
+function decodeHtmlReleaseEntities(text) {
+  return text.replace(/&(?:#(\d+)|#x([0-9a-f]+)|([a-z][a-z0-9]+));/gi, (entity, decimal, hex, name) => {
+    if (decimal || hex) {
+      const codePoint = Number.parseInt(decimal ?? hex, decimal ? 10 : 16)
+      return codePoint <= 0x10FFFF ? String.fromCodePoint(codePoint) : entity
+    }
+    return HTML_ENTITIES[name.toLowerCase()] ?? entity
+  })
+}
+
+// ponytail: 只需覆盖 GitHub releases.atom 的标题、段落与扁平列表；出现嵌套列表再换解析器
+function htmlReleaseNotesToMarkdown(html) {
+  return decodeHtmlReleaseEntities(
+    String(html)
+      .replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_, level, content) => {
+        return `\n${'#'.repeat(Number(level))} ${content.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()}\n`
+      })
+      .replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (_, content) => {
+        return `\n- ${content.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()}\n`
+      })
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(?:p|div|ul|ol|h[1-6])>/gi, '\n')
+      .replace(/<[^>]+>/g, ''),
+  )
 }

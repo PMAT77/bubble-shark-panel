@@ -3,8 +3,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, it } from 'node:test'
+import type { ClusterSavePayload } from '../../../../../shared/contracts/cluster'
 import type { DbGameInstance } from '../../../shared/db/index'
-import { getClusterConfig, resolveInstanceInstallPath, saveClusterConfig } from './cluster-service'
+import { getClusterConfig, resolveClusterPaths, resolveInstanceInstallPath, saveClusterConfig } from './cluster-service'
 import { resolveCavesServerIniPath } from './shard-layout'
 
 const tempDirs: string[] = []
@@ -48,6 +49,33 @@ function buildInstance(installPath: string | null, id = 'test-instance'): DbGame
     autoStart: false,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
+  }
+}
+
+function buildSavePayload(instanceId: string, overrides: Partial<ClusterSavePayload> = {}): ClusterSavePayload {
+  return {
+    instanceId,
+    networkMode: 'offline',
+    clusterName: 'Wizard Room',
+    clusterDescription: '',
+    clusterPassword: '',
+    gameMode: 'survival',
+    maxPlayers: 6,
+    pvp: false,
+    pauseWhenEmpty: true,
+    voteEnabled: true,
+    clusterIntention: 'cooperative',
+    tickRate: 15,
+    maxSnapshots: 6,
+    shardEnabled: false,
+    bindIp: '127.0.0.1',
+    masterIp: '127.0.0.1',
+    masterPort: 10888,
+    clusterKey: 'supersecretkey',
+    steamGroupOnly: false,
+    steamGroupId: '0',
+    steamGroupAdmins: false,
+    ...overrides,
   }
 }
 
@@ -134,6 +162,73 @@ describe('cluster-service', () => {
     assert.equal(loaded.clusterTokenConfigured, true)
     assert.match(loaded.clusterTokenMasked ?? '', /^pds-\*\*\*\*/)
     assert.ok(!('clusterToken' in loaded))
+  })
+
+  it('starts a new instance offline and persists the token when saved in public mode', () => {
+    const installPath = createTempInstallDir()
+    const instance = buildInstance(installPath)
+    const paths = resolveClusterPaths(installPath)
+    const initial = getClusterConfig(instance)
+
+    assert.equal(initial.networkMode, 'offline')
+    assert.equal(initial.clusterTokenConfigured, false)
+    assert.equal(fs.existsSync(paths.clusterTokenPath), false)
+
+    const token = 'pds-g^KU_wizardtoken123='
+    saveClusterConfig(instance, buildSavePayload(instance.id, {
+      networkMode: 'public',
+      clusterToken: token,
+    }))
+
+    const loaded = getClusterConfig(instance)
+    assert.equal(loaded.networkMode, 'public')
+    assert.equal(loaded.clusterTokenConfigured, true)
+    assert.match(loaded.clusterTokenMasked ?? '', /^pds-\*\*\*\*/)
+    assert.ok(!('clusterToken' in loaded))
+    assert.match(fs.readFileSync(paths.clusterIniPath, 'utf8'), /offline_cluster = false/)
+    assert.match(fs.readFileSync(paths.clusterIniPath, 'utf8'), /lan_only_cluster = false/)
+    assert.equal(fs.readFileSync(paths.clusterTokenPath, 'utf8').trim(), token)
+  })
+
+  it('rejects a new token in non-public modes without changing files', () => {
+    const installPath = createTempInstallDir()
+    const instance = buildInstance(installPath)
+    const paths = resolveClusterPaths(installPath)
+    getClusterConfig(instance)
+    const iniBefore = fs.readFileSync(paths.clusterIniPath, 'utf8')
+
+    for (const networkMode of ['offline', 'lan_only'] as const) {
+      assert.throws(
+        () => saveClusterConfig(instance, buildSavePayload(instance.id, {
+          networkMode,
+          clusterToken: 'pds-g^KU_rejectedtoken123=',
+        })),
+        /仅公网联机模式可以保存 Klei 集群令牌/,
+      )
+    }
+
+    assert.equal(fs.existsSync(paths.clusterTokenPath), false)
+    assert.equal(fs.readFileSync(paths.clusterIniPath, 'utf8'), iniBefore)
+    assert.equal(getClusterConfig(instance).networkMode, 'offline')
+  })
+
+  it('keeps an existing token when switching back to offline without a new token', () => {
+    const installPath = createTempInstallDir()
+    const instance = buildInstance(installPath)
+    const paths = resolveClusterPaths(installPath)
+    const token = 'pds-g^KU_retainedtoken123='
+    saveClusterConfig(instance, buildSavePayload(instance.id, {
+      networkMode: 'public',
+      clusterToken: token,
+    }))
+
+    saveClusterConfig(instance, buildSavePayload(instance.id, { networkMode: 'offline' }))
+
+    const loaded = getClusterConfig(instance)
+    assert.equal(loaded.networkMode, 'offline')
+    assert.equal(loaded.clusterTokenConfigured, true)
+    assert.equal(fs.readFileSync(paths.clusterTokenPath, 'utf8').trim(), token)
+    assert.match(fs.readFileSync(paths.clusterIniPath, 'utf8'), /offline_cluster = true/)
   })
 
   it('auto-scaffolds caves config when enabling shard on room save', () => {

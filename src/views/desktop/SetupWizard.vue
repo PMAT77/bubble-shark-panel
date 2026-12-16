@@ -78,6 +78,9 @@ const createdInstallPath = ref('')
 const clusterToken = ref('')
 const savingToken = ref(false)
 const tokenError = ref('')
+const tokenMissing = ref(false)
+const hasClusterToken = computed(() => Boolean(clusterToken.value.trim()))
+const showTokenMissing = computed(() => tokenMissing.value && !hasClusterToken.value)
 
 const scanningSaves = ref(false)
 const localSaves = ref<LocalKleiSaveCandidate[]>([])
@@ -351,14 +354,24 @@ async function handleOpenKleiTokenPage() {
   await bridge.openExternalUrl('https://accounts.klei.com/account/game/servers?game=DontStarveTogether')
 }
 
+function continueWithoutToken() {
+  if (savingToken.value) return
+  tokenError.value = ''
+  tokenMissing.value = false
+  currentStep.value = 3
+  void loadLocalSaves()
+}
+
 async function handleSaveToken() {
-  if (!hasPermission('room:write')) {
-    message.error('当前账号缺少保存房间配置权限')
-    return
-  }
+  if (savingToken.value) return
   const trimmed = clusterToken.value.trim()
   if (!trimmed) {
-    tokenError.value = '请输入 Klei 服务器令牌'
+    tokenMissing.value = true
+    return
+  }
+  tokenMissing.value = false
+  if (!hasPermission('room:write')) {
+    message.error('当前账号缺少保存房间配置权限')
     return
   }
   savingToken.value = true
@@ -368,7 +381,7 @@ async function handleSaveToken() {
     const cfg = cfgRes.data
     await apiCluster.saveClusterConfig({
       instanceId: createdInstanceId.value,
-      networkMode: cfg.networkMode,
+      networkMode: 'public',
       clusterName: worldName.value.trim() || cfg.clusterName,
       clusterDescription: cfg.clusterDescription,
       clusterPassword: cfg.clusterPassword,
@@ -393,6 +406,7 @@ async function handleSaveToken() {
       clusterToken: trimmed,
       restart: false,
     })
+    message.success('令牌已保存，房间已切换为公网联机')
     currentStep.value = 3
     void loadLocalSaves()
   }
@@ -592,21 +606,28 @@ async function handleSkipToGallery() {
             v-model:value="clusterToken"
             type="password"
             show-password-on="click"
+            :disabled="savingToken"
+            :status="showTokenMissing ? 'error' : undefined"
             placeholder="粘贴 pds-g^KU_... 令牌"
           />
+
+          <p class="text-xs text-[#A99C8F]">
+            填写令牌并点击“保存并继续”将切换为公网联机；暂不配置可保持离线，稍后在房间设置中配置。
+          </p>
 
           <NAlert v-if="tokenError" type="error">
             {{ tokenError }}
           </NAlert>
 
           <div class="flex justify-between pt-2">
-            <NButton @click="currentStep = 3; loadLocalSaves()">
-              稍后配置
+            <NButton :disabled="savingToken" @click="continueWithoutToken">
+              暂不配置，保持离线
             </NButton>
             <NButton
               v-if="hasPermission('room:write')"
               type="primary"
               :loading="savingToken"
+              :disabled="savingToken"
               @click="handleSaveToken"
             >
               保存并继续

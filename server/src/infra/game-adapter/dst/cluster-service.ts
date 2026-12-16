@@ -164,9 +164,13 @@ export function saveClusterConfig(instance: DbGameInstance, payload: ClusterSave
 
   const existingToken = readClusterTokenFile(clusterTokenPath)
   const tokenConfigured = Boolean(existingToken && !validateClusterToken(existingToken))
+  const newToken = payload.clusterToken?.trim()
+
+  if (payload.networkMode !== 'public' && newToken) {
+    throw new Error('仅公网联机模式可以保存 Klei 集群令牌，请先切换为公网模式')
+  }
 
   if (payload.networkMode === 'public') {
-    const newToken = payload.clusterToken?.trim()
     if (newToken) {
       const tokenError = validateClusterToken(newToken)
       if (tokenError) {
@@ -181,9 +185,9 @@ export function saveClusterConfig(instance: DbGameInstance, payload: ClusterSave
   backupFile(clusterIniPath)
   writeFileAtomic(clusterIniPath, managed ? mergeClusterIni(original, buildClusterIni(fields)) : buildClusterIni(fields))
 
-  if (payload.networkMode === 'public' && payload.clusterToken?.trim()) {
+  if (payload.networkMode === 'public' && newToken) {
     backupFile(clusterTokenPath)
-    writeClusterTokenFile(clusterTokenPath, payload.clusterToken)
+    writeClusterTokenFile(clusterTokenPath, newToken)
   }
 
   if (payload.shardEnabled && !managed) {

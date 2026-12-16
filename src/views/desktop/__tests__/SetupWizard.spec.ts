@@ -14,6 +14,8 @@ const {
   getDesktopPreferencesMock,
   updateDesktopPreferencesMock,
   changeDataRootMock,
+  getClusterConfigMock,
+  saveClusterConfigMock,
 } = vi.hoisted(() => ({
   replaceMock: vi.fn(),
   createInstanceMock: vi.fn(),
@@ -26,6 +28,8 @@ const {
   getDesktopPreferencesMock: vi.fn(),
   updateDesktopPreferencesMock: vi.fn(),
   changeDataRootMock: vi.fn(),
+  getClusterConfigMock: vi.fn(),
+  saveClusterConfigMock: vi.fn(),
 }))
 
 vi.mock('vue-router', () => ({
@@ -54,33 +58,8 @@ vi.mock('@/api/modules/instance', () => ({
 
 vi.mock('@/api/modules/cluster', () => ({
   default: {
-    getClusterConfig: vi.fn().mockResolvedValue({
-      data: {
-        networkMode: 'public',
-        clusterName: 'MyDSTWorld',
-        clusterDescription: '',
-        clusterPassword: '',
-        gameMode: 'survival',
-        maxPlayers: 6,
-        pvp: false,
-        pauseWhenEmpty: true,
-        voteEnabled: true,
-        clusterIntention: 'cooperative',
-        clusterLanguage: 'zh',
-        tickRate: 15,
-        whitelistSlots: 0,
-        maxSnapshots: 5,
-        shardEnabled: true,
-        bindIp: '0.0.0.0',
-        masterIp: '127.0.0.1',
-        masterPort: 10888,
-        clusterKey: 'k',
-        steamGroupOnly: false,
-        steamGroupId: '0',
-        steamGroupAdmins: false,
-      },
-    }),
-    saveClusterConfig: vi.fn().mockResolvedValue({ data: { saved: true } }),
+    getClusterConfig: getClusterConfigMock,
+    saveClusterConfig: saveClusterConfigMock,
   },
 }))
 
@@ -107,6 +86,33 @@ describe('SetupWizard.vue', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     getInstanceListMock.mockResolvedValue({ data: [] })
+    getClusterConfigMock.mockResolvedValue({
+      data: {
+        networkMode: 'offline',
+        clusterName: 'MyDSTWorld',
+        clusterDescription: '',
+        clusterPassword: '',
+        gameMode: 'survival',
+        maxPlayers: 6,
+        pvp: false,
+        pauseWhenEmpty: true,
+        voteEnabled: true,
+        clusterIntention: 'cooperative',
+        clusterLanguage: 'zh',
+        tickRate: 15,
+        whitelistSlots: 0,
+        maxSnapshots: 5,
+        shardEnabled: true,
+        bindIp: '0.0.0.0',
+        masterIp: '127.0.0.1',
+        masterPort: 10888,
+        clusterKey: 'k',
+        steamGroupOnly: false,
+        steamGroupId: '0',
+        steamGroupAdmins: false,
+      },
+    })
+    saveClusterConfigMock.mockResolvedValue({ data: { saved: true, restarted: false } })
     pickAsciiDirectoryMock.mockResolvedValue({ ok: true, path: 'G:\\BubbleSharkData' })
     changeDataRootMock.mockResolvedValue({
       ok: true,
@@ -170,6 +176,29 @@ describe('SetupWizard.vue', () => {
     delete window.bspDesktop
   })
 
+  async function mountAtTokenStep(instanceId = 'inst-new') {
+    createInstanceMock.mockResolvedValue({ data: { id: instanceId } })
+    updateInstanceMock.mockResolvedValue({ data: {} })
+    getInstanceListMock
+      .mockResolvedValueOnce({ data: [] })
+      .mockResolvedValue({
+        data: [{ id: instanceId, status: 'stopped', installPercent: 100, installLogStatus: 'success', lastError: null }],
+      })
+    getInstallLogMock.mockResolvedValue({
+      data: { progress: { phase: '完成', overallPercent: 100 } },
+    })
+
+    const wrapper = mount(SetupWizard, {
+      global: {
+        stubs: { FaIcon: true },
+      },
+    })
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text().includes('创建并下载服务端'))!.trigger('click')
+    await flushPromises()
+    return wrapper
+  }
+
   it('loads recommended ASCII path, proxy tag, and validates non-ASCII input', async () => {
     const wrapper = mount(SetupWizard, {
       global: {
@@ -187,7 +216,7 @@ describe('SetupWizard.vue', () => {
     expect(wrapper.text()).toContain('路径不能包含中文、空格或特殊字符，请仅使用英文字母、数字、点、下划线或短横线')
   })
 
-  it('creates instance, polls install, advances to token and saves into step 3', async () => {
+  it('creates instance, polls install, and advances to token step', async () => {
     createInstanceMock.mockResolvedValue({ data: { id: 'inst-new' } })
     updateInstanceMock.mockResolvedValue({ data: {} })
     getInstanceListMock
@@ -242,7 +271,7 @@ describe('SetupWizard.vue', () => {
     await wrapper.findAll('button').find(b => b.text().includes('创建并下载服务端'))!.trigger('click')
     await flushPromises()
 
-    await wrapper.findAll('button').find(b => b.text().includes('稍后配置'))!.trigger('click')
+    await wrapper.findAll('button').find(b => b.text().includes('暂不配置，保持离线'))!.trigger('click')
     await flushPromises()
 
     await wrapper.findAll('button').find(b => b.text().includes('完成并进入工作台'))!.trigger('click')
@@ -253,6 +282,95 @@ describe('SetupWizard.vue', () => {
       name: 'desktopWorldOverview',
       params: { instanceId: 'inst-direct' },
     })
+  })
+
+  it('saves a non-empty token in public mode before advancing to step 3', async () => {
+    const token = 'pds-g^KU_testtoken123='
+    const wrapper = await mountAtTokenStep('inst-token')
+
+    await wrapper.find('input').setValue(`  ${token}  `)
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text().includes('保存并继续'))!.trigger('click')
+    await flushPromises()
+
+    expect(getClusterConfigMock).toHaveBeenCalledWith('inst-token')
+    expect(saveClusterConfigMock).toHaveBeenCalledTimes(1)
+    expect(saveClusterConfigMock).toHaveBeenCalledWith(expect.objectContaining({
+      instanceId: 'inst-token',
+      networkMode: 'public',
+      clusterToken: token,
+      clusterName: 'MyDSTWorld',
+      clusterKey: 'k',
+      restart: false,
+    }))
+    expect(wrapper.text()).toContain('完成并进入工作台')
+  })
+
+  it('allows explicitly skipping with the left button without saving', async () => {
+    const wrapper = await mountAtTokenStep('inst-offline')
+
+    await wrapper.find('input').setValue('   ')
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text().includes('暂不配置，保持离线'))!.trigger('click')
+    await flushPromises()
+
+    expect(getClusterConfigMock).not.toHaveBeenCalled()
+    expect(saveClusterConfigMock).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('完成并进入工作台')
+  })
+
+  it('only highlights the token input when saving an empty token', async () => {
+    const wrapper = await mountAtTokenStep('inst-missing-token')
+
+    expect(wrapper.find('.n-input--error-status').exists()).toBe(false)
+    await wrapper.find('input').setValue('   ')
+    await flushPromises()
+    const saveButton = wrapper.findAll('button').find(b => b.text().trim() === '保存并继续')
+    expect(saveButton).toBeDefined()
+    await saveButton!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.n-input--error-status').exists()).toBe(true)
+    expect(wrapper.find('.n-alert').exists()).toBe(false)
+    expect(getClusterConfigMock).not.toHaveBeenCalled()
+    expect(saveClusterConfigMock).not.toHaveBeenCalled()
+    expect(wrapper.text()).not.toContain('完成并进入工作台')
+
+    await wrapper.find('input').setValue('pds-g^KU_testtoken123=')
+    await flushPromises()
+    expect(wrapper.find('.n-input--error-status').exists()).toBe(false)
+  })
+
+  it('allows explicitly skipping a typed token without switching to public mode', async () => {
+    const wrapper = await mountAtTokenStep('inst-skip')
+
+    await wrapper.find('input').setValue('pds-g^KU_testtoken123=')
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text().includes('暂不配置，保持离线'))!.trigger('click')
+    await flushPromises()
+
+    expect(getClusterConfigMock).not.toHaveBeenCalled()
+    expect(saveClusterConfigMock).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('完成并进入工作台')
+  })
+
+  it('stays on the token step and shows the server error when saving fails', async () => {
+    saveClusterConfigMock.mockRejectedValueOnce(new Error('Klei 集群令牌格式无效，应以 pds- 开头'))
+    const wrapper = await mountAtTokenStep('inst-invalid-token')
+
+    await wrapper.find('input').setValue('invalid-token')
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text().includes('保存并继续'))!.trigger('click')
+    await flushPromises()
+
+    expect(saveClusterConfigMock).toHaveBeenCalledWith(expect.objectContaining({
+      instanceId: 'inst-invalid-token',
+      networkMode: 'public',
+      clusterToken: 'invalid-token',
+    }))
+    expect(wrapper.text()).toContain('Klei 集群令牌格式无效，应以 pds- 开头')
+    expect(wrapper.text()).not.toContain('完成并进入工作台')
+    expect(wrapper.findAll('button').find(b => b.text().includes('保存并继续'))).toBeDefined()
   })
 
   it('retries failed install with force update instead of creating duplicate instance', async () => {

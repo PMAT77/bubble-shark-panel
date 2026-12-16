@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   buildDefaultDataRoot,
   DesktopConfigStore,
+  detectLocalDrivesViaStatfs,
   isPortableRuntime,
   pickRecommendedDrive,
   readDesktopNetworkConfig,
@@ -150,5 +151,50 @@ describe('desktop config-store', () => {
 
     expect(() => store.updatePreferences({ defaultWorldRoot: 'D:\\中文世界' })).toThrow(/中文、空格/)
     expect(() => store.updatePreferences({ defaultWorldRoot: 'E:\\' })).toThrow(/磁盘根目录/)
+  })
+
+  it('normalizes trailing slashes and coordinates setDataRoot with defaultWorldRoot', () => {
+    const appRoot = makeTempDir()
+    const store = new DesktopConfigStore({ appRoot, isPortable: false })
+
+    // 默认跟随 dataRoot 时，setDataRoot 自动联动 defaultWorldRoot
+    const first = store.setDataRoot('D:\\BubbleSharkData\\')
+    expect(first.dataRoot).toBe('D:\\BubbleSharkData')
+    expect(first.defaultWorldRoot).toBe('D:\\BubbleSharkData\\instances')
+    expect(store.isDefaultWorldRootFollowingDataRoot()).toBe(true)
+
+    const followed = store.setDataRoot('E:\\GameHub/')
+    expect(followed.dataRoot).toBe('E:\\GameHub')
+    expect(followed.defaultWorldRoot).toBe('E:\\GameHub\\instances')
+
+    // 显式设置独立默认世界目录后，默认保留独立世界目录；也可显式强制同步
+    store.updatePreferences({ defaultWorldRoot: 'F:\\MyWorlds\\' })
+    expect(store.isDefaultWorldRootFollowingDataRoot()).toBe(false)
+
+    const preserved = store.setDataRoot('G:\\PanelData')
+    expect(preserved.dataRoot).toBe('G:\\PanelData')
+    expect(preserved.defaultWorldRoot).toBe('F:\\MyWorlds')
+
+    const forced = store.setDataRoot('H:\\PanelData', { syncDefaultWorldRoot: true })
+    expect(forced.dataRoot).toBe('H:\\PanelData')
+    expect(forced.defaultWorldRoot).toBe('H:\\PanelData\\instances')
+    expect(store.isDefaultWorldRootFollowingDataRoot()).toBe(true)
+  })
+
+  it('detects drives via statfs fallback when PowerShell is unavailable', () => {
+    const list = detectLocalDrivesViaStatfs('D', ((target: string) => {
+      if (target === 'C:\\') {
+        return { bavail: 100, blocks: 250, bsize: 1024 ** 3 } as ReturnType<typeof fs.statfsSync>
+      }
+      if (target === 'D:\\') {
+        return { bavail: 400, blocks: 500, bsize: 1024 ** 3 } as ReturnType<typeof fs.statfsSync>
+      }
+      throw new Error('ENOENT')
+    }) as typeof fs.statfsSync)
+
+    expect(list).toEqual([
+      { letter: 'C', rootPath: 'C:\\', freeGb: 100, totalGb: 250, isSystemDrive: false },
+      { letter: 'D', rootPath: 'D:\\', freeGb: 400, totalGb: 500, isSystemDrive: true },
+    ])
   })
 })

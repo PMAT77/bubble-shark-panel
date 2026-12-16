@@ -6,20 +6,15 @@ import process from 'node:process'
 import { promisify } from 'node:util'
 import { app } from 'electron'
 import type { DesktopPreferencesPatch, DesktopPreferencesSnapshot, DriveSpaceInfo } from '@shared/contracts/desktop-ipc'
+import {
+  isSameWindowsPath,
+  joinWindowsPath,
+  normalizeWindowsDirectoryPath,
+  validateDesktopAsciiDirectoryPath,
+} from '@shared/desktop-path'
 import type { DesktopConfig, DesktopNetworkConfig, RemoteWorkspaceEntry, TrustedCertificateRecord } from './types'
 
 const execFileAsync = promisify(execFile)
-
-const ASCII_SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/
-const DANGEROUS_WINDOWS_TOP_DIRS = new Set([
-  'windows',
-  'program files',
-  'program files (x86)',
-  'programdata',
-  'users',
-  'system volume information',
-  '$recycle.bin',
-])
 
 export function isPortableRuntime(
   execPath = process.execPath,
@@ -65,35 +60,29 @@ export function resolveDesktopAppRoot(
 }
 
 export function validateAsciiDirectoryPath(rawPath: string): string | undefined {
+  return validateDesktopAsciiDirectoryPath(rawPath)
+}
+
+function normalizeStoredDirectoryPath(rawPath: string): string {
   const trimmed = rawPath.trim()
-  if (!trimmed) {
-    return '目录路径不能为空'
+  if (/^[A-Za-z]:[\\/]/.test(trimmed)) {
+    return normalizeWindowsDirectoryPath(trimmed)
   }
-  if (/[\0`$;&|]/.test(trimmed)) {
-    return '目录路径包含非法字符'
+  return path.resolve(trimmed)
+}
+
+function joinDirectoryPath(base: string, segment: string): string {
+  if (/^[A-Za-z]:[\\/]/.test(base.trim())) {
+    return joinWindowsPath(base, segment)
   }
-  const normalized = path.win32.normalize(trimmed)
-  if (!/^[A-Za-z]:[\\/]/.test(normalized)) {
-    return '请选择带盘符的 Windows 本地目录（例如 D:\\BubbleSharkData）'
+  return path.join(base, segment)
+}
+
+function isSameDirectoryPath(a: string, b: string): boolean {
+  if (/^[A-Za-z]:[\\/]/.test(a.trim()) && /^[A-Za-z]:[\\/]/.test(b.trim())) {
+    return isSameWindowsPath(a, b)
   }
-  const root = path.win32.parse(normalized).root
-  if (normalized === root) {
-    return '不能直接将磁盘根目录设为数据目录，请建在子文件夹内（例如 D:\\BubbleSharkData）'
-  }
-  const segments = normalized.slice(3).split(/[\\/]+/).filter(Boolean)
-  if (segments.length === 0) {
-    return '不能直接使用磁盘根目录'
-  }
-  const firstLower = segments[0]!.toLowerCase()
-  if (DANGEROUS_WINDOWS_TOP_DIRS.has(firstLower)) {
-    return `请勿将游戏目录放在系统或用户目录 (${segments[0]}) 下，建议新建 D:\\BubbleSharkData 等纯英文目录`
-  }
-  for (const segment of segments) {
-    if (segment === '.' || segment === '..' || segment.endsWith('.') || !ASCII_SAFE_SEGMENT.test(segment)) {
-      return '路径不能包含中文、空格或特殊字符，请仅使用英文字母、数字、点、下划线或短横线'
-    }
-  }
-  return undefined
+  return path.resolve(a) === path.resolve(b)
 }
 
 export function pickRecommendedDrive(drives: DriveSpaceInfo[]): DriveSpaceInfo | null {
@@ -104,6 +93,37 @@ export function pickRecommendedDrive(drives: DriveSpaceInfo[]): DriveSpaceInfo |
   const pool = nonSystem.length > 0 ? nonSystem : drives
   const sorted = [...pool].sort((a, b) => b.freeGb - a.freeGb)
   return sorted[0] ?? null
+}
+
+export function detectLocalDrivesViaStatfs(
+  systemDriveLetter: string,
+  statfs: typeof fs.statfsSync = fs.statfsSync,
+): DriveSpaceInfo[] {
+  const normalizedSys = systemDriveLetter.replace(':', '').trim().toUpperCase() || 'C'
+  const list: DriveSpaceInfo[] = []
+  for (let code = 67; code <= 90; code += 1) {
+    const letter = String.fromCharCode(code)
+    const rootPath = `${letter}:\\`
+    try {
+      const stats = statfs(rootPath)
+      const freeBytes = Number(stats.bavail) * Number(stats.bsize)
+      const totalBytes = Number(stats.blocks) * Number(stats.bsize)
+      if (!Number.isFinite(freeBytes) || !Number.isFinite(totalBytes) || totalBytes <= 0) {
+        continue
+      }
+      list.push({
+        letter,
+        rootPath,
+        freeGb: Math.round((freeBytes / (1024 ** 3)) * 10) / 10,
+        totalGb: Math.round((totalBytes / (1024 ** 3)) * 10) / 10,
+        isSystemDrive: letter === normalizedSys,
+      })
+    }
+    catch {
+      // 盘符不存在或不可访问，跳过
+    }
+  }
+  return list
 }
 
 export async function detectLocalDrives(): Promise<DriveSpaceInfo[]> {
@@ -127,41 +147,48 @@ export async function detectLocalDrives(): Promise<DriveSpaceInfo[]> {
     ], { timeout: 6_000 })
 
     const trimmed = stdout.trim()
-    if (!trimmed) {
-      return []
-    }
-    const parsed = JSON.parse(trimmed) as
-      | { DeviceID?: string, FreeSpace?: number, Size?: number }
-      | Array<{ DeviceID?: string, FreeSpace?: number, Size?: number }>
-    const rows = Array.isArray(parsed) ? parsed : [parsed]
-    const list: DriveSpaceInfo[] = []
-    for (const row of rows) {
-      const id = typeof row.DeviceID === 'string' ? row.DeviceID.trim() : ''
-      if (!/^[A-Za-z]:$/.test(id)) {
-        continue
+    if (trimmed) {
+      const parsed = JSON.parse(trimmed) as
+        | { DeviceID?: string, FreeSpace?: number, Size?: number }
+        | Array<{ DeviceID?: string, FreeSpace?: number, Size?: number }>
+      const rows = Array.isArray(parsed) ? parsed : [parsed]
+      const list: DriveSpaceInfo[] = []
+      for (const row of rows) {
+        const id = typeof row.DeviceID === 'string' ? row.DeviceID.trim() : ''
+        if (!/^[A-Za-z]:$/.test(id)) {
+          continue
+        }
+        const letter = id[0]!.toUpperCase()
+        const freeBytes = typeof row.FreeSpace === 'number' && Number.isFinite(row.FreeSpace) ? row.FreeSpace : 0
+        const totalBytes = typeof row.Size === 'number' && Number.isFinite(row.Size) ? row.Size : 0
+        list.push({
+          letter,
+          rootPath: `${letter}:\\`,
+          freeGb: Math.round((freeBytes / (1024 ** 3)) * 10) / 10,
+          totalGb: Math.round((totalBytes / (1024 ** 3)) * 10) / 10,
+          isSystemDrive: letter === systemDriveLetter,
+        })
       }
-      const letter = id[0]!.toUpperCase()
-      const freeBytes = typeof row.FreeSpace === 'number' && Number.isFinite(row.FreeSpace) ? row.FreeSpace : 0
-      const totalBytes = typeof row.Size === 'number' && Number.isFinite(row.Size) ? row.Size : 0
-      list.push({
-        letter,
-        rootPath: `${letter}:\\`,
-        freeGb: Math.round((freeBytes / (1024 ** 3)) * 10) / 10,
-        totalGb: Math.round((totalBytes / (1024 ** 3)) * 10) / 10,
-        isSystemDrive: letter === systemDriveLetter,
-      })
+      if (list.length > 0) {
+        return list
+      }
     }
-    return list
   }
   catch {
-    return [{
-      letter: systemDriveLetter,
-      rootPath: `${systemDriveLetter}:\\`,
-      freeGb: 0,
-      totalGb: 0,
-      isSystemDrive: true,
-    }]
+    // PowerShell 不可用或超时，回落 Node 原生 statfsSync 探测
   }
+
+  const statfsFallback = detectLocalDrivesViaStatfs(systemDriveLetter)
+  if (statfsFallback.length > 0) {
+    return statfsFallback
+  }
+  return [{
+    letter: systemDriveLetter,
+    rootPath: `${systemDriveLetter}:\\`,
+    freeGb: 0,
+    totalGb: 0,
+    isSystemDrive: true,
+  }]
 }
 
 export function buildDefaultDataRoot(drives: DriveSpaceInfo[], appRoot: string, portable: boolean): { path: string, freeGb: number } {
@@ -273,10 +300,10 @@ export class DesktopConfigStore {
       return {
         version: 1,
         dataRoot: typeof parsed.dataRoot === 'string' && !validateAsciiDirectoryPath(parsed.dataRoot)
-          ? path.win32.normalize(parsed.dataRoot)
+          ? normalizeStoredDirectoryPath(parsed.dataRoot)
           : defaults.dataRoot,
         defaultWorldRoot: typeof parsed.defaultWorldRoot === 'string' && !validateAsciiDirectoryPath(parsed.defaultWorldRoot)
-          ? path.win32.normalize(parsed.defaultWorldRoot)
+          ? normalizeStoredDirectoryPath(parsed.defaultWorldRoot)
           : undefined,
         lastActiveInstanceId: typeof parsed.lastActiveInstanceId === 'string' && parsed.lastActiveInstanceId.trim()
           ? parsed.lastActiveInstanceId.trim()
@@ -375,8 +402,15 @@ export class DesktopConfigStore {
     this.persist()
   }
 
+  isDefaultWorldRootFollowingDataRoot(): boolean {
+    if (!this.config.defaultWorldRoot) {
+      return true
+    }
+    return isSameDirectoryPath(this.config.defaultWorldRoot, joinDirectoryPath(this.config.dataRoot, 'instances'))
+  }
+
   getDefaultWorldRoot(): string {
-    return this.config.defaultWorldRoot || path.join(this.config.dataRoot, 'instances')
+    return this.config.defaultWorldRoot || joinDirectoryPath(this.config.dataRoot, 'instances')
   }
 
   getPreferences(): DesktopPreferencesSnapshot {
@@ -389,13 +423,28 @@ export class DesktopConfigStore {
     }
   }
 
+  setDataRoot(nextDataRoot: string, options: { syncDefaultWorldRoot?: boolean } = {}): DesktopPreferencesSnapshot {
+    const invalid = validateAsciiDirectoryPath(nextDataRoot)
+    if (invalid) {
+      throw new Error(invalid)
+    }
+    const wasFollowing = this.isDefaultWorldRootFollowingDataRoot()
+    this.config.dataRoot = normalizeStoredDirectoryPath(nextDataRoot)
+    const shouldSyncWorldRoot = options.syncDefaultWorldRoot ?? wasFollowing
+    if (shouldSyncWorldRoot) {
+      this.config.defaultWorldRoot = undefined
+    }
+    this.persist()
+    return this.getPreferences()
+  }
+
   updatePreferences(patch: DesktopPreferencesPatch): DesktopPreferencesSnapshot {
     if (patch.defaultWorldRoot !== undefined) {
       const invalid = validateAsciiDirectoryPath(patch.defaultWorldRoot)
       if (invalid) {
         throw new Error(invalid)
       }
-      this.config.defaultWorldRoot = path.win32.normalize(patch.defaultWorldRoot.trim())
+      this.config.defaultWorldRoot = normalizeStoredDirectoryPath(patch.defaultWorldRoot)
     }
     if (patch.lastActiveInstanceId !== undefined) {
       const trimmed = typeof patch.lastActiveInstanceId === 'string' ? patch.lastActiveInstanceId.trim() : ''

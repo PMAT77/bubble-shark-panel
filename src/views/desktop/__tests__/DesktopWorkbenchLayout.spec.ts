@@ -201,6 +201,7 @@ describe('DesktopWorkbenchLayout.vue', () => {
       downloadAndInstallUpdate: vi.fn(),
       getDesktopPreferences: vi.fn(),
       updateDesktopPreferences: updateDesktopPreferencesMock,
+      changeDataRoot: vi.fn(),
       getReleaseNotes: vi.fn().mockResolvedValue({
         currentVersion: '1.2.3',
         lastSeenVersion: '1.2.3',

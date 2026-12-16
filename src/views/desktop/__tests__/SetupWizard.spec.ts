@@ -9,8 +9,11 @@ const {
   getInstanceListMock,
   getInstallLogMock,
   importLocalSaveMock,
+  pickAsciiDirectoryMock,
+  openPathInExplorerMock,
   getDesktopPreferencesMock,
   updateDesktopPreferencesMock,
+  changeDataRootMock,
 } = vi.hoisted(() => ({
   replaceMock: vi.fn(),
   createInstanceMock: vi.fn(),
@@ -18,8 +21,11 @@ const {
   getInstanceListMock: vi.fn(),
   getInstallLogMock: vi.fn(),
   importLocalSaveMock: vi.fn(),
+  pickAsciiDirectoryMock: vi.fn(),
+  openPathInExplorerMock: vi.fn(),
   getDesktopPreferencesMock: vi.fn(),
   updateDesktopPreferencesMock: vi.fn(),
+  changeDataRootMock: vi.fn(),
 }))
 
 vi.mock('vue-router', () => ({
@@ -100,18 +106,33 @@ vi.mock('naive-ui', async (importOriginal) => {
 describe('SetupWizard.vue', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    getInstanceListMock.mockResolvedValue({ data: [] })
+    pickAsciiDirectoryMock.mockResolvedValue({ ok: true, path: 'G:\\BubbleSharkData' })
+    changeDataRootMock.mockResolvedValue({
+      ok: true,
+      preferences: {
+        dataRoot: 'G:\\BubbleSharkData',
+        defaultWorldRoot: 'G:\\BubbleSharkData\\instances',
+        lastActiveInstanceId: null,
+        minimizeToTray: true,
+        followSystemProxy: true,
+      },
+      previousDataRoot: 'E:\\BubbleSharkData',
+      cleanedPreviousRoot: true,
+      reloaded: true,
+    })
     window.bspDesktop = {
       version: '1.1.0',
       isPortable: false,
       consumeBootstrapSession: vi.fn(),
-      pickAsciiDirectory: vi.fn(),
+      pickAsciiDirectory: pickAsciiDirectoryMock,
       suggestDefaultDataRoot: vi.fn().mockResolvedValue({
         path: 'E:\\BubbleSharkData',
         freeGb: 420,
         drives: [],
       }),
       scanLocalKleiSaves: vi.fn().mockResolvedValue([]),
-      openPathInExplorer: vi.fn(),
+      openPathInExplorer: openPathInExplorerMock,
       openExternalUrl: vi.fn(),
       getSystemProxyStatus: vi.fn().mockResolvedValue({
         enabled: true,
@@ -138,6 +159,7 @@ describe('SetupWizard.vue', () => {
         minimizeToTray: true,
         followSystemProxy: true,
       }),
+      changeDataRoot: changeDataRootMock,
       getReleaseNotes: vi.fn(),
       markReleaseNotesSeen: vi.fn(),
       onOpenReleaseNotes: vi.fn(() => () => {}),
@@ -162,15 +184,17 @@ describe('SetupWizard.vue', () => {
     const inputs = wrapper.findAll('input')
     await inputs[1]!.setValue('D:\\中文路径\\dst')
     await flushPromises()
-    expect(wrapper.text()).toContain('目录路径不能包含中文或空格')
+    expect(wrapper.text()).toContain('路径不能包含中文、空格或特殊字符，请仅使用英文字母、数字、点、下划线或短横线')
   })
 
   it('creates instance, polls install, advances to token and saves into step 3', async () => {
     createInstanceMock.mockResolvedValue({ data: { id: 'inst-new' } })
     updateInstanceMock.mockResolvedValue({ data: {} })
-    getInstanceListMock.mockResolvedValue({
-      data: [{ id: 'inst-new', status: 'stopped', installPercent: 100, installLogStatus: 'success', lastError: null }],
-    })
+    getInstanceListMock
+      .mockResolvedValueOnce({ data: [] })
+      .mockResolvedValue({
+        data: [{ id: 'inst-new', status: 'stopped', installPercent: 100, installLogStatus: 'success', lastError: null }],
+      })
     getInstallLogMock.mockResolvedValue({
       data: { progress: { phase: '完成', overallPercent: 100 } },
     })
@@ -199,9 +223,11 @@ describe('SetupWizard.vue', () => {
 
   it('navigates directly to created world workbench upon wizard completion', async () => {
     createInstanceMock.mockResolvedValue({ data: { id: 'inst-direct' } })
-    getInstanceListMock.mockResolvedValue({
-      data: [{ id: 'inst-direct', status: 'stopped', installPercent: 100, installLogStatus: 'success', lastError: null }],
-    })
+    getInstanceListMock
+      .mockResolvedValueOnce({ data: [] })
+      .mockResolvedValue({
+        data: [{ id: 'inst-direct', status: 'stopped', installPercent: 100, installLogStatus: 'success', lastError: null }],
+      })
     getInstallLogMock.mockResolvedValue({
       data: { progress: { phase: '完成', overallPercent: 100 } },
     })
@@ -233,6 +259,7 @@ describe('SetupWizard.vue', () => {
     createInstanceMock.mockResolvedValue({ data: { id: 'inst-retry' } })
     updateInstanceMock.mockResolvedValue({ data: {} })
     getInstanceListMock
+      .mockResolvedValueOnce({ data: [] })
       .mockResolvedValueOnce({
         data: [{ id: 'inst-retry', status: 'error', installPercent: 10, installLogStatus: 'failed', lastError: '下载失败' }],
       })
@@ -265,5 +292,95 @@ describe('SetupWizard.vue', () => {
     expect(updateInstanceMock).toHaveBeenCalledTimes(1)
     expect(updateInstanceMock).toHaveBeenCalledWith('inst-retry', { force: true })
     expect(wrapper.text()).toContain('Klei 服务器令牌')
+  })
+
+  it('persists modified worldInstallRoot via updateDesktopPreferences before creating instance', async () => {
+    createInstanceMock.mockResolvedValue({ data: { id: 'inst-sync' } })
+    getInstanceListMock
+      .mockResolvedValueOnce({ data: [] })
+      .mockResolvedValue({
+        data: [{ id: 'inst-sync', status: 'stopped', installPercent: 100, installLogStatus: 'success', lastError: null }],
+      })
+    getInstallLogMock.mockResolvedValue({
+      data: { progress: { phase: '完成', overallPercent: 100 } },
+    })
+
+    const wrapper = mount(SetupWizard, {
+      global: {
+        stubs: { FaIcon: true },
+      },
+    })
+    await flushPromises()
+
+    const inputs = wrapper.findAll('input')
+    await inputs[1]!.setValue('G:\\CustomWorlds')
+    await flushPromises()
+
+    await wrapper.findAll('button').find(b => b.text().includes('创建并下载服务端'))!.trigger('click')
+    await flushPromises()
+
+    expect(updateDesktopPreferencesMock).toHaveBeenCalledWith({
+      defaultWorldRoot: 'G:\\CustomWorlds',
+    })
+    expect(createInstanceMock).toHaveBeenCalledWith(expect.objectContaining({
+      installPath: 'G:\\CustomWorlds\\MyDSTWorld',
+    }))
+  })
+
+  it('updates freeGb by selected drive letter and rejects drive-root or system directories', async () => {
+    window.bspDesktop!.suggestDefaultDataRoot = vi.fn().mockResolvedValue({
+      path: 'E:\\BubbleSharkData',
+      freeGb: 420,
+      drives: [
+        { letter: 'C', rootPath: 'C:\\', freeGb: 60, totalGb: 256, isSystemDrive: true },
+        { letter: 'E', rootPath: 'E:\\', freeGb: 420, totalGb: 1024, isSystemDrive: false },
+        { letter: 'F', rootPath: 'F:\\', freeGb: 95, totalGb: 512, isSystemDrive: false },
+      ],
+    })
+
+    const wrapper = mount(SetupWizard, {
+      global: {
+        stubs: { FaIcon: true },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('可用 420 GB')
+
+    const inputs = wrapper.findAll('input')
+    await inputs[1]!.setValue('F:\\Worlds')
+    await flushPromises()
+    expect(wrapper.text()).toContain('可用 95 GB')
+
+    await inputs[1]!.setValue('D:\\')
+    await flushPromises()
+    expect(wrapper.text()).toContain('磁盘根目录')
+
+    await inputs[1]!.setValue('C:\\Users\\demo\\dst')
+    await flushPromises()
+    expect(wrapper.text()).toContain('系统或用户目录')
+  })
+
+  it('allows changing dataRoot directly in 0-instance mode and syncs worldInstallRoot', async () => {
+    const wrapper = mount(SetupWizard, {
+      global: {
+        stubs: { FaIcon: true },
+      },
+    })
+    await flushPromises()
+
+    const changeDataRootBtn = wrapper.findAll('button').find(b => b.text().includes('更改数据目录'))
+    expect(changeDataRootBtn).toBeDefined()
+    await changeDataRootBtn!.trigger('click')
+    await flushPromises()
+
+    expect(pickAsciiDirectoryMock).toHaveBeenCalled()
+    expect(changeDataRootMock).toHaveBeenCalledWith({
+      nextDataRoot: 'G:\\BubbleSharkData',
+      syncDefaultWorldRoot: true,
+    })
+    const inputs = wrapper.findAll('input')
+    expect((inputs[1]!.element as HTMLInputElement).value).toBe('G:\\BubbleSharkData\\instances')
+    expect(wrapper.text()).toContain('G:\\BubbleSharkData')
   })
 })

@@ -17,9 +17,10 @@ import {
   loadServerConfig,
 } from './shared/config'
 import { createDesktopIpcBridge, issueDesktopAdminSession } from './shared/desktop-ipc'
+import { consumeDesktopDataRootMigration } from './shared/desktop-data-root-migration'
 import { InstanceConsoleLogFile, resolveConsoleLogsDir, setActiveConsoleLogFile } from './shared/instance-runtime/console-log-file'
 import { instanceConsoleLogStore } from './shared/instance-runtime/console-log-store'
-import { deleteExpiredAuthSessions, getGameInstanceById, initDatabase } from './shared/db/index'
+import { closeDatabase, deleteExpiredAuthSessions, getGameInstanceById, initDatabase } from './shared/db/index'
 import { listMisassignedGuestRoleMembers } from './shared/db/guest-account'
 
 /**
@@ -61,6 +62,12 @@ export async function bootstrap() {
     }
     catch (error) {
       app.log.error(error, '服务关闭异常')
+    }
+    try {
+      closeDatabase()
+    }
+    catch (error) {
+      app.log.warn(error, '关闭 SQLite 数据库异常')
     }
     finally {
       desktopIpc.notifyShutdownComplete()
@@ -172,6 +179,17 @@ export async function bootstrap() {
     },
   })
   await recoverInstanceContentOperations(app)
+  if (config.runtimeMode === 'desktop' && config.dataRoot) {
+    try {
+      const migration = await consumeDesktopDataRootMigration(config.dataRoot, config.backupsRoot)
+      if (migration.migrated) {
+        app.log.info({ updatedBackups: migration.updatedBackups }, '已同步数据目录迁移后的备份记录路径')
+      }
+    }
+    catch (error) {
+      app.log.warn({ error }, '同步数据目录迁移后的备份路径失败')
+    }
+  }
   if (isPanelManagedProcessRuntimeMode(config.runtimeMode)) {
     await reconcileEmbeddedInstancesOnBoot(app)
   }

@@ -49,6 +49,7 @@ export function resolveBackendPanelRoot(): { panelRoot: string, entryPath: strin
 
 export function buildBackendChildEnv(options: {
   dataRoot: string
+  instancesRoot?: string
   host: string
   port: number
   lanAccessEnabled?: boolean
@@ -59,6 +60,9 @@ export function buildBackendChildEnv(options: {
   delete env.ELECTRON_RUN_AS_NODE
 
   const dataRoot = path.resolve(options.dataRoot)
+  const instancesRoot = options.instancesRoot?.trim()
+    ? path.resolve(options.instancesRoot.trim())
+    : path.join(dataRoot, 'instances')
   env.NODE_ENV = 'production'
   env.BSP_RUNTIME_MODE = 'desktop'
   env.BSP_DESKTOP_SHELL = '1'
@@ -67,7 +71,7 @@ export function buildBackendChildEnv(options: {
   env.SERVER_PORT = String(options.port)
   env.BSP_DATA_ROOT = dataRoot
   env.DB_PATH = path.join(dataRoot, 'panel', 'bubblesharkpanel.sqlite')
-  env.BSP_INSTANCES_ROOT = path.join(dataRoot, 'instances')
+  env.BSP_INSTANCES_ROOT = instancesRoot
   env.BSP_INSTALL_PATH_POLICY = env.BSP_INSTALL_PATH_POLICY || 'any'
   env.BSP_BACKUPS_ROOT = path.join(dataRoot, 'backups')
   env.BSP_NATIVE_RUNTIME_DIR = path.join(dataRoot, 'runtime')
@@ -97,6 +101,7 @@ export function buildBackendChildEnv(options: {
 export class BackendHost {
   private child: UtilityProcess | null = null
   private dataRoot: string
+  private instancesRoot: string
   private readonly callbacks: BackendHostCallbacks
   private snapshot: BackendStateSnapshot
   private bootstrapSession: DesktopBootstrapSession | null = null
@@ -112,8 +117,9 @@ export class BackendHost {
     detectedProxy: null,
   }
 
-  constructor(dataRoot: string, callbacks: BackendHostCallbacks) {
+  constructor(dataRoot: string, callbacks: BackendHostCallbacks, instancesRoot?: string) {
     this.dataRoot = dataRoot
+    this.instancesRoot = instancesRoot?.trim() || path.join(dataRoot, 'instances')
     this.callbacks = callbacks
     this.snapshot = {
       phase: 'stopped',
@@ -137,6 +143,19 @@ export class BackendHost {
     this.dataRoot = nextDataRoot
   }
 
+  setInstancesRoot(nextInstancesRoot: string): void {
+    this.instancesRoot = nextInstancesRoot.trim() || path.join(this.dataRoot, 'instances')
+  }
+
+  updateInstancesRoot(nextInstancesRoot: string): void {
+    const resolved = nextInstancesRoot.trim() || path.join(this.dataRoot, 'instances')
+    this.instancesRoot = resolved
+    this.sendMessage({
+      type: 'update-instances-root',
+      instancesRoot: resolved,
+    })
+  }
+
   private emitState(patch: Partial<BackendStateSnapshot>): void {
     this.snapshot = { ...this.snapshot, ...patch }
     this.callbacks.onStateChange(this.getState())
@@ -158,6 +177,7 @@ export class BackendHost {
     const netConfig = readDesktopNetworkConfig(this.dataRoot)
     const env = buildBackendChildEnv({
       dataRoot: this.dataRoot,
+      instancesRoot: this.instancesRoot,
       host: netConfig.host,
       port: netConfig.port,
       lanAccessEnabled: netConfig.lanAccessEnabled,
@@ -281,11 +301,8 @@ export class BackendHost {
       return
     }
     if (message.type === 'shutdown-complete') {
-      if (this.shutdownWaiter) {
-        const done = this.shutdownWaiter
-        this.shutdownWaiter = null
-        done()
-      }
+      // 后端发送 shutdown-complete 后仍需数毫秒完全释放 SQLite/WAL 与日志句柄，
+      // 这里仅标记逻辑关闭完成，等待 child 'exit' 事件再解除 gracefulShutdown 阻塞。
       return
     }
     if (message.type === 'fatal-error') {

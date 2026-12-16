@@ -82,6 +82,21 @@ describe('desktop server config & capability predicates', () => {
     })
     assert.equal(winFallback, 'C:\\BubbleSharkData')
 
+    const nonCSystemDrive = resolveDefaultDesktopDataRoot({
+      platform: 'win32',
+      systemDrive: 'D:',
+      statfsSync: ((target: string) => {
+        if (target === 'C:\\') {
+          return { bavail: 180, bsize: 1024 * 1024 * 1024 } as ReturnType<typeof import('node:fs').statfsSync>
+        }
+        if (target === 'D:\\') {
+          return { bavail: 500, bsize: 1024 * 1024 * 1024 } as ReturnType<typeof import('node:fs').statfsSync>
+        }
+        throw new Error('drive unavailable')
+      }) as typeof import('node:fs').statfsSync,
+    })
+    assert.equal(nonCSystemDrive, 'C:\\BubbleSharkData')
+
     const linuxResolved = resolveDefaultDesktopDataRoot({
       platform: 'linux',
       serverRootDir: '/tmp/bsp-app',

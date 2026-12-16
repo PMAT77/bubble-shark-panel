@@ -5,15 +5,21 @@ import DesktopSettings from '../DesktopSettings.vue'
 const {
   getDesktopNetworkMock,
   saveDesktopNetworkMock,
+  getInstanceListMock,
   getDesktopPreferencesMock,
   updateDesktopPreferencesMock,
   pickAsciiDirectoryMock,
+  openPathInExplorerMock,
+  changeDataRootMock,
 } = vi.hoisted(() => ({
   getDesktopNetworkMock: vi.fn(),
   saveDesktopNetworkMock: vi.fn(),
+  getInstanceListMock: vi.fn(),
   getDesktopPreferencesMock: vi.fn(),
   updateDesktopPreferencesMock: vi.fn(),
   pickAsciiDirectoryMock: vi.fn(),
+  openPathInExplorerMock: vi.fn(),
+  changeDataRootMock: vi.fn(),
 }))
 
 let grantedPermissions = new Set<string>([
@@ -39,7 +45,7 @@ vi.mock('@/api/modules/system', () => ({
 
 vi.mock('@/api/modules/instance', () => ({
   default: {
-    getInstanceList: vi.fn().mockResolvedValue({ data: [] }),
+    getInstanceList: getInstanceListMock,
   },
 }))
 
@@ -67,6 +73,16 @@ describe('DesktopSettings.vue', () => {
       'role:read',
     ])
 
+    getInstanceListMock.mockResolvedValue({ data: [] })
+    getDesktopNetworkMock.mockResolvedValue({
+      data: {
+        lanAccessEnabled: false,
+        port: 8888,
+        host: '127.0.0.1',
+        lanAddresses: [],
+        hasCustomPassword: false,
+      },
+    })
     getDesktopPreferencesMock.mockResolvedValue({
       dataRoot: 'D:\\BubbleSharkData',
       defaultWorldRoot: 'D:\\BubbleSharkData\\instances',
@@ -82,6 +98,19 @@ describe('DesktopSettings.vue', () => {
       followSystemProxy: true,
     })
     pickAsciiDirectoryMock.mockResolvedValue({ ok: true, path: 'F:\\DSTWorlds' })
+    changeDataRootMock.mockResolvedValue({
+      ok: true,
+      preferences: {
+        dataRoot: 'G:\\BubbleSharkData',
+        defaultWorldRoot: 'G:\\BubbleSharkData\\instances',
+        lastActiveInstanceId: 'inst-1',
+        minimizeToTray: true,
+        followSystemProxy: true,
+      },
+      previousDataRoot: 'D:\\BubbleSharkData',
+      cleanedPreviousRoot: false,
+      reloaded: true,
+    })
 
     window.bspDesktop = {
       version: '1.1.0',
@@ -90,7 +119,7 @@ describe('DesktopSettings.vue', () => {
       pickAsciiDirectory: pickAsciiDirectoryMock,
       suggestDefaultDataRoot: vi.fn(),
       scanLocalKleiSaves: vi.fn(),
-      openPathInExplorer: vi.fn(),
+      openPathInExplorer: openPathInExplorerMock,
       openExternalUrl: vi.fn(),
       getSystemProxyStatus: vi.fn().mockResolvedValue({
         enabled: false,
@@ -105,6 +134,7 @@ describe('DesktopSettings.vue', () => {
       downloadAndInstallUpdate: vi.fn(),
       getDesktopPreferences: getDesktopPreferencesMock,
       updateDesktopPreferences: updateDesktopPreferencesMock,
+      changeDataRoot: changeDataRootMock,
       getReleaseNotes: vi.fn().mockResolvedValue({
         currentVersion: '1.1.0',
         lastSeenVersion: '1.1.0',
@@ -190,5 +220,72 @@ describe('DesktopSettings.vue', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="members-section-stub"]').exists()).toBe(true)
+  })
+
+  it('opens dataRoot and defaultWorldRoot folders in explorer and migrates dataRoot via confirmation modal', async () => {
+    const wrapper = mount(DesktopSettings, {
+      global: {
+        stubs: {
+          FaIcon: true,
+          MembersSection: { template: '<div data-testid="members-section-stub" />' },
+          RolesSection: { template: '<div data-testid="roles-section-stub" />' },
+        },
+      },
+    })
+    await flushPromises()
+
+    const openButtons = wrapper.findAll('button').filter(b => b.text().includes('打开目录'))
+    expect(openButtons.length).toBeGreaterThanOrEqual(2)
+    await openButtons[0]!.trigger('click')
+    await openButtons[1]!.trigger('click')
+    await flushPromises()
+
+    expect(openPathInExplorerMock).toHaveBeenCalledWith('D:\\BubbleSharkData')
+    expect(openPathInExplorerMock).toHaveBeenCalledWith('D:\\BubbleSharkData\\instances')
+
+    pickAsciiDirectoryMock.mockResolvedValueOnce({ ok: true, path: 'G:\\BubbleSharkData' })
+    getDesktopPreferencesMock.mockResolvedValueOnce({
+      dataRoot: 'G:\\BubbleSharkData',
+      defaultWorldRoot: 'G:\\BubbleSharkData\\instances',
+      lastActiveInstanceId: 'inst-1',
+      minimizeToTray: true,
+      followSystemProxy: true,
+    })
+    const migrateBtn = wrapper.findAll('button').find(b => b.text().includes('迁移数据目录'))
+    expect(migrateBtn).toBeDefined()
+    await migrateBtn!.trigger('click')
+    await flushPromises()
+
+    const confirmBtn = Array.from(document.body.querySelectorAll('button'))
+      .find(btn => btn.textContent?.includes('确认迁移'))
+    expect(confirmBtn).toBeDefined()
+    confirmBtn!.click()
+    await flushPromises()
+
+    expect(changeDataRootMock).toHaveBeenCalledWith(expect.objectContaining({
+      nextDataRoot: 'G:\\BubbleSharkData',
+    }))
+    expect(wrapper.text()).toContain('G:\\BubbleSharkData')
+  })
+
+  it('disables dataRoot migration button while an instance is running', async () => {
+    getInstanceListMock.mockResolvedValueOnce({
+      data: [{ id: 'inst-run', status: 'running' }],
+    })
+
+    const wrapper = mount(DesktopSettings, {
+      global: {
+        stubs: {
+          FaIcon: true,
+          MembersSection: { template: '<div data-testid="members-section-stub" />' },
+          RolesSection: { template: '<div data-testid="roles-section-stub" />' },
+        },
+      },
+    })
+    await flushPromises()
+
+    const migrateBtn = wrapper.findAll('button').find(b => b.text().includes('迁移数据目录'))
+    expect(migrateBtn).toBeDefined()
+    expect(migrateBtn!.attributes('disabled')).toBeDefined()
   })
 })

@@ -15,11 +15,19 @@ import { SleepPreventionController } from './power'
 import { SystemProxyBridge } from './proxy-bridge'
 import { DesktopTrayController } from './tray'
 import type {
+  ChangeDesktopDataRootInput,
+  ChangeDesktopDataRootResult,
   DesktopPreferencesPatch,
   DesktopReleaseNotesOpenReason,
   DesktopRunningInstanceInfo,
   DesktopUpdateStatus,
 } from '@shared/contracts/desktop-ipc'
+import {
+  cleanupEmptyOriginDataRoot,
+  copyDataRootContents,
+  isOriginDataRootEmptyForCleanup,
+  validateDataRootChangeTarget,
+} from './data-root-migration'
 import { DesktopReleaseNotesService } from './release-notes-service'
 import type { PendingCertificatePrompt, ShellStateSnapshot } from './types'
 import { DesktopUpdater } from './updater'
@@ -64,6 +72,7 @@ async function bootstrapApplication(): Promise<void> {
   let runningInstances: DesktopRunningInstanceInfo[] = []
   let pendingCertPrompt: PendingCertificatePrompt | null = null
   let isQuitting = false
+  let isChangingDataRoot = false
 
   let workspaceManager: WorkspaceManager
   let trayController: DesktopTrayController
@@ -85,7 +94,7 @@ async function bootstrapApplication(): Promise<void> {
     onLog: (line) => {
       console.log(`[desktop-backend] ${line}`)
     },
-  })
+  }, configStore.getDefaultWorldRoot())
 
   workspaceManager = new WorkspaceManager(configStore, {
     onCertificatePrompt: (prompt) => {
@@ -165,6 +174,11 @@ async function bootstrapApplication(): Promise<void> {
       const currentRoot = configStore.get().dataRoot
       fs.mkdirSync(currentRoot, { recursive: true })
       void shell.openPath(currentRoot)
+    },
+    onOpenWorldRoot: () => {
+      const currentWorldRoot = configStore.getDefaultWorldRoot()
+      fs.mkdirSync(currentWorldRoot, { recursive: true })
+      void shell.openPath(currentWorldRoot)
     },
     onCheckUpdate: () => {
       workspaceManager.showWindow()
@@ -253,8 +267,18 @@ async function bootstrapApplication(): Promise<void> {
   ipcMain.handle('bsp-desktop:open-path', async (event, targetPath: string) => {
     assertLocalSender(event, workspaceManager.getLocalPort())
     const resolved = path.resolve(String(targetPath || ''))
-    if (!resolved || !fs.existsSync(resolved)) {
+    if (!resolved) {
       throw new Error('目标目录不存在')
+    }
+    const currentDataRoot = path.resolve(configStore.get().dataRoot)
+    const currentWorldRoot = path.resolve(configStore.getDefaultWorldRoot())
+    if (!fs.existsSync(resolved)) {
+      if (resolved.toLowerCase() === currentDataRoot.toLowerCase() || resolved.toLowerCase() === currentWorldRoot.toLowerCase()) {
+        fs.mkdirSync(resolved, { recursive: true })
+      }
+      else {
+        throw new Error('目标目录不存在')
+      }
     }
     await shell.openPath(resolved)
   })
@@ -321,12 +345,86 @@ async function bootstrapApplication(): Promise<void> {
   ipcMain.handle('bsp-desktop:update-preferences', async (event, patch: DesktopPreferencesPatch) => {
     assertLocalSender(event, workspaceManager.getLocalPort())
     const next = configStore.updatePreferences(patch ?? {})
+    if (patch?.defaultWorldRoot !== undefined) {
+      backendHost.updateInstancesRoot(next.defaultWorldRoot)
+      trayController.setShowSeparateWorldRoot(!configStore.isDefaultWorldRootFollowingDataRoot())
+    }
     if (typeof patch?.followSystemProxy === 'boolean') {
       proxyBridge.setFollowSystem(next.followSystemProxy)
       const info = await proxyBridge.resolveCurrent()
       backendHost.updateProxy(info)
     }
     return next
+  })
+
+  ipcMain.handle('bsp-desktop:change-data-root', async (event, input: ChangeDesktopDataRootInput): Promise<ChangeDesktopDataRootResult> => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    if (isChangingDataRoot) {
+      return { ok: false, error: '正在更改面板数据目录，请稍候' }
+    }
+    if (runningInstances.length > 0) {
+      return { ok: false, error: '当前有运行中的世界，请先安全停服后再更改面板数据目录' }
+    }
+
+    const prevConfig = configStore.get()
+    const check = validateDataRootChangeTarget(prevConfig.dataRoot, input?.nextDataRoot ?? '')
+    if (!check.ok) {
+      return { ok: false, error: check.error }
+    }
+
+    isChangingDataRoot = true
+    const prevPort = workspaceManager.getLocalPort()
+    const canCleanupOld = isOriginDataRootEmptyForCleanup(prevConfig.dataRoot)
+    const proxy = await proxyBridge.resolveCurrent()
+
+    try {
+      await backendHost.gracefulShutdown(20_000)
+
+      try {
+        copyDataRootContents(prevConfig.dataRoot, check.normalizedTarget)
+      }
+      catch (error) {
+        const msg = error instanceof Error ? error.message : '迁移数据目录文件失败'
+        await backendHost.start(proxy).catch(() => {})
+        return { ok: false, error: msg }
+      }
+
+      const nextPrefs = configStore.setDataRoot(check.normalizedTarget, {
+        syncDefaultWorldRoot: input?.syncDefaultWorldRoot,
+      })
+      backendHost.setDataRoot(nextPrefs.dataRoot)
+      backendHost.setInstancesRoot(nextPrefs.defaultWorldRoot)
+
+      try {
+        const started = await backendHost.start(proxy)
+        const cleanedPreviousRoot = canCleanupOld ? cleanupEmptyOriginDataRoot(prevConfig.dataRoot) : false
+        trayController.setShowSeparateWorldRoot(!configStore.isDefaultWorldRootFollowingDataRoot())
+        broadcastShellState()
+        return {
+          ok: true,
+          preferences: nextPrefs,
+          previousDataRoot: prevConfig.dataRoot,
+          cleanedPreviousRoot,
+          reloaded: started.port !== prevPort,
+        }
+      }
+      catch (error) {
+        const msg = error instanceof Error ? error.message : '新数据目录下启动本地后端失败'
+        configStore.update({
+          dataRoot: prevConfig.dataRoot,
+          defaultWorldRoot: prevConfig.defaultWorldRoot,
+        })
+        backendHost.setDataRoot(prevConfig.dataRoot)
+        backendHost.setInstancesRoot(configStore.getDefaultWorldRoot())
+        await backendHost.start(proxy).catch(() => {})
+        trayController.setShowSeparateWorldRoot(!configStore.isDefaultWorldRootFollowingDataRoot())
+        broadcastShellState()
+        return { ok: false, error: msg }
+      }
+    }
+    finally {
+      isChangingDataRoot = false
+    }
   })
 
   ipcMain.handle('bsp-desktop:get-release-notes', async (event) => {
@@ -440,6 +538,7 @@ async function bootstrapApplication(): Promise<void> {
 
   workspaceManager.createWindow()
   trayController.init()
+  trayController.setShowSeparateWorldRoot(!configStore.isDefaultWorldRootFollowingDataRoot())
 
   const initialProxy = await proxyBridge.resolveCurrent()
   proxyBridge.startPolling((nextProxy) => {

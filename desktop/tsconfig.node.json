@@ -22,6 +22,7 @@
     "src/main/**/*.ts",
     "src/preload/**/*.ts",
     "../shared/contracts/desktop-ipc.ts",
+    "../shared/desktop-path.ts",
     "../shared/desktop-release-notes.d.ts",
     "vitest.config.ts"
   ]

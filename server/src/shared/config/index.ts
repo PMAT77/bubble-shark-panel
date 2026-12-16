@@ -97,14 +97,20 @@ export function resolveDefaultDesktopDataRoot(options: {
   platform?: NodeJS.Platform
   serverRootDir?: string
   statfsSync?: typeof fs.statfsSync
+  systemDrive?: string
 } = {}): string {
   const platform = options.platform ?? process.platform
   if (platform === 'win32') {
     const statfs = options.statfsSync ?? fs.statfsSync
+    const rawSystemDrive = (options.systemDrive ?? process.env.SystemDrive ?? 'C:').trim()
+    const sysLetter = (/^([A-Za-z]):?/.exec(rawSystemDrive)?.[1] || 'C').toUpperCase()
     let bestDrive: string | null = null
     let bestFreeBytes = -1
-    for (let code = 68; code <= 90; code += 1) {
+    for (let code = 67; code <= 90; code += 1) {
       const letter = String.fromCharCode(code)
+      if (letter === sysLetter) {
+        continue
+      }
       try {
         const stats = statfs(`${letter}:\\`)
         const freeBytes = Number(stats.bavail) * Number(stats.bsize)
@@ -117,7 +123,7 @@ export function resolveDefaultDesktopDataRoot(options: {
         // 盘符不存在或不可访问，跳过
       }
     }
-    return bestDrive ? `${bestDrive}:\\BubbleSharkData` : 'C:\\BubbleSharkData'
+    return bestDrive ? `${bestDrive}:\\BubbleSharkData` : `${sysLetter}:\\BubbleSharkData`
   }
   return path.resolve(options.serverRootDir ?? getServerRootDir(), 'data')
 }

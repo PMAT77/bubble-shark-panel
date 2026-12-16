@@ -19,7 +19,14 @@ import DstEmojiPicker from '@/components/DstEmojiPicker.vue'
 import type { DstEmojiItem } from '@/constants/dstEmoji'
 import { getDesktopBridge } from '@/utils/desktop-bridge'
 import { createDstEmojiInserter } from '@/utils/dstEmojiInsert'
-import type { LocalKleiSaveCandidate } from '../../../shared/contracts/desktop-ipc'
+import {
+  extractWindowsDriveLetter,
+  isSameWindowsPath,
+  joinWindowsPath,
+  normalizeWindowsDirectoryPath,
+  validateDesktopAsciiDirectoryPath,
+} from '../../../shared/desktop-path'
+import type { DriveSpaceInfo, LocalKleiSaveCandidate } from '../../../shared/contracts/desktop-ipc'
 import { persistLastActiveInstanceId } from './desktop-preferences'
 import { DESKTOP_PATHS, desktopWorldLocation } from './desktop-routes'
 
@@ -33,8 +40,13 @@ const { auth: hasPermission } = useAppAuth()
 const bridge = getDesktopBridge()
 
 const currentStep = ref(1)
+const drives = ref<DriveSpaceInfo[]>([])
+const dataRoot = ref('')
+const loadedDefaultWorldRoot = ref('')
+const existingInstanceCount = ref<number | null>(null)
+const fallbackSuggestedFreeGb = ref<number | null>(null)
+const changingDataRoot = ref(false)
 const worldInstallRoot = ref('D:\\BubbleSharkData\\instances')
-const freeGb = ref<number | null>(null)
 const worldName = ref('MyDSTWorld')
 const worldNameInputRef = ref<InstanceType<typeof NInput> | null>(null)
 const proxyEnabled = ref(false)
@@ -74,13 +86,23 @@ const importError = ref('')
 
 let installPollTimer: ReturnType<typeof setInterval> | null = null
 
-const pathError = computed(() => {
-  const val = worldInstallRoot.value.trim()
-  if (!val) return '请选择目录'
-  if (!/^[A-Za-z]:[\\/]/.test(val)) return '需包含 Windows 盘符（如 D:\\BubbleSharkData\\instances）'
-  if (/[^\x20-\x7E]|\s/.test(val)) return '目录路径不能包含中文或空格'
-  return ''
-})
+const isFirstTimeSetup = computed(() => Boolean(bridge) && existingInstanceCount.value === 0)
+
+function resolveDriveFreeGb(targetPath: string): number | null {
+  if (drives.value.length === 0) {
+    return fallbackSuggestedFreeGb.value
+  }
+  const letter = extractWindowsDriveLetter(targetPath)
+  if (!letter) {
+    return null
+  }
+  return drives.value.find(d => d.letter.toUpperCase() === letter)?.freeGb ?? null
+}
+
+const freeGb = computed(() => resolveDriveFreeGb(worldInstallRoot.value))
+const dataRootFreeGb = computed(() => resolveDriveFreeGb(dataRoot.value))
+
+const pathError = computed(() => validateDesktopAsciiDirectoryPath(worldInstallRoot.value) ?? '')
 
 function buildSafeFolderSegment(name: string): string {
   const cleaned = name.trim().replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '')
@@ -95,19 +117,33 @@ function formatSizeMb(bytes: number): string {
 onMounted(async () => {
   if (!bridge) return
   try {
-    const [prefs, suggested, proxy] = await Promise.all([
+    const [prefs, suggested, proxy, instancesRes] = await Promise.all([
       bridge.getDesktopPreferences().catch(() => null),
       bridge.suggestDefaultDataRoot().catch(() => null),
       bridge.getSystemProxyStatus(),
+      hasPermission('instance:read') ? apiInstance.getInstanceList().catch(() => null) : Promise.resolve(null),
     ])
-    if (prefs?.defaultWorldRoot) {
-      worldInstallRoot.value = prefs.defaultWorldRoot
-    }
-    else if (suggested?.path) {
-      worldInstallRoot.value = `${suggested.path.replace(/[\\/]+$/, '')}\\instances`
+    if (Array.isArray(suggested?.drives)) {
+      drives.value = suggested.drives
     }
     if (suggested && typeof suggested.freeGb === 'number') {
-      freeGb.value = suggested.freeGb
+      fallbackSuggestedFreeGb.value = suggested.freeGb
+    }
+    if (prefs?.dataRoot) {
+      dataRoot.value = prefs.dataRoot
+    }
+    else if (suggested?.path) {
+      dataRoot.value = suggested.path
+    }
+    if (prefs?.defaultWorldRoot) {
+      worldInstallRoot.value = prefs.defaultWorldRoot
+      loadedDefaultWorldRoot.value = normalizeWindowsDirectoryPath(prefs.defaultWorldRoot)
+    }
+    else if (suggested?.path) {
+      worldInstallRoot.value = joinWindowsPath(suggested.path, 'instances')
+    }
+    if (Array.isArray(instancesRes?.data)) {
+      existingInstanceCount.value = instancesRes.data.length
     }
     proxyEnabled.value = proxy.enabled
     detectedProxy.value = proxy.detectedProxy
@@ -136,6 +172,49 @@ async function handlePickDirectory() {
   }
   if (picked.path) {
     worldInstallRoot.value = picked.path
+  }
+}
+
+async function handleChangeDataRoot() {
+  if (!bridge || !hasPermission('settings:write') || changingDataRoot.value) return
+  const picked = await bridge.pickAsciiDirectory(dataRoot.value || worldInstallRoot.value)
+  if (!picked.ok) {
+    if (picked.error && picked.error !== '已取消选择') {
+      message.warning(picked.error)
+    }
+    return
+  }
+  if (!picked.path) return
+  if (dataRoot.value && isSameWindowsPath(picked.path, dataRoot.value)) {
+    message.info('当前已在使用该数据目录')
+    return
+  }
+
+  changingDataRoot.value = true
+  installError.value = ''
+  try {
+    const res = await bridge.changeDataRoot({
+      nextDataRoot: picked.path,
+      syncDefaultWorldRoot: true,
+    })
+    if (!res.ok || !res.preferences) {
+      const msg = res.error || '更改数据目录失败'
+      installError.value = msg
+      message.error(msg)
+      return
+    }
+    dataRoot.value = res.preferences.dataRoot
+    worldInstallRoot.value = res.preferences.defaultWorldRoot
+    loadedDefaultWorldRoot.value = normalizeWindowsDirectoryPath(res.preferences.defaultWorldRoot)
+    message.success('数据目录与世界目录已同步更新')
+  }
+  catch (err) {
+    const msg = err instanceof Error ? err.message : '更改数据目录失败'
+    installError.value = msg
+    message.error(msg)
+  }
+  finally {
+    changingDataRoot.value = false
   }
 }
 
@@ -227,9 +306,13 @@ async function handleStartInstall() {
       }
     }
 
-    const baseRoot = worldInstallRoot.value.replace(/[\\/]+$/, '')
+    const baseRoot = normalizeWindowsDirectoryPath(worldInstallRoot.value)
+    if (bridge && baseRoot && (!loadedDefaultWorldRoot.value || !isSameWindowsPath(baseRoot, loadedDefaultWorldRoot.value))) {
+      await bridge.updateDesktopPreferences({ defaultWorldRoot: baseRoot })
+      loadedDefaultWorldRoot.value = baseRoot
+    }
     const folderName = buildSafeFolderSegment(worldName.value)
-    const targetInstallPath = `${baseRoot}\\${folderName}`
+    const targetInstallPath = joinWindowsPath(baseRoot, folderName)
     if (createdInstanceId.value && createdInstallPath.value === targetInstallPath) {
       installPhaseText.value = '正在重试下载 SteamCMD 与饥荒服务端'
       await apiInstance.updateInstance(createdInstanceId.value, { force: true })
@@ -421,14 +504,34 @@ async function handleSkipToGallery() {
             </div>
           </div>
 
+          <div v-if="isFirstTimeSetup && hasPermission('settings:write')" class="rounded-lg border border-[#302922] bg-[#171412] p-3">
+            <div class="mb-1 flex items-center justify-between gap-2">
+              <span class="field-label">面板数据目录</span>
+              <span v-if="dataRootFreeGb !== null" class="text-xs text-[#A99C8F]">可用 {{ dataRootFreeGb }} GB</span>
+            </div>
+            <div class="flex items-center justify-between gap-3">
+              <span class="min-w-0 flex-1 truncate font-mono text-xs text-[#CBBFB3]" :title="dataRoot">
+                {{ dataRoot }}
+              </span>
+              <NButton
+                size="small"
+                :loading="changingDataRoot"
+                :disabled="preparing || changingDataRoot"
+                @click="handleChangeDataRoot"
+              >
+                更改数据目录
+              </NButton>
+            </div>
+          </div>
+
           <div>
             <div class="flex items-center justify-between mb-1">
               <span class="field-label">世界安装目录</span>
               <span v-if="freeGb !== null" class="text-xs text-[#A99C8F]">可用 {{ freeGb }} GB</span>
             </div>
             <div class="flex gap-2">
-              <NInput v-model:value="worldInstallRoot" :disabled="preparing" placeholder="D:\BubbleSharkData\instances" />
-              <NButton :disabled="preparing" @click="handlePickDirectory">
+              <NInput v-model:value="worldInstallRoot" :disabled="preparing || changingDataRoot" placeholder="D:\BubbleSharkData\instances" />
+              <NButton :disabled="preparing || changingDataRoot" @click="handlePickDirectory">
                 选择目录
               </NButton>
             </div>
@@ -466,7 +569,7 @@ async function handleSkipToGallery() {
               v-if="hasPermission('instance:create') && hasPermission('instance:update')"
               type="primary"
               :loading="preparing"
-              :disabled="Boolean(pathError) || preparing"
+              :disabled="Boolean(pathError) || preparing || changingDataRoot"
               @click="handleStartInstall"
             >
               {{ preparing ? '正在下载服务端...' : '创建并下载服务端' }}

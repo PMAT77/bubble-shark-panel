@@ -7,6 +7,27 @@ import type { PendingCertificatePrompt, RemoteWorkspaceEntry } from './types'
 const HEADER_HEIGHT = 40
 const RAIL_WIDTH = 0
 
+export function resolveLocalReloadUrl(currentUrl: string, nextPort: number, portChanged: boolean): string | null {
+  const baseOrigin = `http://127.0.0.1:${nextPort}`
+  if (!currentUrl) {
+    return `${baseOrigin}/`
+  }
+  try {
+    const parsed = new URL(currentUrl)
+    if (parsed.protocol === 'http:' && parsed.hostname === '127.0.0.1') {
+      const targetUrl = `${baseOrigin}${parsed.pathname}${parsed.search}${parsed.hash}`
+      if (!portChanged && currentUrl === targetUrl) {
+        return null
+      }
+      return targetUrl
+    }
+  }
+  catch {
+    // 非法 URL 时回退根路径
+  }
+  return `${baseOrigin}/`
+}
+
 export interface WorkspaceManagerCallbacks {
   onCertificatePrompt: (prompt: PendingCertificatePrompt) => void
   onMinimizeToTray: () => void
@@ -170,8 +191,11 @@ export class WorkspaceManager {
       this.window.contentView.addChildView(view)
       void view.webContents.loadURL(targetUrl)
     }
-    else if (portChanged || this.localView.webContents.getURL() !== targetUrl) {
-      void this.localView.webContents.loadURL(targetUrl)
+    else {
+      const nextUrl = resolveLocalReloadUrl(this.localView.webContents.getURL(), port, portChanged)
+      if (nextUrl) {
+        void this.localView.webContents.loadURL(nextUrl)
+      }
     }
 
     this.selectWorkspace(this.activeWorkspaceId)

@@ -1,3 +1,5 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import process from 'node:process'
 import type {
   DesktopBackendToMainMessage,
@@ -94,6 +96,21 @@ export function applyRuntimeProxyEnv(
   }
 }
 
+export function applyRuntimeInstancesRootEnv(
+  instancesRoot: string,
+  targetEnv: NodeJS.ProcessEnv = process.env,
+): string {
+  const resolved = path.resolve(instancesRoot.trim())
+  targetEnv.BSP_INSTANCES_ROOT = resolved
+  try {
+    fs.mkdirSync(resolved, { recursive: true })
+  }
+  catch {
+    // 目录创建失败不阻塞 IPC 热更新，实际使用时再由权限自检/启动流程报错
+  }
+  return resolved
+}
+
 function getProcessParentPort(): DesktopParentPort | null {
   const candidate = (process as unknown as { parentPort?: DesktopParentPort }).parentPort
   if (!candidate || typeof candidate.postMessage !== 'function' || typeof candidate.on !== 'function') {
@@ -109,7 +126,15 @@ function unwrapIncomingMessage(raw: unknown): DesktopMainToBackendMessage | null
   if (typeof data !== 'object' || data === null || !('type' in data)) {
     return null
   }
-  const msg = data as { type?: unknown, timeoutMs?: unknown, instanceId?: unknown, httpProxy?: unknown, httpsProxy?: unknown, noProxy?: unknown }
+  const msg = data as {
+    type?: unknown
+    timeoutMs?: unknown
+    instanceId?: unknown
+    httpProxy?: unknown
+    httpsProxy?: unknown
+    noProxy?: unknown
+    instancesRoot?: unknown
+  }
   if (msg.type === 'shutdown') {
     return {
       type: 'shutdown',
@@ -125,6 +150,12 @@ function unwrapIncomingMessage(raw: unknown): DesktopMainToBackendMessage | null
       httpProxy: typeof msg.httpProxy === 'string' ? msg.httpProxy : '',
       httpsProxy: typeof msg.httpsProxy === 'string' ? msg.httpsProxy : '',
       ...(typeof msg.noProxy === 'string' ? { noProxy: msg.noProxy } : {}),
+    }
+  }
+  if (msg.type === 'update-instances-root' && typeof msg.instancesRoot === 'string' && msg.instancesRoot.trim()) {
+    return {
+      type: 'update-instances-root',
+      instancesRoot: msg.instancesRoot.trim(),
     }
   }
   return null
@@ -168,6 +199,11 @@ export function createDesktopIpcBridge(options: DesktopIpcBridgeOptions): Deskto
         noProxy: msg.noProxy,
       })
       options.onLog?.('info', '已通过桌面 IPC 热更新系统代理环境变量')
+      return
+    }
+    if (msg.type === 'update-instances-root') {
+      const updated = applyRuntimeInstancesRootEnv(msg.instancesRoot)
+      options.onLog?.('info', `已通过桌面 IPC 热更新默认世界安装根目录: ${updated}`)
     }
   }
 

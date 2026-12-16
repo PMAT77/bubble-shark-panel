@@ -3,9 +3,11 @@ import {
   NAlert,
   NButton,
   NCard,
+  NCheckbox,
   NCollapseTransition,
   NInput,
   NInputNumber,
+  NModal,
   NSwitch,
   NTabPane,
   NTabs,
@@ -26,6 +28,7 @@ import type {
   DesktopUpdateStatus,
   ReleaseNoteVersionEntry,
 } from '../../../shared/contracts/desktop-ipc'
+import { isSameWindowsPath, joinWindowsPath } from '../../../shared/desktop-path'
 import DesktopReleaseNotesModal from './DesktopReleaseNotesModal.vue'
 import { DESKTOP_WORKBENCH_REFRESH_KEY } from './desktop-preferences'
 
@@ -51,9 +54,21 @@ const lanPort = ref(8888)
 const newPassword = ref('')
 
 const prefs = ref<DesktopPreferencesSnapshot | null>(null)
+const instancesList = ref<InstanceItem[]>([])
 const detectedProxy = ref<string | null>(null)
 const savingWorldRoot = ref(false)
+const changingDataRoot = ref(false)
+const showDataRootModal = ref(false)
+const pendingDataRoot = ref('')
+const syncWorldRootOnDataChange = ref(true)
 const savingPrefs = ref(false)
+
+const activeInstancesBusy = computed(() =>
+  instancesList.value.some(item => item.status === 'running' || item.status === 'installing' || item.status === 'pending_install'),
+)
+const suggestedSyncedWorldRoot = computed(() =>
+  pendingDataRoot.value ? joinWindowsPath(pendingDataRoot.value, 'instances') : '',
+)
 
 const firewallAllowed = ref<boolean | null>(null)
 const firewallMissingCount = ref(0)
@@ -96,6 +111,9 @@ async function loadAll() {
     }
     if (proxyRes) {
       detectedProxy.value = proxyRes.detectedProxy
+    }
+    if (Array.isArray(instancesRes?.data)) {
+      instancesList.value = instancesRes.data as InstanceItem[]
     }
 
     if (bridge) {
@@ -176,6 +194,67 @@ async function handleOpenDataRoot() {
   }
   catch (err) {
     message.error(err instanceof Error ? err.message : '打开数据目录失败')
+  }
+}
+
+async function handleOpenWorldRoot() {
+  if (!bridge || !prefs.value?.defaultWorldRoot) return
+  try {
+    await bridge.openPathInExplorer(prefs.value.defaultWorldRoot)
+  }
+  catch (err) {
+    message.error(err instanceof Error ? err.message : '打开默认世界目录失败')
+  }
+}
+
+async function handlePickNewDataRoot() {
+  if (!bridge || !hasPermission('settings:write') || changingDataRoot.value || activeInstancesBusy.value) return
+  const picked = await bridge.pickAsciiDirectory(prefs.value?.dataRoot)
+  if (!picked.ok) {
+    if (picked.error && picked.error !== '已取消选择') {
+      message.warning(picked.error)
+    }
+    return
+  }
+  if (!picked.path) return
+  if (prefs.value?.dataRoot && isSameWindowsPath(picked.path, prefs.value.dataRoot)) {
+    message.info('当前已在使用该数据目录')
+    return
+  }
+
+  pendingDataRoot.value = picked.path
+  const currentDefaultWorld = prefs.value?.defaultWorldRoot ?? ''
+  const currentAutoWorld = prefs.value?.dataRoot ? joinWindowsPath(prefs.value.dataRoot, 'instances') : ''
+  syncWorldRootOnDataChange.value = Boolean(currentDefaultWorld && currentAutoWorld && isSameWindowsPath(currentDefaultWorld, currentAutoWorld))
+  showDataRootModal.value = true
+}
+
+async function handleConfirmChangeDataRoot() {
+  if (!bridge || !hasPermission('settings:write') || changingDataRoot.value || !pendingDataRoot.value) return
+  changingDataRoot.value = true
+  try {
+    const res = await bridge.changeDataRoot({
+      nextDataRoot: pendingDataRoot.value,
+      syncDefaultWorldRoot: syncWorldRootOnDataChange.value,
+    })
+    if (!res.ok || !res.preferences) {
+      message.error(res.error || '迁移面板数据目录失败')
+      return
+    }
+    prefs.value = res.preferences
+    showDataRootModal.value = false
+    message.success(
+      res.cleanedPreviousRoot
+        ? '面板数据目录已迁移并生效'
+        : '面板数据目录已迁移并生效（原目录文件已保留，核对无误后可手动清理）',
+    )
+    await Promise.all([loadAll(), refreshWorkbench?.()])
+  }
+  catch (err) {
+    message.error(err instanceof Error ? err.message : '迁移面板数据目录失败')
+  }
+  finally {
+    changingDataRoot.value = false
   }
 }
 
@@ -478,10 +557,24 @@ async function handleReleaseNotesSeen() {
             <div class="mt-0.5 truncate font-mono text-xs text-muted-foreground" :title="prefs?.dataRoot">
               {{ prefs?.dataRoot || '加载中…' }}
             </div>
+            <div v-if="activeInstancesBusy" class="mt-1 text-xs text-amber-400">
+              存在运行中或安装中的世界，请先安全停服后再迁移数据目录。
+            </div>
           </div>
-          <NButton size="small" :disabled="!prefs?.dataRoot" @click="handleOpenDataRoot">
-            打开当前数据目录
-          </NButton>
+          <div class="flex flex-wrap items-center gap-2">
+            <NButton size="small" :disabled="!prefs?.dataRoot" @click="handleOpenDataRoot">
+              打开目录
+            </NButton>
+            <NButton
+              v-if="hasPermission('settings:write')"
+              size="small"
+              :loading="changingDataRoot"
+              :disabled="changingDataRoot || activeInstancesBusy"
+              @click="handlePickNewDataRoot"
+            >
+              迁移数据目录
+            </NButton>
+          </div>
         </div>
 
         <div class="flex flex-wrap items-center justify-between gap-3">
@@ -493,17 +586,22 @@ async function handleReleaseNotesSeen() {
               {{ prefs?.defaultWorldRoot || '加载中…' }}
             </div>
             <div class="mt-1 text-xs text-muted-foreground">
-              仅作为新建世界向导的默认安装根路径，不会影响现有数据库、已有世界或 SteamCMD。
+              新建世界与后端实例根目录实时同步，已有世界数据不受影响。
             </div>
           </div>
-          <NButton
-            v-if="hasPermission('settings:write')"
-            size="small"
-            :loading="savingWorldRoot"
-            @click="handleChangeDefaultWorldRoot"
-          >
-            更改目录
-          </NButton>
+          <div class="flex flex-wrap items-center gap-2">
+            <NButton size="small" :disabled="!prefs?.defaultWorldRoot" @click="handleOpenWorldRoot">
+              打开目录
+            </NButton>
+            <NButton
+              v-if="hasPermission('settings:write')"
+              size="small"
+              :loading="savingWorldRoot"
+              @click="handleChangeDefaultWorldRoot"
+            >
+              更改目录
+            </NButton>
+          </div>
         </div>
       </div>
     </NCard>
@@ -605,5 +703,36 @@ async function handleReleaseNotesSeen() {
       :preview-entry="previewUpdateNotes"
       @seen="handleReleaseNotesSeen"
     />
+
+    <NModal v-model:show="showDataRootModal" preset="card" title="确认迁移面板数据目录" style="width: 500px; max-width: 94vw;">
+      <div class="space-y-3 text-sm">
+        <div class="rounded border border-border/60 bg-black/20 p-3 text-xs space-y-1.5">
+          <div>
+            <span class="text-muted-foreground">原目录：</span>
+            <span class="font-mono break-all">{{ prefs?.dataRoot }}</span>
+          </div>
+          <div>
+            <span class="text-muted-foreground">新目录：</span>
+            <span class="font-mono break-all text-amber-400">{{ pendingDataRoot }}</span>
+          </div>
+        </div>
+        <NCheckbox v-model:checked="syncWorldRootOnDataChange">
+          同时将默认世界安装目录设为 <span class="font-mono text-xs">{{ suggestedSyncedWorldRoot }}</span>
+        </NCheckbox>
+        <p class="text-xs text-muted-foreground">
+          迁移期间会短暂重启本地服务；数据库、备份、SteamCMD 与日志将复制到新目录，已有世界文件保留在原安装路径不动。
+        </p>
+      </div>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <NButton :disabled="changingDataRoot" @click="showDataRootModal = false">
+            取消
+          </NButton>
+          <NButton type="primary" :loading="changingDataRoot" @click="handleConfirmChangeDataRoot">
+            确认迁移
+          </NButton>
+        </div>
+      </template>
+    </NModal>
   </div>
 </template>

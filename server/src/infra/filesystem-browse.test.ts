@@ -48,19 +48,29 @@ describe('filesystem browse sandbox', () => {
     assert.ok(!names.includes('escape'))
   })
 
-  it('includes BSP_DATA_ROOT in allowed browse roots on Linux', () => {
-    if (process.platform !== 'linux') {
-      return
-    }
+  it('restricts browse roots to instancesRoot under default instances-root policy and expands under any', () => {
+    const instancesDir = path.join(rootDir, 'instances')
+    fs.mkdirSync(instancesDir, { recursive: true })
     const prevMode = process.env.BSP_RUNTIME_MODE
     const prevDataRoot = process.env.BSP_DATA_ROOT
     const prevInstancesRoot = process.env.BSP_INSTANCES_ROOT
+    const prevPolicy = process.env.BSP_INSTALL_PATH_POLICY
     try {
       process.env.BSP_RUNTIME_MODE = 'embedded'
       process.env.BSP_DATA_ROOT = rootDir
       delete process.env.BSP_INSTANCES_ROOT
-      const roots = getAllowedBrowseRoots()
-      assert.ok(roots.includes(rootDir))
+      delete process.env.BSP_INSTALL_PATH_POLICY
+      assert.deepEqual(getAllowedBrowseRoots(), [path.resolve(instancesDir)])
+
+      process.env.BSP_INSTALL_PATH_POLICY = 'any'
+      const anyRoots = getAllowedBrowseRoots()
+      if (process.platform === 'linux') {
+        assert.ok(anyRoots.includes(path.resolve(rootDir)))
+      }
+      else {
+        assert.ok(anyRoots.length > 0)
+        assert.ok(anyRoots.every(root => /^[A-Za-z]:\\$/.test(root)))
+      }
     }
     finally {
       if (prevMode === undefined) delete process.env.BSP_RUNTIME_MODE
@@ -69,6 +79,8 @@ describe('filesystem browse sandbox', () => {
       else process.env.BSP_DATA_ROOT = prevDataRoot
       if (prevInstancesRoot === undefined) delete process.env.BSP_INSTANCES_ROOT
       else process.env.BSP_INSTANCES_ROOT = prevInstancesRoot
+      if (prevPolicy === undefined) delete process.env.BSP_INSTALL_PATH_POLICY
+      else process.env.BSP_INSTALL_PATH_POLICY = prevPolicy
     }
   })
 })

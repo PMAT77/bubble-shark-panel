@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type {
   BspDesktopBridge,
+  ChangeDesktopDataRootInput,
   DesktopPreferencesPatch,
   DesktopReleaseNotesOpenReason,
 } from '@shared/contracts/desktop-ipc'
@@ -26,6 +27,7 @@ const desktopBridge: BspDesktopBridge = {
   downloadAndInstallUpdate: () => ipcRenderer.invoke('bsp-desktop:install-update'),
   getDesktopPreferences: () => ipcRenderer.invoke('bsp-desktop:get-preferences'),
   updateDesktopPreferences: (patch: DesktopPreferencesPatch) => ipcRenderer.invoke('bsp-desktop:update-preferences', patch),
+  changeDataRoot: (input: ChangeDesktopDataRootInput) => ipcRenderer.invoke('bsp-desktop:change-data-root', input),
   getReleaseNotes: () => ipcRenderer.invoke('bsp-desktop:get-release-notes'),
   markReleaseNotesSeen: (version?: string) => ipcRenderer.invoke('bsp-desktop:mark-release-notes-seen', version),
   onOpenReleaseNotes: (listener: (reason: DesktopReleaseNotesOpenReason) => void) => {

@@ -51,6 +51,10 @@ export type DesktopMainToBackendMessage
     httpsProxy: string
     noProxy?: string
   }
+  | {
+    type: 'update-instances-root'
+    instancesRoot: string
+  }
 
 export interface DriveSpaceInfo {
   letter: string
@@ -140,6 +144,21 @@ export interface DesktopPreferencesPatch {
   followSystemProxy?: boolean
 }
 
+export interface ChangeDesktopDataRootInput {
+  nextDataRoot: string
+  /** 是否同时将默认世界安装目录同步为 `<nextDataRoot>\\instances`；未传时仅在原世界目录跟随旧 dataRoot 时自动同步 */
+  syncDefaultWorldRoot?: boolean
+}
+
+export interface ChangeDesktopDataRootResult {
+  ok: boolean
+  preferences?: DesktopPreferencesSnapshot
+  previousDataRoot?: string
+  cleanedPreviousRoot?: boolean
+  reloaded?: boolean
+  error?: string
+}
+
 export interface BspDesktopBridge {
   readonly version: string
   readonly isPortable: boolean
@@ -158,6 +177,7 @@ export interface BspDesktopBridge {
   downloadAndInstallUpdate: () => Promise<void>
   getDesktopPreferences: () => Promise<DesktopPreferencesSnapshot>
   updateDesktopPreferences: (patch: DesktopPreferencesPatch) => Promise<DesktopPreferencesSnapshot>
+  changeDataRoot: (input: ChangeDesktopDataRootInput) => Promise<ChangeDesktopDataRootResult>
   getReleaseNotes: () => Promise<DesktopReleaseNotesState>
   markReleaseNotesSeen: (version?: string) => Promise<DesktopReleaseNotesState>
   onOpenReleaseNotes: (listener: (reason: DesktopReleaseNotesOpenReason) => void) => () => void

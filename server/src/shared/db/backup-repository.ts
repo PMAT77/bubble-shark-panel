@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import path from 'node:path'
+import process from 'node:process'
 import { and, asc, desc, eq } from 'drizzle-orm'
 import { backups, systemSettings, users } from './schema/index'
 import { ensureDb, nowIso } from './connection'
@@ -105,6 +107,51 @@ export async function deleteBackupRecord(id: string): Promise<boolean> {
   const { drizzleDb } = ensureDb()
   const result = await drizzleDb.delete(backups).where(eq(backups.id, id)).returning({ id: backups.id })
   return result.length > 0
+}
+
+/** 桌面端数据目录迁移后，批量改写 backups 表中的旧备份根路径前缀。 */
+export async function rebaseBackupFilePaths(previousRoot: string, nextRoot: string): Promise<number> {
+  const trimmedPrev = previousRoot.trim()
+  const trimmedNext = nextRoot.trim()
+  if (!trimmedPrev || !trimmedNext) {
+    return 0
+  }
+  const isWin = process.platform === 'win32' || /^[A-Za-z]:[\\/]/.test(trimmedPrev) || /^[A-Za-z]:[\\/]/.test(trimmedNext)
+  const pathOps = isWin ? path.win32 : path.posix
+  const oldPrefix = pathOps.resolve(trimmedPrev).replace(/[\\/]+$/, '')
+  const newPrefix = pathOps.resolve(trimmedNext).replace(/[\\/]+$/, '')
+  if (!oldPrefix || !newPrefix) {
+    return 0
+  }
+  const sameRoot = isWin ? oldPrefix.toLowerCase() === newPrefix.toLowerCase() : oldPrefix === newPrefix
+  if (sameRoot) {
+    return 0
+  }
+
+  const { drizzleDb } = ensureDb()
+  const rows = await drizzleDb.select({ id: backups.id, filePath: backups.filePath }).from(backups)
+  let updatedCount = 0
+  const oldComparable = isWin ? oldPrefix.toLowerCase() : oldPrefix
+
+  for (const row of rows) {
+    const rawFile = row.filePath?.trim() ?? ''
+    if (!rawFile) {
+      continue
+    }
+    const normalizedFile = isWin ? rawFile.replace(/\//g, '\\') : rawFile
+    const comparableFile = isWin ? normalizedFile.toLowerCase() : normalizedFile
+    if (comparableFile !== oldComparable && !comparableFile.startsWith(`${oldComparable}${isWin ? '\\' : '/'}`)) {
+      continue
+    }
+    const rel = normalizedFile.slice(oldPrefix.length).replace(/^[\\/]+/, '')
+    const rebased = rel ? pathOps.join(newPrefix, ...rel.split(/[\\/]+/).filter(Boolean)) : newPrefix
+    if (rebased === row.filePath) {
+      continue
+    }
+    await drizzleDb.update(backups).set({ filePath: rebased }).where(eq(backups.id, row.id))
+    updatedCount += 1
+  }
+  return updatedCount
 }
 
 export function newBackupId(): string {

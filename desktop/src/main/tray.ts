@@ -9,6 +9,7 @@ export interface TrayControllerOptions {
   onShowMainWindow: () => void
   onStopInstance: (instanceId: string) => void
   onOpenDataRoot: () => void
+  onOpenWorldRoot?: () => void
   onCheckUpdate: () => void
   onOpenReleaseNotes: () => void
   onQuitRequested: () => void
@@ -33,9 +34,18 @@ export class DesktopTrayController {
   private tray: Tray | null = null
   private runningInstances: DesktopRunningInstanceInfo[] = []
   private hintedMinimizeOnce = false
+  private showSeparateWorldRoot = false
 
   constructor(options: TrayControllerOptions) {
     this.options = options
+  }
+
+  setShowSeparateWorldRoot(show: boolean): void {
+    if (this.showSeparateWorldRoot === show) {
+      return
+    }
+    this.showSeparateWorldRoot = show
+    this.rebuildMenu()
   }
 
   init(): void {
@@ -122,6 +132,12 @@ export class DesktopTrayController {
         label: '打开数据目录',
         click: () => this.options.onOpenDataRoot(),
       },
+      ...(this.showSeparateWorldRoot && this.options.onOpenWorldRoot
+        ? [{
+            label: '打开世界目录',
+            click: () => this.options.onOpenWorldRoot?.(),
+          }]
+        : []),
       { type: 'separator' },
       ...(autoLaunchSupported
         ? [{

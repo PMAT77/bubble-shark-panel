@@ -52,21 +52,26 @@ function isPathInsideBase(targetPath: string, basePath: string): boolean {
 }
 
 export function getAllowedBrowseRoots(): string[] {
+  let config: ReturnType<typeof loadServerConfig> | null = null
+  try {
+    config = loadServerConfig()
+  }
+  catch {
+    config = null
+  }
+  if (config?.installPathPolicy === 'instances-root' && config.instancesRoot) {
+    const normalizedRoot = normalizeDirectoryPath(config.instancesRoot)
+    return isReadableDirectory(normalizedRoot) ? [normalizedRoot] : []
+  }
   if (process.platform === 'win32') {
     return getWindowsDriveRoots()
   }
   const dynamicRoots: string[] = []
-  try {
-    const config = loadServerConfig()
-    if (config.dataRoot) {
-      dynamicRoots.push(config.dataRoot)
-    }
-    if (config.instancesRoot) {
-      dynamicRoots.push(config.instancesRoot)
-    }
+  if (config?.dataRoot) {
+    dynamicRoots.push(config.dataRoot)
   }
-  catch {
-    // 配置未就绪时回落静态根列表
+  if (config?.instancesRoot) {
+    dynamicRoots.push(config.instancesRoot)
   }
   const candidates = [...new Set([...LINUX_ALLOWED_BROWSE_ROOTS, ...dynamicRoots].map(root => normalizeDirectoryPath(root)))]
   return candidates.filter(root => isReadableDirectory(root))

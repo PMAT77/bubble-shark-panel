@@ -1489,6 +1489,12 @@ ensure_native_service_user() {
     "${NATIVE_USER_HOME}" \
     "${PANEL_DATA_DIR}" \
     "${PANEL_LOG_DIR}"
+  local extra_native_dir
+  for extra_native_dir in "${PANEL_INSTANCES_DIR}" "${PANEL_BACKUPS_DIR}"; do
+    if [[ -n "${extra_native_dir}" && "${extra_native_dir}" != "${PANEL_DATA_DIR}" && "${extra_native_dir}" != "${PANEL_DATA_DIR}/"* ]]; then
+      run_as_root chown "${NATIVE_SERVICE_USER}:${NATIVE_SERVICE_GROUP}" "${extra_native_dir}"
+    fi
+  done
 
   local native_uid
   native_uid="$(id -u "${NATIVE_SERVICE_USER}")"
@@ -1735,6 +1741,14 @@ prepare_native_panel_env() {
     append_panel_env_preset "${preset_name}"
   fi
 
+  local native_rw_paths="${PANEL_DATA_DIR} ${PANEL_LOG_DIR} ${NATIVE_USER_HOME} ${PANEL_INSTALL_DIR}/runtime"
+  local extra_rw_dir
+  for extra_rw_dir in "${PANEL_INSTANCES_DIR}" "${PANEL_BACKUPS_DIR}"; do
+    if [[ -n "${extra_rw_dir}" && "${extra_rw_dir}" != "${PANEL_DATA_DIR}" && "${extra_rw_dir}" != "${PANEL_DATA_DIR}/"* ]] && [[ " ${native_rw_paths} " != *" ${extra_rw_dir} "* ]]; then
+      native_rw_paths+=" ${extra_rw_dir}"
+    fi
+  done
+
   run_as_root bash -c "cat > \"${NATIVE_SYSTEMD_UNIT}\" <<EOF
 [Unit]
 Description=BubbleSharkPanel (Native)
@@ -1758,7 +1772,7 @@ TimeoutStopSec=30
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=${PANEL_DATA_DIR} ${PANEL_LOG_DIR} ${NATIVE_USER_HOME} ${PANEL_INSTALL_DIR}/runtime
+ReadWritePaths=${native_rw_paths}
 
 [Install]
 WantedBy=multi-user.target

@@ -60,5 +60,26 @@ describe('buildBackendChildEnv', () => {
     })
 
     expect(env.BSP_INSTALL_PATH_POLICY).toBe('instances-root')
+    expect(env.BSP_INSTANCES_ROOT).toBe(path.join(path.resolve('D:\\BubbleSharkData'), 'instances'))
+  })
+
+  it('uses explicit instancesRoot when provided instead of dataRoot/instances', () => {
+    const env = buildBackendChildEnv({
+      dataRoot: 'D:\\BubbleSharkData',
+      instancesRoot: 'E:\\CustomWorlds',
+      host: '127.0.0.1',
+      port: 0,
+      lanAccessEnabled: false,
+      proxy: {
+        enabled: false,
+        httpProxy: '',
+        httpsProxy: '',
+        noProxy: '127.0.0.1,localhost',
+        detectedProxy: null,
+      },
+    })
+
+    expect(env.BSP_DATA_ROOT).toBe(path.resolve('D:\\BubbleSharkData'))
+    expect(env.BSP_INSTANCES_ROOT).toBe(path.resolve('E:\\CustomWorlds'))
   })
 })

@@ -118,7 +118,18 @@ describe('desktop-ipc', () => {
 
     port.emitIncoming({ type: 'stop-instance', instanceId: 'inst-1' })
     port.emitIncoming({ type: 'shutdown', timeoutMs: 20_000 })
-    await new Promise(resolve => setTimeout(resolve, 20))
+    const customInstancesRoot = path.join(workDir, 'custom-worlds')
+    const prevInstancesEnv = process.env.BSP_INSTANCES_ROOT
+    try {
+      port.emitIncoming({ type: 'update-instances-root', instancesRoot: customInstancesRoot })
+      await new Promise(resolve => setTimeout(resolve, 20))
+      assert.equal(process.env.BSP_INSTANCES_ROOT, path.resolve(customInstancesRoot))
+      assert.equal(fs.existsSync(customInstancesRoot), true)
+    }
+    finally {
+      if (prevInstancesEnv === undefined) delete process.env.BSP_INSTANCES_ROOT
+      else process.env.BSP_INSTANCES_ROOT = prevInstancesEnv
+    }
 
     assert.deepEqual(events, ['stop:inst-1', 'shutdown:20000'])
     bridge.notifyShutdownComplete()

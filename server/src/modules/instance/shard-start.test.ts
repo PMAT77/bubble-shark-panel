@@ -66,6 +66,24 @@ async function occupyShardPorts(t: TestContext, installPath: string, occupyCaves
   return { master, caves, releaseCaves }
 }
 
+async function assignFreeShardPorts(installPath: string) {
+  const ports: number[] = []
+  for (let i = 0; i < 6; i++) {
+    const socket = dgram.createSocket('udp4')
+    await new Promise<void>((resolve, reject) => {
+      socket.once('error', reject)
+      socket.bind(0, '0.0.0.0', () => {
+        ports.push(socket.address().port)
+        socket.close(resolve)
+      })
+    })
+  }
+  const master = { ...readMasterServerIniFields(installPath), serverPort: ports[0], steamAuthPort: ports[1], steamMasterPort: ports[2] }
+  const caves = { ...readCavesServerIniFields(installPath)!, serverPort: ports[3], steamAuthPort: ports[4], steamMasterPort: ports[5] }
+  fs.writeFileSync(resolveMasterServerIniPath(installPath), buildServerIni(master))
+  fs.writeFileSync(resolveCavesServerIniPath(installPath), buildServerIni(caves))
+}
+
 async function fixture(t: TestContext, mode: 'native' | 'docker', readyMaster = false) {
   const env = { ...process.env }
   process.env.BSP_RUNTIME_MODE = mode
@@ -80,6 +98,7 @@ async function fixture(t: TestContext, mode: 'native' | 'docker', readyMaster = 
   const ini = path.join(clusterPath, 'DoNotStarveTogether/Cluster_1/cluster.ini')
   fs.writeFileSync(ini, fs.readFileSync(ini, 'utf8').replace('shard_enabled = false', 'shard_enabled = true'))
   ensureDstCavesShardConfig(installPath)
+  await assignFreeShardPorts(installPath)
   const refs = new Map<string, ContainerRef>()
   const runtime = getContainerRuntime() as ContainerRuntime & Required<Pick<ContainerRuntime, 'resourceSnapshot' | 'hostResources' | 'emergencyRemove'>>
   const masterName = buildMasterContainerName(instance.id)

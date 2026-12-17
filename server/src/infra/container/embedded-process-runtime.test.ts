@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, it } from 'node:test'
-import { EmbeddedProcessRuntime } from './embedded-process-runtime'
+import { buildGameProcessEnv, EmbeddedProcessRuntime } from './embedded-process-runtime'
 
 const tempDirs: string[] = []
 
@@ -20,6 +20,32 @@ afterEach(() => {
 })
 
 describe('EmbeddedProcessRuntime', () => {
+  it('keeps proxy variables out of the game process environment', () => {
+    const env = buildGameProcessEnv(
+      {
+        PATH: 'C:\\Windows',
+        HTTP_PROXY: 'http://127.0.0.1:7890',
+        https_proxy: 'http://127.0.0.1:7890',
+        ALL_PROXY: 'socks5://127.0.0.1:7891',
+        BSP_STEAM_HTTPS_PROXY: 'http://127.0.0.1:7890',
+      },
+      {
+        HTTPS_PROXY: 'http://127.0.0.1:7890',
+        all_proxy: 'socks5://127.0.0.1:7891',
+        BSP_STEAMCMD_HTTPS_PROXY: 'http://127.0.0.1:7890',
+        CUSTOM: 'keep',
+      },
+    )
+
+    assert.equal(env.PATH, 'C:\\Windows')
+    assert.equal(env.CUSTOM, 'keep')
+    assert.equal(env.BSP_STEAM_HTTPS_PROXY, 'http://127.0.0.1:7890')
+    assert.equal(env.BSP_STEAMCMD_HTTPS_PROXY, 'http://127.0.0.1:7890')
+    for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) {
+      assert.equal(env[key], undefined, `${key} must not reach DST`)
+    }
+  })
+
   it('starts child process, streams logs, writes stdin and shuts down gracefully on c_shutdown(true)', async () => {
     const root = makeTempDir()
     const script = path.join(root, 'mock-dst.mjs')

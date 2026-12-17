@@ -26,6 +26,22 @@ const SAFE_SERVICE_NAME = /^[A-Za-z0-9_.-]+$/
 const DEFAULT_STOP_TIMEOUT_SEC = 25
 const SIGTERM_WAIT_MS = 5_000
 const SIGKILL_WAIT_MS = 3_000
+const PROXY_ENV_KEYS = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'] as const
+
+/**
+ * DST 的 libcurl 会读取通用代理变量。系统代理只供面板自己的下载链路使用，
+ * 不能继承给游戏进程，否则代理节点不稳定时 Klei 登录会失败。
+ */
+export function buildGameProcessEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  extraEnv: NodeJS.ProcessEnv = {},
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...baseEnv, ...extraEnv }
+  for (const key of PROXY_ENV_KEYS) {
+    delete env[key]
+  }
+  return env
+}
 
 export interface RunningInstanceActivity {
   instanceId: string
@@ -337,7 +353,7 @@ export class EmbeddedProcessRuntime implements ContainerRuntime {
 
       const child = spawn(executable, spec.cmd.slice(1), {
         cwd: spec.workingDir,
-        env: { ...process.env, ...spec.env },
+        env: buildGameProcessEnv(process.env, spec.env),
         detached: process.platform === 'linux',
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,

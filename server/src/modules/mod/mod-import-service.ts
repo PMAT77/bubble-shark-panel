@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { Readable } from 'node:stream'
-import type { ModImportCommit, ModImportSingleCommit, ModImportInspection, ModImportItemInspection, ModImportItemResult } from '../../../../shared/contracts/mod'
+import type { ModImportCommit, ModImportSingleCommit, ModImportInspection, ModImportItemInspection, ModImportItemResult, ModImportLimits } from '../../../../shared/contracts/mod'
 import { cleanStaleSaveImportUploads, detectArchiveFormat, receiveUploadToTempFile } from '../../infra/backup/upload'
 import { extractZipArchive } from '../../infra/backup/zip-extract'
 import { assertWorkshopId, findModDirectories, inspectContentTree } from '../../infra/game-adapter/dst/mod-content'
@@ -15,7 +15,6 @@ import { writeFileAtomic } from '../../infra/game-adapter/dst/atomic-write'
 import { CONTENT_TRANSACTION_DIRECTORY } from '../../infra/backup/content-transaction'
 import { assertInstanceRuntimeStopped } from '../../infra/container/instance-stopped'
 import { readModDependencies, readModDependencyMap, writeModDependencyMap, writeInstanceModFiles } from '../../infra/game-adapter/dst/mod-service'
-import { resolveInstanceUploadMaxBytes } from '../../infra/game-adapter/dst/instance-files'
 import { getGameInstanceById, listInstanceMods, replaceInstanceModRecords } from '../../shared/db/index'
 import type { DbInstanceMod } from '../../shared/db/types'
 import { withInstanceContentOperation, markContentRecoveryFailed } from '../../shared/instance-content/operation'
@@ -45,12 +44,19 @@ function positive(name: string, fallback: number): number {
   const value = Number(readBrandEnv(name))
   return Number.isSafeInteger(value) && value > 0 ? value : fallback
 }
-export function modImportLimits() {
+const DEFAULT_MOD_IMPORT_LIMITS: ModImportLimits = {
+  maxArchiveBytes: 1024 ** 3,
+  maxTotalUncompressedBytes: 4 * 1024 ** 3,
+  maxEntries: 50_000,
+  maxDepth: 32,
+}
+
+export function modImportLimits(): ModImportLimits {
   return {
-    maxArchiveBytes: positive('BSP_MOD_IMPORT_MAX_ARCHIVE_BYTES', resolveInstanceUploadMaxBytes()),
-    maxTotalUncompressedBytes: positive('BSP_MOD_IMPORT_MAX_EXTRACTED_BYTES', 1024 ** 3),
-    maxEntries: positive('BSP_MOD_IMPORT_MAX_FILES', 50_000),
-    maxDepth: positive('BSP_MOD_IMPORT_MAX_DEPTH', 32),
+    maxArchiveBytes: positive('BSP_MOD_IMPORT_MAX_ARCHIVE_BYTES', DEFAULT_MOD_IMPORT_LIMITS.maxArchiveBytes),
+    maxTotalUncompressedBytes: positive('BSP_MOD_IMPORT_MAX_EXTRACTED_BYTES', DEFAULT_MOD_IMPORT_LIMITS.maxTotalUncompressedBytes),
+    maxEntries: positive('BSP_MOD_IMPORT_MAX_FILES', DEFAULT_MOD_IMPORT_LIMITS.maxEntries),
+    maxDepth: positive('BSP_MOD_IMPORT_MAX_DEPTH', DEFAULT_MOD_IMPORT_LIMITS.maxDepth),
   }
 }
 function directory(importId: string): string {
@@ -167,7 +173,7 @@ async function installItem(source: string, workshopId: string, instanceId: strin
     const mod = makeModRecord(instanceId, workshopId, {
       ...previous, name: info.name ?? previous?.name ?? `workshop-${workshopId}`,
       loadOrder: previous?.loadOrder ?? Math.max(-1, ...mods.map(item => item.loadOrder)) + 1,
-      version: info.version, contentSource: 'local', installStatus: 'ready', installError: null,
+      version: info.version ?? previous?.version ?? null, contentSource: 'local', installStatus: 'ready', installError: null,
       downloadIntent: null, localUpdatedAt: null, remoteUpdatedAt: null, updateCheckedAt: null, loadedCopyStale: false,
       retryCount: 0, nextRetryAt: null, updatedAt: new Date().toISOString(),
     })

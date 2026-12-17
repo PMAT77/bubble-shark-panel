@@ -47,11 +47,26 @@ export function formatModCheckedAt(iso: string): string {
 }
 
 export function modUpdateLabel(mod: ModItemDto): string {
+  if (mod.contentSource === 'local') {
+    const version = mod.version?.trim()
+    return version ? `本地 ${version}` : '未读取到版本'
+  }
   return mod.updateStatus === 'up_to_date' ? '检查时最新' : MOD_UPDATE_STATUS[mod.updateStatus].label
+}
+
+/** 本地内容没有可比较的工坊版本，不应计入「还没检查过版本」的提示。 */
+export function countNeverCheckedMods(mods: ModItemDto[]): number {
+  return mods.filter(mod => mod.contentSource !== 'local' && !mod.updateCheckedAt).length
 }
 
 /** 无法判断版本的原因提示：让「未检查」与「查不到」区分开，而不是笼统一句不知道 */
 export function modUpdateTooltip(mod: ModItemDto): string {
+  if (mod.contentSource === 'local') {
+    const version = mod.version?.trim()
+    return version
+      ? `modinfo.lua 声明的本地版本：${version}；不参与工坊版本比较`
+      : '未从 modinfo.lua 的静态字段读取到版本；本地内容不参与工坊版本比较'
+  }
   if (mod.updateStatus === 'outdated') {
     return '创意工坊上有更新的版本，点「更新」重新下载后再重启实例'
   }

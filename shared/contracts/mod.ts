@@ -53,6 +53,12 @@ export interface ModImportBatchResult {
   retryBlocked: boolean
   error: string | null
 }
+export interface ModImportLimits {
+  maxArchiveBytes: number
+  maxTotalUncompressedBytes: number
+  maxEntries: number
+  maxDepth: number
+}
 
 /**
  * Mod 版本状态（面板不显示「版本号」，只回答「是不是工坊上的最新版」）：

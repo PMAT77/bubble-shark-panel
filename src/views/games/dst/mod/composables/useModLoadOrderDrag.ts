@@ -20,6 +20,7 @@ interface UseModLoadOrderDragOptions {
   riskTipBanner: Ref<string | null>
   isPendingWorkshop: (workshopId: string) => boolean
   actionScope: ReturnType<typeof createInstanceActionScope>
+  batchMutationRunning: Ref<boolean>
   onBeforeSaveOrder: () => void
   reloadInstalled: () => Promise<void>
   message: MessageApiInjection
@@ -51,6 +52,7 @@ export function useModLoadOrderDrag(options: UseModLoadOrderDragOptions) {
     || !options.hasSelectedInstance.value
     || options.loadingInstalled.value
     || reorderingMods.value
+    || options.batchMutationRunning.value
     || options.installedMods.value.filter(isReorderableInstalledMod).length < 2,
   )
 

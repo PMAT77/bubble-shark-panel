@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import type { DataTableColumns } from 'naive-ui'
 import type { ModDownloadQueueDto, ModItemDto } from '@/api/modules/mod'
+import type { ModInstalledBatchAction } from '../modBatchActions'
 import { MOD_INSTALL_STATUS } from '@/constants/statusDictionary'
 import { GripVertical } from 'lucide-vue-next'
 import { NAlert, NButton, NCheckbox, NDataTable, NEmpty, NImage, NRate, NTag } from 'naive-ui'
 import { computed, h } from 'vue'
+import { batchActionLabel } from '../modBatchActions'
 import { formatModCheckedAt, isModNameIdentified, modUpdateLabel, modUpdateTooltip, renderModRating } from '../modDisplayHelpers'
 import { renderModPreview } from '../modPreview'
 import ModEnabledControl from './ModEnabledControl.vue'
@@ -40,6 +42,11 @@ const props = defineProps<{
   isModUpdatable: (mod: ModItemDto) => boolean
   canRedownloadMod: (mod: ModItemDto) => boolean
   canDragMod: (mod: ModItemDto) => boolean
+  runningBatchAction: ModInstalledBatchAction | null
+  batchProgress: { processed: number, total: number } | null
+  batchSelectedCounts: Record<ModInstalledBatchAction, number>
+  batchBusyIds: ReadonlySet<string>
+  batchActionBlocked: boolean
   rowProps: (row: ModItemDto) => Record<string, unknown>
   hasProgressClass: (workshopId: string) => boolean
   bindProgressSurface: (element: unknown) => void
@@ -49,6 +56,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:checkedRowKeys': [keys: Array<string | number>]
+  batchAction: [action: ModInstalledBatchAction]
   checkUpdates: []
   updateAll: []
   updateSelected: []
@@ -68,6 +76,7 @@ const emit = defineEmits<{
 const { auth: hasPermission } = useAppAuth()
 
 const pendingStatusLabel = '未就绪'
+const batchLocked = computed(() => props.batchActionBlocked || props.runningBatchAction !== null)
 
 const emptyDescription = computed(() => {
   if (!props.selectedInstanceId) return '请先选择实例'
@@ -80,6 +89,7 @@ const allModsSelected = computed(() =>
 )
 
 function selectMod(workshopId: string, selected: boolean) {
+  if (batchLocked.value) return
   const next = selected
     ? [...new Set([...props.checkedRowKeys, workshopId])]
     : props.checkedRowKeys.filter(key => key !== workshopId)
@@ -87,6 +97,7 @@ function selectMod(workshopId: string, selected: boolean) {
 }
 
 function selectAllMods(selected: boolean) {
+  if (batchLocked.value) return
   emit('update:checkedRowKeys', selected ? props.installedMods.map(mod => mod.workshopId) : [])
 }
 
@@ -121,7 +132,7 @@ function enabledProps(row: ModItemDto) {
     name: row.name,
     ready: row.installStatus === 'ready',
     enabled: row.enabled,
-    disabled: !props.hasSelectedInstance || props.isPendingWorkshop(row.workshopId) || props.unsubscribingIds.has(row.workshopId) || Boolean(row.blacklisted),
+    disabled: !props.hasSelectedInstance || props.batchBusyIds.has(row.workshopId) || batchLocked.value || props.isPendingWorkshop(row.workshopId) || props.unsubscribingIds.has(row.workshopId) || Boolean(row.blacklisted),
     loading: props.unsubscribingIds.has(row.workshopId),
     blacklisted: row.blacklisted,
     blacklistReason: row.blacklistReason,
@@ -133,7 +144,7 @@ function actionsProps(row: ModItemDto) {
   return {
     name: row.name,
     status: row.installStatus,
-    disabled: !props.hasSelectedInstance,
+    disabled: !props.hasSelectedInstance || props.batchBusyIds.has(row.workshopId) || batchLocked.value,
     pending: props.isPendingWorkshop(row.workshopId),
     unsubscribing: props.unsubscribingIds.has(row.workshopId),
     updatable: props.isModUpdatable(row),
@@ -149,7 +160,7 @@ function actionsProps(row: ModItemDto) {
 }
 
 const columns: DataTableColumns<ModItemDto> = [
-  { type: 'selection', width: 40 },
+  { type: 'selection', width: 40, disabled: () => batchLocked.value },
   {
     title: '顺序',
     key: 'loadOrder',
@@ -189,7 +200,7 @@ const columns: DataTableColumns<ModItemDto> = [
 <template>
   <div :ref="bindProgressSurface" class="task-progress-surface min-w-0 space-y-3">
     <div class="flex flex-wrap items-center gap-2">
-      <NButton size="small" :loading="checkingUpdates" :disabled="!hasSelectedInstance || installedMods.length === 0" @click="emit('checkUpdates')">
+      <NButton size="small" :loading="checkingUpdates" :disabled="!hasSelectedInstance || installedMods.length === 0 || batchLocked" @click="emit('checkUpdates')">
         检查更新
       </NButton>
       <NButton
@@ -198,6 +209,7 @@ const columns: DataTableColumns<ModItemDto> = [
         type="primary"
         secondary
         :loading="batchUpdating"
+        :disabled="batchLocked"
         @click="emit('updateAll')"
       >
         全部更新 ({{ updatableCount }})
@@ -207,18 +219,51 @@ const columns: DataTableColumns<ModItemDto> = [
         size="small"
         secondary
         :loading="batchUpdating"
-        :disabled="selectedUpdatableCount === 0"
+        :disabled="batchLocked || selectedUpdatableCount === 0"
         @click="emit('updateSelected')"
       >
         更新选中 ({{ selectedUpdatableCount }})
       </NButton>
+      <template v-if="checkedRowKeys.length > 0">
+        <NButton
+          v-if="hasPermission('mod:install')"
+          size="small"
+          type="error"
+          secondary
+          :loading="runningBatchAction === 'unsubscribe'"
+          :disabled="batchLocked || batchSelectedCounts.unsubscribe === 0"
+          @click="emit('batchAction', 'unsubscribe')"
+        >
+          批量取消订阅 ({{ batchSelectedCounts.unsubscribe }})
+        </NButton>
+        <NButton
+          v-if="hasPermission('mod:toggle')"
+          size="small"
+          secondary
+          :loading="runningBatchAction === 'enable'"
+          :disabled="batchLocked || batchSelectedCounts.enable === 0"
+          @click="emit('batchAction', 'enable')"
+        >
+          批量启用 ({{ batchSelectedCounts.enable }})
+        </NButton>
+        <NButton
+          v-if="hasPermission('mod:toggle')"
+          size="small"
+          secondary
+          :loading="runningBatchAction === 'disable'"
+          :disabled="batchLocked || batchSelectedCounts.disable === 0"
+          @click="emit('batchAction', 'disable')"
+        >
+          批量停用 ({{ batchSelectedCounts.disable }})
+        </NButton>
+      </template>
       <NButton
         v-if="queueControl && hasPermission('mod:install')"
         size="small"
         :type="queueControl.action === 'start' ? 'primary' : 'default'"
         secondary
         :loading="queueActionPending || queueControl.disabled"
-        :disabled="queueActionPending || queueControl.disabled"
+        :disabled="batchLocked || queueActionPending || queueControl.disabled"
         :aria-label="queueControl.label"
         @click="emit('queueAction', queueControl.action)"
       >
@@ -230,16 +275,20 @@ const columns: DataTableColumns<ModItemDto> = [
         type="warning"
         secondary
         :loading="retryingFailedMods"
+        :disabled="batchLocked"
         @click="emit('retryAllFailed')"
       >
         重试全部失败 ({{ downloadQueue?.retryableFailedCount ?? 0 }})
       </NButton>
-      <NButton size="small" class="ml-auto" :disabled="!hasSelectedInstance" :loading="loading" @click="emit('refresh')">
+      <NButton size="small" class="ml-auto" :disabled="!hasSelectedInstance || batchLocked" :loading="loading" @click="emit('refresh')">
         刷新
       </NButton>
     </div>
 
     <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground" role="status">
+      <span v-if="runningBatchAction && batchProgress" class="font-medium text-foreground">
+        正在{{ batchActionLabel(runningBatchAction) }}… {{ batchProgress.processed }} / {{ batchProgress.total }}
+      </span>
       <span>
         就绪 {{ summary.ready }}
         <template v-if="summary.pending"> · {{ pendingStatusLabel }} {{ summary.pending }}</template>
@@ -277,7 +326,7 @@ const columns: DataTableColumns<ModItemDto> = [
 
     <div v-else :aria-busy="loading">
       <div v-if="installedMods.length" class="mb-3 flex items-center gap-3">
-        <NCheckbox :checked="allModsSelected" :indeterminate="checkedRowKeys.length > 0 && !allModsSelected" @update:checked="selectAllMods">
+        <NCheckbox :checked="allModsSelected" :indeterminate="checkedRowKeys.length > 0 && !allModsSelected" :disabled="batchLocked" @update:checked="selectAllMods">
           全选
         </NCheckbox>
         <span v-if="checkedRowKeys.length" class="text-sm text-muted-foreground">已选 {{ checkedRowKeys.length }} 项</span>
@@ -298,6 +347,7 @@ const columns: DataTableColumns<ModItemDto> = [
           <div class="flex items-start gap-3">
             <NCheckbox
               :checked="checkedRowKeys.includes(mod.workshopId)"
+              :disabled="batchLocked"
               :aria-label="'选择 ' + mod.name"
               @update:checked="selectMod(mod.workshopId, $event)"
             />

@@ -186,7 +186,7 @@ async function toggleModEnabled(item: ModItemDto) {
       enabled: !item.enabled,
     })
     const riskTip = response.data.riskTip?.trim()
-    message.success(`${item.enabled ? '已关闭' : '已开启'}该 Mod，重启实例后生效（可在实例管理执行重启）`)
+    message.success(`${item.enabled ? '已关闭' : '已开启'}该 Mod，重启实例后生效`)
     if (riskTip) {
       message.warning(riskTip)
     }

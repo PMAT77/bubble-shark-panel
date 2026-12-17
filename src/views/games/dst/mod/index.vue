@@ -38,12 +38,24 @@ import ModMarketTab from './components/ModMarketTab.vue'
 import SubscribedModsTab from './components/SubscribedModsTab.vue'
 import { useModLoadOrderDrag } from './composables/useModLoadOrderDrag'
 import {
+  countNeverCheckedMods,
   createPendingModPlaceholder,
   formatModDateTime,
   isModNameIdentified,
   resolveMarketRowStatus,
 } from './modDisplayHelpers'
-import { enrichSubscribedModIdentity } from './modSubscribeIdentity'
+import {
+  batchActionLabel,
+  formatModBatchOutcome,
+  isMarketSubscriptionEligible,
+  runModBatch,
+  selectInstalledBatchTargets,
+  selectMarketSubscriptionTargets,
+  type ModBatchAction,
+  type ModBatchContext,
+  type ModInstalledBatchAction,
+} from './modBatchActions'
+import { enrichSubscribedModIdentities, enrichSubscribedModIdentity } from './modSubscribeIdentity'
 import { resolveSteamMarketAlert } from './steamMarketPresentation'
 
 defineOptions({
@@ -82,6 +94,10 @@ const checkingUpdates = ref(false)
 const retryingFailedMods = ref(false)
 const unsubscribingWorkshopIds = ref<Set<string>>(new Set())
 const checkedRowKeys = ref<Array<string | number>>([])
+const checkedMarketRowKeys = ref<Array<string | number>>([])
+const batchMutation = ref<{ action: ModBatchAction, processed: number, total: number } | null>(null)
+const batchBusyIds = ref<ReadonlySet<string>>(new Set())
+const batchMutationRunning = computed(() => batchMutation.value !== null)
 const batchUpdating = ref(false)
 const queueActionPending = ref(false)
 const configModalShow = ref(false)
@@ -95,6 +111,9 @@ const configTarget = ref<{ workshopId: string, name: string } | null>(null)
 const instances = ref<InstanceSummaryItem[]>([])
 const selectedInstanceId = ref('')
 const actionScope = createInstanceActionScope(() => selectedInstanceId.value)
+/** 每个实例只自动补一次，避免离线或上游失败时随每次列表刷新反复请求 */
+const localIdentityAttempted = new Map<string, Set<string>>()
+const localIdentityRunning = new Map<string, Set<string>>()
 
 const {
   downloadingMods,
@@ -130,6 +149,7 @@ const {
   riskTipBanner,
   isPendingWorkshop,
   actionScope,
+  batchMutationRunning,
   onBeforeSaveOrder: () => { listRequest++ },
   reloadInstalled: loadInstalledMods,
   message,
@@ -148,6 +168,9 @@ watch(selectedInstanceId, () => {
   configTarget.value = null
   localImportShow.value = false
   unsubscribingWorkshopIds.value = new Set()
+  checkedMarketRowKeys.value = []
+  batchMutation.value = null
+  batchBusyIds.value = new Set()
   batchUpdating.value = false
   retryingFailedMods.value = false
   queueActionPending.value = false
@@ -255,6 +278,41 @@ const subscribedSummary = computed(() => {
   return { total, pending, failed, outdated, unidentified, ready: total - pending - failed }
 })
 
+const batchContext = computed<ModBatchContext>(() => ({
+  permissions: { install: hasPermission('mod:install'), toggle: hasPermission('mod:toggle') },
+  isPendingWorkshop,
+  busyIds: batchBusyIds.value,
+}))
+
+const marketSubscriptionTargets = computed(() =>
+  selectMarketSubscriptionTargets(steamMods.value, checkedMarketRowKeys.value, batchContext.value),
+)
+
+const installedBatchTargets = computed<Record<ModInstalledBatchAction, string[]>>(() => ({
+  unsubscribe: selectInstalledBatchTargets('unsubscribe', installedMods.value, checkedRowKeys.value, batchContext.value),
+  enable: selectInstalledBatchTargets('enable', installedMods.value, checkedRowKeys.value, batchContext.value),
+  disable: selectInstalledBatchTargets('disable', installedMods.value, checkedRowKeys.value, batchContext.value),
+}))
+
+const installedBatchCounts = computed<Record<ModInstalledBatchAction, number>>(() => ({
+  unsubscribe: installedBatchTargets.value.unsubscribe.length,
+  enable: installedBatchTargets.value.enable.length,
+  disable: installedBatchTargets.value.disable.length,
+}))
+
+const installedBatchRunningAction = computed<ModInstalledBatchAction | null>(() => {
+  const action = batchMutation.value?.action
+  return action && action !== 'subscribe' ? action : null
+})
+
+const batchActionsBlocked = computed(() =>
+  batchMutationRunning.value || reorderingMods.value || checkingUpdates.value || batchUpdating.value || retryingFailedMods.value,
+)
+
+function isMarketRowSelectable(row: SteamModListQueryResultItem): boolean {
+  return isMarketSubscriptionEligible(row, batchContext.value)
+}
+
 const selectedUpdatableMods = computed(() => selectUpdatableMods(
   installedMods.value.filter(mod => checkedRowKeys.value.includes(mod.workshopId)),
   isPendingWorkshop,
@@ -265,7 +323,7 @@ const modCheckHint = computed(() => {
   if (unidentified > 0) {
     return `有 ${unidentified} 个 Mod 没识别出名称，点「检查更新」可按创意工坊信息补全。`
   }
-  const neverChecked = installedMods.value.filter(mod => !mod.updateCheckedAt).length
+  const neverChecked = countNeverCheckedMods(installedMods.value)
   if (neverChecked > 0) {
     return `有 ${neverChecked} 个 Mod 还没检查过版本，点「检查更新」可确认是否最新。`
   }
@@ -425,6 +483,7 @@ async function loadInstalledMods() {
     modInstanceStatus.value = response.data.instanceStatus
     riskTipBanner.value = response.data.riskTip?.trim() || null
     void restoreInstallJobs({ modList: response.data, onQueueChange: handleQueueChange })
+    scheduleLocalIdentityEnrichment(id, response.data.mods)
   }
   catch (error: unknown) {
     if (request !== listRequest || id !== selectedInstanceId.value) return
@@ -435,12 +494,42 @@ async function loadInstalledMods() {
   }
 }
 
-async function handleInstallJobTerminal(job: Awaited<ReturnType<typeof apiMod.pollModInstallJob>>) {
+function scheduleLocalIdentityEnrichment(instanceId: string, mods: ModItemDto[]) {
+  const attempted = localIdentityAttempted.get(instanceId) ?? new Set<string>()
+  localIdentityAttempted.set(instanceId, attempted)
+  const running = localIdentityRunning.get(instanceId) ?? new Set<string>()
+  localIdentityRunning.set(instanceId, running)
+  const workshopIds = mods
+    .filter(mod =>
+      mod.contentSource === 'local'
+      && mod.installStatus === 'ready'
+      && (!isModNameIdentified(mod) || !mod.previewImage?.trim()),
+    )
+    .map(mod => mod.workshopId)
+    .filter(id => !attempted.has(id) && !running.has(id))
+  if (!workshopIds.length) return
+  for (const id of workshopIds) running.add(id)
+  const action = actionScope.capture()
+  void enrichSubscribedModIdentities({
+    instanceId,
+    workshopIds,
+    isCurrent: () => action.isCurrent(),
+    reload: loadInstalledMods,
+    resolve: (targetInstanceId, ids) =>
+      apiMod.resolveModIdentity(targetInstanceId, { workshopIds: ids }, { suppressErrorToast: true }),
+  }).then(() => {
+    for (const id of workshopIds) running.delete(id)
+    if (!action.isCurrent()) return
+    for (const id of workshopIds) attempted.add(id)
+  })
+}
+
+async function handleInstallJobTerminal(job: Awaited<ReturnType<typeof apiMod.pollModInstallJob>>, showSubscribeGuide = true) {
   if (!selectedInstanceId.value) return
   if (job.status === 'success') {
     if (job.mod) applyJobResultToInstalledMods(job.workshopId, job.mod)
     mergeSteamRowAfterJob(job.workshopId, 'ready')
-    if (activeTab.value === 'market') showSubscribeSuccessGuide()
+    if (activeTab.value === 'market' && showSubscribeGuide) showSubscribeSuccessGuide()
     return
   }
   if (job.status === 'failed') {
@@ -454,7 +543,7 @@ async function handleInstallJobTerminal(job: Awaited<ReturnType<typeof apiMod.po
 
 async function toggleSubscribedMod(item: ModItemDto) {
   const action = actionScope.capture()
-  if (!selectedInstanceId.value || unsubscribingWorkshopIds.value.has(item.workshopId) || item.installStatus !== 'ready') return
+  if (!selectedInstanceId.value || batchBusyIds.value.has(item.workshopId) || unsubscribingWorkshopIds.value.has(item.workshopId) || item.installStatus !== 'ready') return
   const nextMutating = new Set(unsubscribingWorkshopIds.value)
   nextMutating.add(item.workshopId)
   unsubscribingWorkshopIds.value = nextMutating
@@ -463,7 +552,7 @@ async function toggleSubscribedMod(item: ModItemDto) {
     if (!result) return
     const { response, enabled } = result
     const riskTip = response.data.riskTip?.trim()
-    message.success(`${enabled ? '已开启' : '已关闭'}该 Mod，重启实例后生效（可在实例管理执行重启）`)
+    message.success(`${enabled ? '已开启' : '已关闭'}该 Mod，重启实例后生效`)
     if (riskTip) riskTipBanner.value = riskTip
     installedMods.value = installedMods.value.map(row => (row.workshopId === item.workshopId ? { ...row, enabled } : row))
   }
@@ -502,13 +591,14 @@ async function installOrRetryMod(input: { workshopId: string, name: string, prev
 }
 
 async function retryFromMarket(row: SteamModListQueryResultItem) {
-  if (!selectedInstanceId.value || isPendingWorkshop(row.workshopId)) return
+  if (!selectedInstanceId.value || batchBusyIds.value.has(row.workshopId) || isPendingWorkshop(row.workshopId)) return
   mergeSteamRowAfterJob(row.workshopId, 'pending')
   ensurePendingInInstalledList(row)
   await installOrRetryMod({ workshopId: row.workshopId, name: row.title, previewImage: row.previewImage ?? undefined }, '重试订阅失败，请稍后重试')
 }
 
 async function retryFailedInstall(row: ModItemDto) {
+  if (batchBusyIds.value.has(row.workshopId)) return
   await installOrRetryMod({ workshopId: row.workshopId, name: row.name, previewImage: row.previewImage ?? undefined }, '重试订阅失败，请稍后重试')
 }
 
@@ -524,12 +614,13 @@ function onModConfigSaved(riskTip: string | null) {
 }
 
 async function updateInstalledMod(row: ModItemDto) {
+  if (batchBusyIds.value.has(row.workshopId)) return
   await installOrRetryMod({ workshopId: row.workshopId, name: row.name, previewImage: row.previewImage ?? undefined, force: true }, '更新 Mod 失败，请稍后重试')
 }
 
 async function runBatchUpdate(workshopIds: string[], options?: { skippedCount?: number }) {
   const action = actionScope.capture()
-  if (!selectedInstanceId.value || workshopIds.length === 0 || batchUpdating.value) return
+  if (!selectedInstanceId.value || workshopIds.length === 0 || batchUpdating.value || batchMutationRunning.value) return
   const skippedCount = options?.skippedCount ?? 0
   batchUpdating.value = true
   try {
@@ -555,6 +646,7 @@ async function runBatchUpdate(workshopIds: string[], options?: { skippedCount?: 
 }
 
 async function batchUpdateSelectedMods() {
+  if (batchMutationRunning.value) return
   const selected = installedMods.value.filter(mod => checkedRowKeys.value.includes(mod.workshopId))
   const targets = selected.filter(mod => isModUpdatable(mod))
   const skippedCount = selected.length - targets.length
@@ -566,6 +658,7 @@ async function batchUpdateSelectedMods() {
 }
 
 async function updateAllOutdatedMods() {
+  if (batchMutationRunning.value) return
   const targets = updatableMods.value
   if (targets.length === 0) {
     message.info(subscribedSummary.value.outdated > 0 ? '有新版本的 Mod 正在下载中，等下载完成后再更新' : '当前没有需要更新的 Mod')
@@ -576,7 +669,7 @@ async function updateAllOutdatedMods() {
 
 async function retryAllFailedMods() {
   const action = actionScope.capture()
-  if (!selectedInstanceId.value || retryingFailedMods.value) return
+  if (!selectedInstanceId.value || retryingFailedMods.value || batchMutationRunning.value) return
   const targetCount = downloadQueue.value?.retryableFailedCount ?? 0
   if (targetCount === 0) return
   retryingFailedMods.value = true
@@ -644,7 +737,7 @@ async function runQueueAction(queueAction: 'start' | 'pause') {
 
 async function checkModUpdates() {
   const action = actionScope.capture()
-  if (!selectedInstanceId.value || checkingUpdates.value) return
+  if (!selectedInstanceId.value || checkingUpdates.value || batchMutationRunning.value) return
   checkingUpdates.value = true
   try {
     const response = await apiMod.checkModUpdates(selectedInstanceId.value, { force: true })
@@ -670,7 +763,7 @@ async function checkModUpdates() {
 
 async function installFromSteam(item: SteamModListQueryResultItem) {
   const status = resolveMarketRowStatus(item, isPendingWorkshop)
-  if (!selectedInstanceId.value || status === 'ready' || status === 'pending') return
+  if (!selectedInstanceId.value || batchBusyIds.value.has(item.workshopId) || status === 'ready' || status === 'pending') return
   mergeSteamRowAfterJob(item.workshopId, 'pending')
   ensurePendingInInstalledList(item)
   await installOrRetryMod({ workshopId: item.workshopId, name: item.title, previewImage: item.previewImage ?? undefined }, '订阅失败，请稍后重试')
@@ -678,7 +771,7 @@ async function installFromSteam(item: SteamModListQueryResultItem) {
 
 function openUnsubscribeConfirm(workshopId: string, modName: string) {
   const action = actionScope.capture()
-  if (!selectedInstanceId.value) {
+  if (!selectedInstanceId.value || batchBusyIds.value.has(workshopId)) {
     message.warning('请先选择实例')
     return
   }
@@ -693,7 +786,7 @@ function openUnsubscribeConfirm(workshopId: string, modName: string) {
 
 async function unsubscribeMod(workshopId: string) {
   const action = actionScope.capture()
-  if (!selectedInstanceId.value || unsubscribingWorkshopIds.value.has(workshopId)) return
+  if (!selectedInstanceId.value || batchBusyIds.value.has(workshopId) || unsubscribingWorkshopIds.value.has(workshopId)) return
   const nextUnsubscribing = new Set(unsubscribingWorkshopIds.value)
   nextUnsubscribing.add(workshopId)
   unsubscribingWorkshopIds.value = nextUnsubscribing
@@ -722,6 +815,156 @@ async function unsubscribeMod(workshopId: string) {
   }
 }
 
+async function setModEnabledForBatch(
+  action: ReturnType<typeof actionScope.capture>,
+  workshopId: string,
+  enabled: boolean,
+) {
+  const response = await apiMod.updateMod(action.instanceId, workshopId, { enabled })
+  if (!action.isCurrent()) return
+  const riskTip = response.data.riskTip?.trim()
+  if (riskTip) riskTipBanner.value = riskTip
+  installedMods.value = installedMods.value.map(row => (row.workshopId === workshopId ? { ...row, enabled } : row))
+}
+
+async function removeSubscribedModForBatch(action: ReturnType<typeof actionScope.capture>, workshopId: string) {
+  await apiMod.deleteMod(action.instanceId, workshopId)
+  if (!action.isCurrent()) return
+  installedMods.value = installedMods.value.filter(item => item.workshopId !== workshopId)
+  checkedRowKeys.value = checkedRowKeys.value.filter(key => key !== workshopId)
+  steamMods.value = steamMods.value.map(item => (
+    item.workshopId === workshopId
+      ? { ...item, subscribed: false, subscribeStatus: null, installed: false, pendingDownload: false }
+      : item
+  ))
+}
+
+function revertMarketSubscription(workshopId: string) {
+  steamMods.value = steamMods.value.map(item => (
+    item.workshopId === workshopId
+      ? { ...item, subscribed: false, subscribeStatus: null, installed: false, pendingDownload: false }
+      : item
+  ))
+  installedMods.value = installedMods.value.filter(mod => !(mod.workshopId === workshopId && mod.installStatus === 'pending'))
+}
+
+async function subscribeMarketRowForBatch(
+  action: ReturnType<typeof actionScope.capture>,
+  row: SteamModListQueryResultItem,
+) {
+  mergeSteamRowAfterJob(row.workshopId, 'pending')
+  ensurePendingInInstalledList(row)
+  try {
+    await installMod({ workshopId: row.workshopId, name: row.title, previewImage: row.previewImage ?? undefined }, {
+      onTerminal: job => { if (action.isCurrent()) void handleInstallJobTerminal(job, false) },
+    })
+  }
+  catch (error) {
+    if (action.isCurrent()) revertMarketSubscription(row.workshopId)
+    throw error
+  }
+}
+
+function countSelectedPresent(selectedIds: Array<string | number>, currentIds: string[]): number {
+  const current = new Set(currentIds)
+  return selectedIds.filter(id => current.has(String(id))).length
+}
+
+async function runBatchAction(actionName: ModBatchAction) {
+  const action = actionScope.capture()
+  if (!selectedInstanceId.value || batchMutation.value || reorderingMods.value || batchUpdating.value || checkingUpdates.value || retryingFailedMods.value) {
+    return
+  }
+  const context = batchContext.value
+  let targetIds: string[]
+  let skipped: number
+  const marketRows = new Map(steamMods.value.map(row => [row.workshopId, row]))
+  if (actionName === 'subscribe') {
+    targetIds = selectMarketSubscriptionTargets(steamMods.value, checkedMarketRowKeys.value, context)
+    skipped = countSelectedPresent(checkedMarketRowKeys.value, steamMods.value.map(row => row.workshopId)) - targetIds.length
+  }
+  else {
+    targetIds = installedBatchTargets.value[actionName]
+    skipped = countSelectedPresent(checkedRowKeys.value, installedMods.value.map(mod => mod.workshopId)) - targetIds.length
+  }
+  if (!targetIds.length) {
+    message.info('选中的 Mod 当前没有适用项')
+    return
+  }
+  batchMutation.value = { action: actionName, processed: 0, total: targetIds.length }
+  batchBusyIds.value = new Set(targetIds)
+  try {
+    const result = await runModBatch(targetIds, async (workshopId) => {
+      if (actionName === 'subscribe') {
+        const row = marketRows.get(workshopId)
+        if (!row) throw new Error('Mod 已不在当前市场列表中')
+        await subscribeMarketRowForBatch(action, row)
+      }
+      else if (actionName === 'unsubscribe') {
+        await removeSubscribedModForBatch(action, workshopId)
+      }
+      else {
+        await setModEnabledForBatch(action, workshopId, actionName === 'enable')
+      }
+    }, {
+      isCurrent: action.isCurrent,
+      onProgress: (processed) => {
+        if (batchMutation.value?.action === actionName) {
+          batchMutation.value = { ...batchMutation.value, processed }
+        }
+      },
+    })
+    if (!action.isCurrent() || result.stopped) return
+    await loadInstalledMods()
+    if (!action.isCurrent()) return
+    if (actionName === 'subscribe' && activeTab.value === 'market') {
+      await loadSteamMods(false)
+      if (!action.isCurrent()) return
+    }
+    if (actionName === 'subscribe') checkedMarketRowKeys.value = [...result.failed]
+    else checkedRowKeys.value = [...result.failed]
+    const notice = formatModBatchOutcome({
+      action: actionName,
+      succeeded: result.succeeded.length,
+      failed: result.failed.length,
+      skipped,
+    })
+    if (result.failed.length) message.warning(notice)
+    else message.success(notice)
+  }
+  catch (error) {
+    if (!action.isCurrent() || isAuthUnauthorizedError(error)) return
+    message.error(getErrorMessage(error, '批量操作失败，请稍后重试'))
+  }
+  finally {
+    if (action.isCurrent()) {
+      batchMutation.value = null
+      batchBusyIds.value = new Set()
+    }
+  }
+}
+
+function requestBatchAction(actionName: ModBatchAction) {
+  if (batchActionsBlocked.value || batchMutation.value) return
+  if (actionName !== 'unsubscribe') {
+    void runBatchAction(actionName)
+    return
+  }
+  const count = installedBatchTargets.value.unsubscribe.length
+  if (!count) {
+    message.info('选中的 Mod 当前没有适用项')
+    return
+  }
+  const action = actionScope.capture()
+  dialog.warning({
+    title: batchActionLabel(actionName),
+    content: `确定取消订阅选中的 ${count} 个 Mod 吗？`,
+    positiveText: '取消订阅',
+    negativeText: '保留',
+    onPositiveClick: () => { if (action.isCurrent()) void runBatchAction('unsubscribe') },
+  })
+}
+
 async function onBlacklistChanged() {
   if (!selectedInstanceId.value) return
   await Promise.all([
@@ -731,7 +974,7 @@ async function onBlacklistChanged() {
 }
 
 async function subscribeManualWorkshop(workshopId: string) {
-  if (manualSubscribing.value) return
+  if (manualSubscribing.value || batchMutationRunning.value) return
   const action = actionScope.capture()
   if (!selectedInstanceId.value) {
     message.warning('请先选择实例')
@@ -782,13 +1025,26 @@ function onInstanceChange(value: string) {
 }
 
 function resetMarketFilters() {
+  checkedMarketRowKeys.value = []
   steamKeyword.value = ''
   steamSort.value = 'trend'
   steamTrendDays.value = 7
 }
 
+function searchSteamMods(resetPage: boolean) {
+  checkedMarketRowKeys.value = []
+  void loadSteamMods(resetPage)
+}
+
+function changeMarketPage(page: number) {
+  if (batchMutationRunning.value) return
+  checkedMarketRowKeys.value = []
+  changeSteamPage(page)
+}
+
 const triggerSteamReloadDebounced = useDebounceFn(() => {
   if (!pageActive || activeTab.value !== 'market' || !selectedInstanceId.value) return
+  checkedMarketRowKeys.value = []
   void loadSteamMods(true, true)
 }, 400)
 
@@ -808,8 +1064,15 @@ watch(steamKeyword, (keyword, previousKeyword) => {
 })
 
 watch(activeTab, (tab) => {
+  if (tab !== 'market' && !batchMutationRunning.value) checkedMarketRowKeys.value = []
   if (tab === 'market' && selectedInstanceId.value) void loadSteamMods(false, true)
   if (tab === 'subscribed' && selectedInstanceId.value && !loadingInstalled.value) void loadInstalledMods()
+})
+
+watch(steamMods, (rows) => {
+  const present = new Set(rows.map(row => row.workshopId))
+  const next = checkedMarketRowKeys.value.filter(key => present.has(String(key)))
+  if (next.length !== checkedMarketRowKeys.value.length) checkedMarketRowKeys.value = next
 })
 
 watch(() => route.query, (query) => {
@@ -876,7 +1139,7 @@ onBeforeUnmount(() => {
             v-if="hasPermission('mod:install')"
             ref="addModPopoverRef"
             v-model:show="addModOpen"
-            :disabled="!hasSelectedInstance"
+            :disabled="!hasSelectedInstance || batchMutationRunning"
             :submitting="manualSubscribing"
             @subscribe="subscribeManualWorkshop"
             @open-local-import="localImportShow = true"
@@ -936,11 +1199,17 @@ onBeforeUnmount(() => {
               :is-mod-updatable="isModUpdatable"
               :can-redownload-mod="canRedownloadMod"
               :can-drag-mod="canDragMod"
+              :running-batch-action="installedBatchRunningAction"
+              :batch-progress="batchMutation ? { processed: batchMutation.processed, total: batchMutation.total } : null"
+              :batch-selected-counts="installedBatchCounts"
+              :batch-busy-ids="batchBusyIds"
+              :batch-action-blocked="batchActionsBlocked"
               :row-props="subscribedRowProps"
               :has-progress-class="hasModProgressClass"
               :bind-progress-surface="bindModProgressSurface"
               :bind-table-ref="bindSubscribedTableRef"
               :bind-cards-ref="bindSubscribedCardsRef"
+              @batch-action="requestBatchAction"
               @check-updates="checkModUpdates"
               @update-all="updateAllOutdatedMods"
               @update-selected="batchUpdateSelectedMods"
@@ -963,6 +1232,7 @@ onBeforeUnmount(() => {
               v-model:keyword="steamKeyword"
               v-model:sort="steamSort"
               v-model:trend-days="steamTrendDays"
+              v-model:checked-row-keys="checkedMarketRowKeys"
               :has-selected-instance="hasSelectedInstance"
               :is-mobile-mode="isMobileMode"
               :loading="loadingSteam"
@@ -981,14 +1251,21 @@ onBeforeUnmount(() => {
               :unsubscribing-ids="unsubscribingWorkshopIds"
               :is-pending-workshop="isPendingWorkshop"
               :pending-download-label="pendingDownloadLabel"
-              @search="resetPage => loadSteamMods(resetPage)"
+              :batch-mutation-running="batchMutation?.action === 'subscribe'"
+              :batch-action-locked="batchActionsBlocked"
+              :batch-busy-ids="batchBusyIds"
+              :batch-selected-count="marketSubscriptionTargets.length"
+              :batch-progress="batchMutation?.action === 'subscribe' ? { processed: batchMutation.processed, total: batchMutation.total } : null"
+              :is-row-selectable="isMarketRowSelectable"
+              @search="searchSteamMods"
               @reset="resetMarketFilters"
-              @page-change="changeSteamPage"
+              @page-change="changeMarketPage"
               @open-proxy-help="accessStatusPanel?.openConfiguration()"
               @install="installFromSteam"
               @retry="retryFromMarket"
               @unsubscribe="row => openUnsubscribeConfirm(row.workshopId, row.title)"
               @detail="goToModDetail"
+              @run-batch-subscribe="requestBatchAction('subscribe')"
             />
           </NTabPane>
         </NTabs>
@@ -1010,7 +1287,7 @@ onBeforeUnmount(() => {
         :instance-id="selectedInstanceId"
         :stopped="modInstanceStatus === 'stopped'"
         :existing-ids="installedMods.map(mod => mod.workshopId)"
-        @imported="loadInstalledMods"
+        @imported="loadInstalledMods()"
       />
       <NDrawer v-model:show="blacklistDrawerShow" :width="isMobileMode ? '100%' : 720" placement="right">
         <NDrawerContent title="全局禁用 Mod 黑名单" closable>

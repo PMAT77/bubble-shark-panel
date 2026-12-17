@@ -14,6 +14,7 @@ const props = withDefaults(defineProps<{
   searchLoading?: boolean
   disableSearchLoading?: boolean
   resetDisabled?: boolean
+  disabled?: boolean
 }>(), {
   keyword: '',
   keywordPlaceholder: '关键词搜索',
@@ -23,6 +24,7 @@ const props = withDefaults(defineProps<{
   searchLoading: false,
   disableSearchLoading: false,
   resetDisabled: false,
+  disabled: false,
 })
 
 const emit = defineEmits<{
@@ -33,6 +35,14 @@ const emit = defineEmits<{
 
 function onKeywordUpdate(value: string) {
   emit('update:keyword', value)
+}
+
+function onSearch() {
+  if (!props.disabled) emit('search')
+}
+
+function onReset() {
+  if (!props.disabled) emit('reset')
 }
 </script>
 
@@ -45,9 +55,10 @@ function onKeywordUpdate(value: string) {
         class="w-full md:w-64"
         :placeholder="keywordPlaceholder"
         :input-props="{ 'aria-label': keywordPlaceholder }"
+        :disabled="disabled"
         clearable
         @update:value="onKeywordUpdate"
-        @keydown.enter="emit('search')"
+        @keydown.enter="onSearch"
       />
       <slot name="filters" />
       <template v-if="showSearch || showReset">
@@ -57,14 +68,15 @@ function onKeywordUpdate(value: string) {
           strong
           secondary
           :loading="searchLoading && !disableSearchLoading"
-          @click="emit('search')"
+          :disabled="disabled"
+          @click="onSearch"
         >
           查询
         </NButton>
         <NButton
           v-if="showReset"
-          :disabled="resetDisabled"
-          @click="emit('reset')"
+          :disabled="disabled || resetDisabled"
+          @click="onReset"
         >
           重置
         </NButton>

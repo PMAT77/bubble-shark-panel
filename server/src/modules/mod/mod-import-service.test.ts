@@ -9,7 +9,7 @@ import { zipSync, strToU8 } from 'fflate'
 import Fastify from 'fastify'
 import { registerAuthModule } from '../auth/index'
 import { registerModImportRoutes } from './mod-import-routes'
-import { commitLocalMod, commitLocalMods, discardLocalMod, inspectLocalMod, resolveModImportRoot } from './mod-import-service'
+import { commitLocalMod, commitLocalMods, discardLocalMod, inspectLocalMod, modImportLimits, resolveModImportRoot } from './mod-import-service'
 import type { ModImportInspection } from '../../../../shared/contracts/mod'
 import { ErrorCode } from '../../../../shared/constants/error-code'
 import { getContainerRuntime } from '../../infra/container'
@@ -94,6 +94,10 @@ it('requires explicit overwrite and preserves enabled/order/config; stale Steam 
   assert.equal(record.downloadIntent, null)
   assert.equal(record.loadOrder, 7)
   assert.equal(record.config, '{"choice":"old"}')
+  assert.equal(record.version, '2')
+  const noVersion = await inspect(zip({ 'modinfo.lua': 'name = "Offline Mod"', 'modmain.lua': '-- 2' }))
+  const overwritten = await commitLocalMod({ importId: noVersion.importId, workshopId: '123', overwrite: true }, id, owner, install)
+  assert.equal(overwritten.version, '2', '覆盖时读不到版本也不清空已有版本')
   assert.equal(fs.existsSync(inactiveCaves), false)
   assert.equal(resolveLocalModContentVersion(install, '123', { contentSource: record.contentSource }).updatedAt, null)
   assert.equal(fetchCount, 0)
@@ -358,4 +362,112 @@ it('rejects read-only and ungranted batch import requests without changing files
     assert.equal(fs.existsSync(resolveDstSteamWorkshopModDir(install, '1600')), false)
   }
   finally { await app.close() }
+})
+
+it('uses independent finite defaults for local Mod imports and validates overrides', () => {
+  const names = [
+    'BSP_MOD_IMPORT_MAX_ARCHIVE_BYTES',
+    'GSH_MOD_IMPORT_MAX_ARCHIVE_BYTES',
+    'BSP_MOD_IMPORT_MAX_EXTRACTED_BYTES',
+    'GSH_MOD_IMPORT_MAX_EXTRACTED_BYTES',
+    'BSP_MOD_IMPORT_MAX_FILES',
+    'GSH_MOD_IMPORT_MAX_FILES',
+    'BSP_MOD_IMPORT_MAX_DEPTH',
+    'GSH_MOD_IMPORT_MAX_DEPTH',
+    'BSP_INSTANCE_UPLOAD_MAX_BYTES',
+    'GSH_INSTANCE_UPLOAD_MAX_BYTES',
+  ]
+  const saved = names.map(name => [name, process.env[name]] as const)
+  try {
+    for (const name of names) delete process.env[name]
+    const defaults = {
+      maxArchiveBytes: 1024 ** 3,
+      maxTotalUncompressedBytes: 4 * 1024 ** 3,
+      maxEntries: 50_000,
+      maxDepth: 32,
+    }
+    assert.deepEqual(modImportLimits(), defaults)
+
+    process.env.BSP_INSTANCE_UPLOAD_MAX_BYTES = '4096'
+    process.env.GSH_INSTANCE_UPLOAD_MAX_BYTES = '4096'
+    assert.deepEqual(modImportLimits(), defaults, 'the general file upload limit must not cap Mod imports')
+
+    process.env.BSP_MOD_IMPORT_MAX_ARCHIVE_BYTES = String(2 * 1024 ** 3)
+    process.env.BSP_MOD_IMPORT_MAX_EXTRACTED_BYTES = String(8 * 1024 ** 3)
+    process.env.BSP_MOD_IMPORT_MAX_FILES = '123'
+    process.env.BSP_MOD_IMPORT_MAX_DEPTH = '7'
+    assert.deepEqual(modImportLimits(), {
+      maxArchiveBytes: 2 * 1024 ** 3,
+      maxTotalUncompressedBytes: 8 * 1024 ** 3,
+      maxEntries: 123,
+      maxDepth: 7,
+    })
+
+    process.env.BSP_MOD_IMPORT_MAX_ARCHIVE_BYTES = '0'
+    process.env.BSP_MOD_IMPORT_MAX_EXTRACTED_BYTES = '1.5'
+    process.env.BSP_MOD_IMPORT_MAX_FILES = 'not-a-number'
+    process.env.BSP_MOD_IMPORT_MAX_DEPTH = 'Infinity'
+    assert.deepEqual(modImportLimits(), defaults, 'invalid overrides fall back to finite defaults')
+
+    delete process.env.BSP_MOD_IMPORT_MAX_ARCHIVE_BYTES
+    delete process.env.BSP_MOD_IMPORT_MAX_EXTRACTED_BYTES
+    process.env.GSH_MOD_IMPORT_MAX_ARCHIVE_BYTES = '1048576'
+    process.env.GSH_MOD_IMPORT_MAX_EXTRACTED_BYTES = '2097152'
+    assert.equal(modImportLimits().maxArchiveBytes, 1048576)
+    assert.equal(modImportLimits().maxTotalUncompressedBytes, 2097152)
+  }
+  finally {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  }
+})
+
+it('accepts an archive exactly at the configured byte limit and cleans up an oversized upload', async () => {
+  const archive = zip(content('boundary'))
+  const name = 'BSP_MOD_IMPORT_MAX_ARCHIVE_BYTES'
+  const saved = process.env[name]
+  try {
+    process.env[name] = String(archive.length)
+    const preview = await inspect(archive)
+    assert.equal(preview.version, 'boundary')
+    discardLocalMod(preview.importId, owner, id)
+
+    process.env[name] = String(archive.length - 1)
+    const before = fs.readdirSync(resolveModImportRoot()).sort()
+    await assert.rejects(inspect(archive), /上传包超过大小上限/)
+    assert.deepEqual(fs.readdirSync(resolveModImportRoot()).sort(), before)
+  }
+  finally {
+    if (saved === undefined) delete process.env[name]
+    else process.env[name] = saved
+  }
+})
+
+it('reports all effective import limits to the modal', async () => {
+  const name = 'BSP_MOD_IMPORT_MAX_ARCHIVE_BYTES'
+  const saved = process.env[name]
+  process.env[name] = String(2 * 1024 ** 3)
+  const app = Fastify()
+  registerAuthModule(app)
+  registerModImportRoutes(app, async () => null)
+  try {
+    const login = await app.inject({ method: 'POST', url: '/app/account/login', payload: { account: 'superadmin', password: '123456' } })
+    const token = JSON.parse(login.body).data.token
+    const response = await app.inject({ method: 'GET', url: `/app/instances/${id}/mods/import/limits`, headers: { token } })
+    const body = JSON.parse(response.body)
+    assert.equal(body.status, 1, response.body)
+    assert.deepEqual(body.data, {
+      maxArchiveBytes: 2 * 1024 ** 3,
+      maxTotalUncompressedBytes: 4 * 1024 ** 3,
+      maxEntries: 50_000,
+      maxDepth: 32,
+    })
+  }
+  finally {
+    if (saved === undefined) delete process.env[name]
+    else process.env[name] = saved
+    await app.close()
+  }
 })

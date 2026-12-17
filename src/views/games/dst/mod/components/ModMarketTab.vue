@@ -2,7 +2,7 @@
 import type { DataTableColumns, PaginationProps } from 'naive-ui'
 import type { SteamModListMeta, SteamModListQueryResultItem, SteamModSort } from '@/api/modules/mod'
 import AdminListToolbar from '@/components/AdminListToolbar.vue'
-import { NAlert, NButton, NDataTable, NEmpty, NImage, NPagination, NRate, NSelect, NTag } from 'naive-ui'
+import { NAlert, NButton, NCheckbox, NDataTable, NEmpty, NImage, NPagination, NRate, NSelect, NTag } from 'naive-ui'
 import { computed, h } from 'vue'
 import { renderModRating, resolveMarketRowStatus, resolveSteamOfflineHint } from '../modDisplayHelpers'
 import { renderModPreview } from '../modPreview'
@@ -33,12 +33,20 @@ const props = defineProps<{
   unsubscribingIds: Set<string>
   isPendingWorkshop: (workshopId: string) => boolean
   pendingDownloadLabel: (workshopId: string) => string
+  checkedRowKeys: Array<string | number>
+  batchMutationRunning: boolean
+  batchActionLocked: boolean
+  batchBusyIds: ReadonlySet<string>
+  batchSelectedCount: number
+  batchProgress: { processed: number, total: number } | null
+  isRowSelectable: (row: SteamModListQueryResultItem) => boolean
 }>()
 
 const emit = defineEmits<{
   'update:keyword': [value: string]
   'update:sort': [value: SteamModSort]
   'update:trendDays': [value: number]
+  'update:checkedRowKeys': [keys: Array<string | number>]
   search: [resetPage: boolean]
   reset: []
   pageChange: [page: number]
@@ -47,12 +55,20 @@ const emit = defineEmits<{
   retry: [row: SteamModListQueryResultItem]
   unsubscribe: [row: SteamModListQueryResultItem]
   detail: [workshopId: string]
+  runBatchSubscribe: []
 }>()
 
 const { auth: hasPermission } = useAppAuth()
 
 const isTrendSort = computed(() => props.sort === 'trend')
 const hasKeyword = computed(() => Boolean(props.keyword.trim()))
+const selectableRows = computed(() => props.mods.filter(row => props.isRowSelectable(row)))
+const allRowsSelected = computed(() =>
+  selectableRows.value.length > 0 && selectableRows.value.every(row => props.checkedRowKeys.includes(row.workshopId)),
+)
+const someRowsSelected = computed(() =>
+  props.checkedRowKeys.length > 0 && !allRowsSelected.value,
+)
 
 const sortOptions = computed(() => [
   { label: '最热门', value: 'trend' as const },
@@ -73,6 +89,25 @@ const trendDaysOptions = [
 
 function resolveStatus(row: SteamModListQueryResultItem) {
   return resolveMarketRowStatus(row, props.isPendingWorkshop)
+}
+
+function canSelect(row: SteamModListQueryResultItem): boolean {
+  return !props.batchActionLocked
+    && !props.batchBusyIds.has(row.workshopId)
+    && props.isRowSelectable(row)
+}
+
+function selectRow(workshopId: string, selected: boolean) {
+  if (props.batchActionLocked) return
+  const next = selected
+    ? [...new Set([...props.checkedRowKeys, workshopId])]
+    : props.checkedRowKeys.filter(key => key !== workshopId)
+  emit('update:checkedRowKeys', next)
+}
+
+function selectAllRows(selected: boolean) {
+  if (props.batchActionLocked) return
+  emit('update:checkedRowKeys', selected ? selectableRows.value.map(row => row.workshopId) : [])
 }
 
 function statusLabel(row: SteamModListQueryResultItem): string {
@@ -106,11 +141,16 @@ function isUnsubscribeAction(row: SteamModListQueryResultItem): boolean {
 
 function unsubscribeDisabled(row: SteamModListQueryResultItem): boolean {
   return !props.hasSelectedInstance
+    || props.batchActionLocked
+    || props.batchBusyIds.has(row.workshopId)
     || props.unsubscribingIds.has(row.workshopId)
     || props.isPendingWorkshop(row.workshopId)
 }
 
 function actionDisabled(row: SteamModListQueryResultItem): boolean {
+  if (props.batchActionLocked || props.batchBusyIds.has(row.workshopId)) {
+    return true
+  }
   if (unsubscribeDisabled(row)) {
     return true
   }
@@ -121,6 +161,7 @@ function actionDisabled(row: SteamModListQueryResultItem): boolean {
 }
 
 function handleAction(row: SteamModListQueryResultItem) {
+  if (actionDisabled(row)) return
   const status = resolveStatus(row)
   if (row.installed || status === 'ready') {
     emit('unsubscribe', row)
@@ -161,7 +202,12 @@ function renderStatusTag(row: SteamModListQueryResultItem) {
   return h('div', { class: 'flex flex-wrap items-center gap-1' }, [blacklistTag, baseTag])
 }
 
-const marketColumns: DataTableColumns<SteamModListQueryResultItem> = [
+const marketColumns = computed<DataTableColumns<SteamModListQueryResultItem>>(() => [
+  {
+    type: 'selection',
+    width: 40,
+    disabled: row => !canSelect(row),
+  },
   {
     title: 'Mod',
     key: 'title',
@@ -220,7 +266,7 @@ const marketColumns: DataTableColumns<SteamModListQueryResultItem> = [
       ),
     ]),
   },
-]
+])
 </script>
 
 <template>
@@ -230,7 +276,7 @@ const marketColumns: DataTableColumns<SteamModListQueryResultItem> = [
       <p v-else-if="meta?.offline && mods.length > 0">{{ resolveSteamOfflineHint(meta) }}</p>
       <p v-else>{{ connectionDescription || '暂时无法读取市场，可重试或查看连接帮助。' }}</p>
       <div class="mt-2 flex flex-wrap gap-2">
-        <NButton size="small" :loading="loading" :disabled="!hasSelectedInstance" @click="emit('search', false)">
+        <NButton size="small" :loading="loading" :disabled="!hasSelectedInstance || batchActionLocked" @click="emit('search', false)">
           重试
         </NButton>
         <NButton size="small" @click="emit('openProxyHelp')">
@@ -245,6 +291,7 @@ const marketColumns: DataTableColumns<SteamModListQueryResultItem> = [
       :search-loading="loading"
       :disable-search-loading="loading"
       :reset-disabled="!keyword && sort === 'trend' && trendDays === 7"
+      :disabled="batchActionLocked"
       @update:keyword="emit('update:keyword', $event)"
       @search="emit('search', true)"
       @reset="emit('reset')"
@@ -254,20 +301,21 @@ const marketColumns: DataTableColumns<SteamModListQueryResultItem> = [
           :value="sort"
           class="w-36"
           :options="sortOptions"
+          :disabled="batchActionLocked"
           aria-label="市场排序"
           @update:value="emit('update:sort', $event)"
         />
         <NSelect
           :value="trendDays"
           class="w-36"
-          :disabled="!isTrendSort"
+          :disabled="!isTrendSort || batchActionLocked"
           :options="trendDaysOptions"
           aria-label="热度时间范围"
           @update:value="emit('update:trendDays', $event)"
         />
       </template>
       <template #actions>
-        <NButton size="small" :loading="loading" :disabled="!hasSelectedInstance" @click="emit('search', false)">
+        <NButton size="small" :loading="loading" :disabled="!hasSelectedInstance || batchActionLocked" @click="emit('search', false)">
           刷新列表
         </NButton>
       </template>
@@ -279,6 +327,28 @@ const marketColumns: DataTableColumns<SteamModListQueryResultItem> = [
       <span v-if="sourceUrl">数据来源：<a :href="sourceUrl" target="_blank" rel="noopener noreferrer" class="underline">Steam Workshop</a></span>
     </div>
 
+    <div
+      v-if="hasPermission('mod:install') && (checkedRowKeys.length > 0 || batchMutationRunning)"
+      class="flex flex-wrap items-center gap-2"
+      role="group"
+      aria-label="批量订阅"
+    >
+      <span v-if="batchMutationRunning && batchProgress" role="status" class="text-sm text-muted-foreground">
+        正在批量订阅… {{ batchProgress.processed }} / {{ batchProgress.total }}
+      </span>
+      <span v-else class="text-sm text-muted-foreground">已选 {{ checkedRowKeys.length }} 项</span>
+      <NButton
+        size="small"
+        type="primary"
+        secondary
+        :loading="batchMutationRunning"
+        :disabled="batchMutationRunning || batchActionLocked || batchSelectedCount === 0"
+        @click="emit('runBatchSubscribe')"
+      >
+        {{ batchMutationRunning ? '批量订阅中…' : `批量订阅 (${batchSelectedCount})` }}
+      </NButton>
+    </div>
+
     <NDataTable
       v-if="!isMobileMode && (!connectionTitle || mods.length > 0)"
       :bordered="false"
@@ -288,9 +358,11 @@ const marketColumns: DataTableColumns<SteamModListQueryResultItem> = [
       :loading="loading"
       :pagination="pagination"
       :row-key="(row: SteamModListQueryResultItem) => row.workshopId"
+      :checked-row-keys="checkedRowKeys"
       class="dst-mod-table"
       max-height="max(320px, calc(var(--g-main-content-height) - 300px))"
       remote
+      @update:checked-row-keys="emit('update:checkedRowKeys', $event)"
     >
       <template #empty>
         <NEmpty size="large" :description="emptyDescription" />
@@ -298,12 +370,31 @@ const marketColumns: DataTableColumns<SteamModListQueryResultItem> = [
     </NDataTable>
 
     <div v-else-if="isMobileMode" class="space-y-3" :aria-busy="loading">
+      <div v-if="mods.length && hasPermission('mod:install')" class="flex items-center gap-3">
+        <NCheckbox
+          :checked="allRowsSelected"
+          :indeterminate="someRowsSelected"
+          :disabled="batchActionLocked || selectableRows.length === 0"
+          @update:checked="selectAllRows"
+        >
+          全选
+        </NCheckbox>
+        <span v-if="checkedRowKeys.length" class="text-sm text-muted-foreground">已选 {{ checkedRowKeys.length }} 项</span>
+      </div>
       <NEmpty v-if="!loading && mods.length === 0 && !connectionTitle" size="small" :description="emptyDescription" />
       <p v-if="loading && mods.length === 0" role="status" class="py-6 text-center text-sm text-muted-foreground">
         正在加载市场…
       </p>
       <article v-for="mod in mods" :key="mod.workshopId" class="min-w-0 rounded-lg border border-border bg-card p-3 space-y-3">
         <div class="flex gap-3">
+          <NCheckbox
+            v-if="hasPermission('mod:install')"
+            :checked="checkedRowKeys.includes(mod.workshopId)"
+            :disabled="!canSelect(mod)"
+            :aria-label="'选择 ' + mod.title"
+            class="mt-1 shrink-0"
+            @update:checked="selectRow(mod.workshopId, $event)"
+          />
           <NImage
             v-if="mod.previewImage"
             :src="mod.previewImage"
@@ -362,7 +453,7 @@ const marketColumns: DataTableColumns<SteamModListQueryResultItem> = [
         v-if="resolvedPageCount > 1"
         :page="page"
         :page-count="resolvedPageCount"
-        :disabled="loading"
+        :disabled="loading || batchActionLocked"
         simple
         class="justify-center py-2"
         @update:page="emit('pageChange', $event)"

@@ -3,6 +3,7 @@ import type {
   ModImportCommit,
   ModImportInspection,
   ModImportBatchResult,
+  ModImportLimits,
   ModImportSingleCommit,
   ModImportBatchCommit,
   ModIdentityResolvePayload,
@@ -124,7 +125,7 @@ function isModInstallJobTerminal(status: ModInstallJobDto['status']): boolean {
 }
 
 export default {
-  getImportLimits: (instanceId: string) => api.get(`app/instances/${instanceId}/mods/import/limits`) as Promise<{ data: { maxArchiveBytes: number } }>,
+  getImportLimits: (instanceId: string) => api.get(`app/instances/${instanceId}/mods/import/limits`) as Promise<{ data: ModImportLimits }>,
   inspectImport: (instanceId: string, file: File, signal: AbortSignal, progress: (percent: number) => void) => api.post(`app/instances/${instanceId}/mods/import/inspect`, file, {
     params: { fileName: file.name },
     headers: { 'Content-Type': 'application/x-bsp-mod-archive' },

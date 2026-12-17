@@ -1,4 +1,109 @@
-import type { InstanceItem, InstanceStartupSnapshot } from '@/api/modules/instance'
+import type { InstanceItem, InstanceStartupDiagnosis, InstanceStartupSnapshot } from '@/api/modules/instance'
+import { INSTANCE_STARTUP_EVIDENCE_VERSION } from '../../../../shared/contracts/instance-resources'
+
+const LOGIN_DIAGNOSIS_CODES = new Set([
+  'DST_CLUSTER_TOKEN_INVALID',
+  'KLEI_LOGIN_NETWORK_FAILURE',
+  'KLEI_ACCOUNT_NOT_OWNED',
+  'KLEI_LOGIN_FAILED',
+])
+
+export const UNVERIFIED_STARTUP_FAILURE_MESSAGE = '这条失败记录缺少足够证据，不能确认具体原因。重试启动后会重新检查；原始日志可在实时控制台查看。'
+
+export function isLoginStartupDiagnosis(diagnosis: InstanceStartupDiagnosis) {
+  return LOGIN_DIAGNOSIS_CODES.has(diagnosis.code)
+}
+
+export function isUnverifiedStartupDiagnosis(diagnosis: InstanceStartupDiagnosis) {
+  return isLoginStartupDiagnosis(diagnosis) && diagnosis.evidenceVersion !== INSTANCE_STARTUP_EVIDENCE_VERSION
+}
+
+export function startupDiagnosisMessage(diagnosis: InstanceStartupDiagnosis) {
+  return isUnverifiedStartupDiagnosis(diagnosis) ? UNVERIFIED_STARTUP_FAILURE_MESSAGE : diagnosis.message
+}
+
+export type StartupFailureKind = 'token_invalid' | 'login_network' | 'account_not_owned'
+  | 'login_failed' | 'startup_failed' | 'unclassified'
+
+export interface StartupFailureView {
+  kind: StartupFailureKind
+  badge: string
+  title: string
+  message: string
+  tone: 'warning' | 'error'
+}
+
+function unclassifiedStartupFailure(): StartupFailureView {
+  return {
+    kind: 'unclassified',
+    badge: '启动失败',
+    title: '上次启动失败，原因待核实',
+    message: UNVERIFIED_STARTUP_FAILURE_MESSAGE,
+    tone: 'warning',
+  }
+}
+
+export function getStartupFailureView(instance: Pick<InstanceItem, 'status' | 'lastError' | 'lastErrorPhase' | 'startup'>): StartupFailureView | null {
+  const diagnosis = instance.startup?.diagnosis
+  if (diagnosis) {
+    if (isUnverifiedStartupDiagnosis(diagnosis)) return unclassifiedStartupFailure()
+    const message = startupDiagnosisMessage(diagnosis)
+    switch (diagnosis.code) {
+      case 'DST_CLUSTER_TOKEN_INVALID':
+        return {
+          kind: 'token_invalid',
+          badge: '令牌失效',
+          title: 'Klei 集群令牌被拒绝',
+          message,
+          tone: 'warning',
+        }
+      case 'KLEI_LOGIN_NETWORK_FAILURE':
+        return {
+          kind: 'login_network',
+          badge: '登录网络异常',
+          title: 'Klei 登录网络异常',
+          message,
+          tone: 'warning',
+        }
+      case 'KLEI_ACCOUNT_NOT_OWNED':
+        return {
+          kind: 'account_not_owned',
+          badge: '账号无游戏权限',
+          title: 'Klei 账号没有游戏拥有权',
+          message,
+          tone: 'warning',
+        }
+      case 'KLEI_LOGIN_FAILED':
+        return {
+          kind: 'login_failed',
+          badge: '登录失败',
+          title: 'Klei 登录失败',
+          message,
+          tone: 'warning',
+        }
+      default:
+        return {
+          kind: 'startup_failed',
+          badge: '启动失败',
+          title: instance.startup ? startupFailureTitle(instance.startup) : '启动失败',
+          message,
+          tone: 'error',
+        }
+    }
+  }
+  if (instance.lastErrorPhase === 'install') return null
+  if (instance.startup?.status === 'failed' || instance.status === 'error' || instance.lastError?.trim()) {
+    return unclassifiedStartupFailure()
+  }
+  return null
+}
+
+export function getCurrentStartupFailure(instance: Pick<InstanceItem, 'status' | 'lastError' | 'lastErrorPhase' | 'startup'>): StartupFailureView | null {
+  const failure = getStartupFailureView(instance)
+  return failure && (instance.status === 'error' || (instance.status === 'running' && instance.startup?.status === 'failed'))
+    ? failure
+    : null
+}
 
 const PHASE_LABELS: Record<InstanceStartupSnapshot['phase'], string> = {
   queued: '等待启动', prepare: '准备运行环境', master_loading: '主世界加载中',

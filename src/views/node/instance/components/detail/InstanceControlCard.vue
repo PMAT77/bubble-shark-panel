@@ -26,7 +26,7 @@ import apiSystem from '@/api/modules/system'
 import { canRetryInstanceInstall, resolveInstanceUpdateState, buildInstanceUpdateCheckNotice, INSTANCE_VERSION_UNKNOWN_NOTICE } from '../../instanceUpdatePresentation'
 import { waitForInstanceUpdateCheckJob } from '../../composables/instanceUpdateCheckJob'
 import { formatDateTime } from '../../utils'
-import { isStartupActive } from '../../startupPresentation'
+import { isStartupActive, startupDiagnosisMessage } from '../../startupPresentation'
 import { useInstanceAnomalyNotice } from '../../composables/useInstanceAnomalyNotice'
 import { instanceAnomalyText } from '../../instanceAnomalies'
 
@@ -286,7 +286,7 @@ async function toggleAutoStart(nextValue: boolean) {
           v-if="readiness"
           class="text-xs"
           :class="readiness.tone === 'warn' ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'"
-          :title="instance.startup?.diagnosis?.message ?? undefined"
+          :title="instance.startup?.diagnosis ? startupDiagnosisMessage(instance.startup.diagnosis) : undefined"
         >
           {{ readiness.label }}
         </span>

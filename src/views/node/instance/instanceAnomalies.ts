@@ -1,5 +1,5 @@
 import type { InstanceItem } from '@/api/modules/instance'
-import { isStartupActive } from './startupPresentation'
+import { isLoginStartupDiagnosis, isStartupActive, startupDiagnosisMessage } from './startupPresentation'
 
 type World = 'master' | 'caves' | null
 export interface InstanceAnomaly {
@@ -25,6 +25,11 @@ export function collectInstanceAnomalies(instance: InstanceItem | null): Instanc
   const failedWorld: World = failedStartup
     ? startup.master.state === 'failed' ? 'master' : startup.caves.state === 'failed' ? 'caves' : null
     : null
+  const hasLoginDiagnosis = failedStartup && Boolean(
+    (startup?.diagnosis && isLoginStartupDiagnosis(startup.diagnosis))
+    || (startup?.master.diagnosis && isLoginStartupDiagnosis(startup.master.diagnosis))
+    || (startup?.caves.diagnosis && isLoginStartupDiagnosis(startup.caves.diagnosis)),
+  )
 
   function add(text: string | null | undefined, world: World = null) {
     if (!text?.trim()) return
@@ -45,13 +50,16 @@ export function collectInstanceAnomalies(instance: InstanceItem | null): Instanc
   if (failedStartup || (starting && startup)) {
     for (const world of ['master', 'caves'] as const) {
       if (startup[world].state === 'failed') {
-        add(startup[world].diagnosis?.message ?? startup[world].protectionStop?.message, world)
+        add(startup[world].diagnosis
+          ? startupDiagnosisMessage(startup[world].diagnosis)
+          : startup[world].protectionStop?.message, world)
       }
     }
-    if (failedStartup) add(startup.diagnosis?.message ?? startup.protectionStop?.message)
+    if (failedStartup) add(startup.diagnosis ? startupDiagnosisMessage(startup.diagnosis) : startup.protectionStop?.message)
   }
   // 新任务先于旧错误清理落库；启动期间只使用本轮分片失败证据。
-  if (!starting) {
+  // 登录诊断已由启动流程核实；旧版同源字段跳过，避免旧令牌文案盖过本轮原因。
+  if (!starting && !hasLoginDiagnosis) {
     add(instance.runtimeWarning)
     // 安装进行中可能仍携带上一次安装的错误，不将历史失败当作新异常。
     if (!['installing', 'pending_install'].includes(instance.status)) add(instance.lastError)

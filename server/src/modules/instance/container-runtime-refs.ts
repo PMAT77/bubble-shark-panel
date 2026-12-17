@@ -1,5 +1,5 @@
 import type { ContainerInspect, ContainerRef, ContainerRuntime } from '../../infra/container/types'
-import type { HostResourceSnapshot, InstanceStartupSnapshot } from '../../../../shared/contracts/instance-resources'
+import type { HostResourceSnapshot, InstanceStartupDiagnosis, InstanceStartupSnapshot } from '../../../../shared/contracts/instance-resources'
 import type { DbGameInstance } from '../../shared/db'
 import { worldIdSchema, type WorldDefinition, type WorldId } from '../../../../shared/contracts/world'
 import { getContainerRuntime } from '../../infra/container'
@@ -25,7 +25,7 @@ export interface CachedShardLogProbe {
   startedAt: string | null | undefined
   fingerprint: string
   ready: boolean
-  luaFailure: string | null
+  failure: InstanceStartupDiagnosis | null
 }
 
 const CONSOLE_SHARD_LABEL: Record<'master' | 'caves', string> = {

@@ -5,7 +5,7 @@ import { listGameInstances, updateGameInstanceRuntime, getInstanceRuntimeRevisio
 import { describeSystemdExitReason, readHostMemorySnapshot, readRuntimeMemoryCapMb } from '../../infra/container/exit-reason'
 import { getContainerRuntime } from '../../infra/container'
 import { resolveInstanceResourceSettings } from '../../infra/container/dst-container-resources'
-import { ensureInstanceContainerLogFollow, findShardLuaFailure, hasMasterReadyMarker, inspectInstanceShardRuntime, isHealthyRuntimeForResurrect, isInstanceStopping, resolveInstanceContainerRef, resolveCavesContainerRef, stopInstanceContainer, stopFailedCaves, recoverInstanceStartup, protectExitedShardOom, runtimeMemoryEpoch } from './container-lifecycle'
+import { ensureInstanceContainerLogFollow, findShardStartupFailure, hasMasterReadyMarker, inspectInstanceShardRuntime, isHealthyRuntimeForResurrect, isInstanceStopping, resolveInstanceContainerRef, resolveCavesContainerRef, stopInstanceContainer, stopFailedCaves, recoverInstanceStartup, protectExitedShardOom, runtimeMemoryEpoch } from './container-lifecycle'
 import { currentStartupTask, getStartupSnapshot, isCurrentStartupTask, startupIsActive } from './startup-state'
 import { reconcileStaleInstallingInstances } from './install-service'
 import { buildRestartLoopWarning, shouldClearRuntimeWarning } from './runtime-warning'
@@ -24,9 +24,10 @@ export async function reconcileCavesRuntime(app: FastifyInstance, instance: DbGa
   if (probe.unitExists && !probe.snapshot) return null
   const ref = await resolveCavesContainerRef(instance.id)
   if (ref && await protectExitedShardOom(app, instance, ref, probe.snapshot ?? undefined)) return true
-  const lua = findShardLuaFailure(instance.id, instance.installPath ?? undefined, cave.startedAt ?? instance.runtimeStartedAt, 'caves')
-  if (!lua && probe.snapshot?.running && !probe.snapshot.restarting) return false
-  await stopFailedCaves(app, instance, lua ? 'lua_error' : 'shard_exited', lua ? '洞穴发生 Lua 致命错误，请查看控制台' : '洞穴分片异常退出，请手动启动洞穴')
+  const failure = findShardStartupFailure(instance.id, instance.installPath ?? undefined, cave.startedAt ?? instance.runtimeStartedAt, 'caves')
+  if (!failure && probe.snapshot?.running && !probe.snapshot.restarting) return false
+  if (failure) await stopFailedCaves(app, instance, failure.code, failure.message, failure.evidenceVersion)
+  else await stopFailedCaves(app, instance, 'shard_exited', '洞穴分片异常退出，请手动启动洞穴')
   return true
 }
 /** 运行期告警要落库的实例字段：文案 + 归因（归因供前端决定是否给出扩容引导） */
@@ -173,9 +174,9 @@ async function reconcileStaleRunningInstances(app: FastifyInstance, health: { co
       health.complete = false
       continue
     }
-    const luaFailure = findShardLuaFailure(instance.id, instance.installPath ?? undefined, instance.runtimeStartedAt, 'master')
-    if (luaFailure) {
-      const message = instance.runtimeReadyAt ? luaFailure : `启动失败：${luaFailure}`
+    const failure = findShardStartupFailure(instance.id, instance.installPath ?? undefined, instance.runtimeStartedAt, 'master')
+    if (failure) {
+      const message = instance.runtimeReadyAt ? failure.message : `启动失败：${failure.message}`
       if (!await stopInstanceContainer(instance.id, runtimeMemoryEpoch(instance))) continue
       await updateGameInstanceRuntime(instance.id, {
         status: 'error',
@@ -282,7 +283,7 @@ async function reconcileStoppedButContainerRunning(app: FastifyInstance, health:
       continue
     }
     // Lua 崩溃后进程可能仍存活，不能把上一轮的失败结论抹成「运行中」。
-    if (findShardLuaFailure(instance.id, instance.installPath ?? undefined, instance.runtimeStartedAt, 'master')) {
+    if (findShardStartupFailure(instance.id, instance.installPath ?? undefined, instance.runtimeStartedAt, 'master')) {
       continue
     }
     if (!isHealthyRuntimeForResurrect(snapshot)) {

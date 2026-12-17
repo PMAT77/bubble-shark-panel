@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify'
 import type { ContainerInspect, ContainerRef, ContainerRuntime, ShardContainerSpec } from '../../infra/container/types'
 import type { DstStartupProbe } from '../../infra/game-adapter/dst/startup-probe'
-import type { InstanceStartupSnapshot } from '../../../../shared/contracts/instance-resources'
+import type { InstanceStartupDiagnosis, InstanceStartupSnapshot } from '../../../../shared/contracts/instance-resources'
 import { worldManifestSchema, type WorldDefinition } from '../../../../shared/contracts/world'
 import { buildShardContainerName } from '../../infra/container/naming'
 import { resolveDstContainerResourceLimits, resolveInstanceResourceSettings } from '../../infra/container/dst-container-resources'
@@ -37,7 +37,7 @@ export async function runWorldStartup(app: FastifyInstance, input: {
   modCount: number
   isCancelled: () => boolean
   probe: (ref: ContainerRef, worldId: string, remoteShardId: string | undefined, context: { signal: AbortSignal, deadline: number }) => Promise<DstStartupProbe | null>
-  luaFailure: (worldId: string) => string | null
+  startupFailure: (worldId: string) => InstanceStartupDiagnosis | null
   protectOom?: (worldId: string) => Promise<void>
   onStarted?: (world: WorldDefinition, ref: ContainerRef) => void
   previousReport?: InstanceStartupSnapshot | null
@@ -165,7 +165,7 @@ export async function runWorldStartup(app: FastifyInstance, input: {
       waitSec: secondary?.waitSec ?? primary.waitSec, pollIntervalMs: input.pollIntervalMs,
       isCancelled: input.isCancelled, worldContext: { primaryId: primary.world.id, secondaryId: secondary?.world.id, complete: false },
       publicLobby: input.publicLobby,
-      luaFailure: role => input.luaFailure(role === 'caves' && secondary ? secondary.world.id : primary.world.id),
+      startupFailure: role => input.startupFailure(role === 'caves' && secondary ? secondary.world.id : primary.world.id),
       protectOom: input.protectOom ? role => input.protectOom!(role === 'caves' && secondary ? secondary.world.id : primary.world.id) : undefined,
       probe: (ref, role, remote, context) => input.probe(ref, role === 'caves' && secondary ? secondary.world.id : primary.world.id, remote, context),
       startCaves: secondary ? () => start(secondary) : undefined,

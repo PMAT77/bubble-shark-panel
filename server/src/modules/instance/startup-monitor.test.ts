@@ -12,7 +12,7 @@ import { buildHostResourceSnapshot } from '../../infra/container/memory-budget'
 import { closeDatabase, createGameInstance, deleteGameInstanceById, getGameInstanceById, initDatabase, updateGameInstanceRuntime } from '../../shared/db'
 import { instanceConsoleLogStore } from '../../shared/instance-runtime/console-log-store'
 import { runStartupMonitor } from './startup-monitor'
-import { findShardLuaFailure } from './container-log-probe'
+import { findShardStartupFailure } from './container-log-probe'
 import { queryStartupShard } from './container-lifecycle'
 import {
   cancelStartupTask, changeStartupPhase, createStartupTask, currentStartupTask,
@@ -57,7 +57,7 @@ async function fixture(t: TestContext, name: string) {
   const run = (overrides: Partial<Parameters<typeof runStartupMonitor>[1]> = {}) => runStartupMonitor(app, {
     task, runtime, masterRef, baselineRestarts: 7, startedAt: task.snapshot.startedAt,
     waitSec: 0.5, pollIntervalMs: 20, isCancelled: () => false,
-    luaFailure: () => null, probe, cleanup, ...overrides,
+    startupFailure: () => null, probe, cleanup, ...overrides,
   })
   return { instance, task, runtime, masterRef, cavesRef, inspect, probe, cleanup, run }
 }
@@ -215,7 +215,9 @@ for (const failure of ['lua', 'exit', 'cleanup'] as const) {
     await f.run({
       waitSec: .1,
       startCaves: async () => { caveStarted = true; return { ok: true, ref: f.cavesRef, baselineRestarts: 7 } },
-      luaFailure: shard => failure === 'lua' && caveStarted && shard === 'caves' ? 'LUA ERROR stack traceback: private-cave-path' : null,
+      startupFailure: shard => failure === 'lua' && caveStarted && shard === 'caves'
+        ? { code: 'lua_error', message: '洞穴分片发生 Lua 致命错误，请查看控制台' }
+        : null,
       probe: async (_ref, shard) => ({ worldReady: shard === 'master', shardId: shard === 'master' ? '1' : '2', remoteConnected: null }),
       cleanup: async refs => { assert.deepEqual(refs, [f.cavesRef]); if (failure === 'cleanup') throw new Error('fixture cleanup failed') },
     })
@@ -274,7 +276,10 @@ it('明确 OOM 立即失败，并在清理之前持久化诊断', async (t) => {
 it('Lua 致命错误在 runtime 查询之前失败，原始错误只进入控制台', async (t) => {
   const f = await fixture(t, 'lua')
   const raw = 'LUA ERROR stack traceback: secret-path/scripts/example.lua:42'
-  await f.run({ luaFailure: () => raw })
+  instanceConsoleLogStore.appendDockerLine(f.instance.id, raw, 'master')
+  await f.run({
+    startupFailure: shard => findShardStartupFailure(f.instance.id, undefined, f.task.snapshot.startedAt, shard),
+  })
   assert.equal(f.inspect.mock.callCount(), 0)
   assert.equal(f.probe.mock.callCount(), 0)
   assert.equal(f.cleanup.mock.callCount(), 1)
@@ -357,7 +362,7 @@ it('等待中取消并开启新一轮，旧查询迟到不能启动洞穴或覆�
 it('失败清理时新任务接管，迟到失败不写入新一轮运行状态', async (t) => {
   const f = await fixture(t, 'failure-new-task')
   let saved: Awaited<ReturnType<typeof getGameInstanceById>>
-  await f.run({ luaFailure: () => 'fatal fixture', cleanup: async () => {
+  await f.run({ startupFailure: () => ({ code: 'lua_error', message: 'fatal fixture' }), cleanup: async () => {
     const next = createStartupTask(f.instance.id)
     t.after(() => { next.controller.abort(); releaseStartupTask(next) })
     await persistStartupTask(next)
@@ -472,7 +477,7 @@ it('启动准备失败前持久化 swap 命令，并保留首次不足现场', a
   assert.deepEqual((await getGameInstanceById(f.instance.id))?.lastStartupReport?.swapAdvice, advice)
   await recordStartupSwapAdvice(f.task, host, 8192)
   assert.deepEqual(f.task.snapshot.swapAdvice, advice)
-  await f.run({ luaFailure: () => 'Lua 致命错误' })
+  await f.run({ startupFailure: () => ({ code: 'lua_error', message: 'Lua 致命错误' }) })
   assert.equal(f.task.snapshot.status, 'failed')
   assert.deepEqual((await getGameInstanceById(f.instance.id))?.lastStartupReport?.swapAdvice, advice)
 })
@@ -498,28 +503,33 @@ it('加载采样共享宿主快照，使用当前安全余量而不重复加上�
 it('日志出现 E_INVALID_TOKEN 时快速判定启动失败，不拖到 300s 超时', async (t) => {
   const f = await fixture(t, 'invalid-token-fast-fail')
   instanceConsoleLogStore.appendDockerLine(f.instance.id, 'Your Server Will Not Start: E_INVALID_TOKEN (Account Failed (6))', 'master')
-  const reason = findShardLuaFailure(f.instance.id, undefined, f.task.snapshot.startedAt, 'master')
-  assert.match(reason ?? '', /E_INVALID_TOKEN/)
+  const reason = findShardStartupFailure(f.instance.id, undefined, f.task.snapshot.startedAt, 'master')
+  assert.equal(reason?.code, 'DST_CLUSTER_TOKEN_INVALID')
   await f.run({
     waitSec: 5,
-    luaFailure: shard => findShardLuaFailure(f.instance.id, undefined, f.task.snapshot.startedAt, shard),
+    startupFailure: shard => findShardStartupFailure(f.instance.id, undefined, f.task.snapshot.startedAt, shard),
   })
   assert.equal(f.task.snapshot.status, 'failed')
   assert.equal(f.task.snapshot.diagnosis?.code, 'DST_CLUSTER_TOKEN_INVALID')
-  assert.match(f.task.snapshot.diagnosis?.message ?? '', /E_INVALID_TOKEN/)
+  assert.equal(f.task.snapshot.diagnosis?.evidenceVersion, 1)
 })
 
-it('日志出现 Invalid cluster token 或 ACCOUNT_NOT_OWNED 时也识别为 DST_CLUSTER_TOKEN_INVALID', async (t) => {
-  for (const sample of ['Invalid cluster token provided', 'Klei error: ACCOUNT_NOT_OWNED']) {
+it('日志中的明确拒绝与账号无所有权分别归类，通用启动失败不归咎令牌', async (t) => {
+  for (const [sample, code] of [
+    ['Invalid cluster token provided', 'DST_CLUSTER_TOKEN_INVALID'],
+    ['Klei error: ACCOUNT_NOT_OWNED', 'KLEI_ACCOUNT_NOT_OWNED'],
+    ['Your Server Will Not Start: Account Failed (6)', 'KLEI_LOGIN_FAILED'],
+  ] as const) {
     const f = await fixture(t, `token-${sample.slice(0, 8)}`)
     instanceConsoleLogStore.appendDockerLine(f.instance.id, sample, 'master')
-    const reason = findShardLuaFailure(f.instance.id, undefined, f.task.snapshot.startedAt, 'master')
-    assert.match(reason ?? '', /E_INVALID_TOKEN/)
+    const reason = findShardStartupFailure(f.instance.id, undefined, f.task.snapshot.startedAt, 'master')
+    assert.equal(reason?.code, code)
     await f.run({
       waitSec: 5,
-      luaFailure: shard => findShardLuaFailure(f.instance.id, undefined, f.task.snapshot.startedAt, shard),
+      startupFailure: shard => findShardStartupFailure(f.instance.id, undefined, f.task.snapshot.startedAt, shard),
     })
     assert.equal(f.task.snapshot.status, 'failed')
-    assert.equal(f.task.snapshot.diagnosis?.code, 'DST_CLUSTER_TOKEN_INVALID')
+    assert.equal(f.task.snapshot.diagnosis?.code, code)
+    assert.equal(f.task.snapshot.diagnosis?.evidenceVersion, 1)
   }
 })

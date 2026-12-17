@@ -1,7 +1,7 @@
 import { resolveApiBaseUrl, withTrailingSlash } from '../base-url'
 import api from '../index'
-import type { InstanceStartupSnapshot } from '../../../shared/contracts/instance-resources'
-export type { InstanceStartupSnapshot }
+import type { InstanceStartupDiagnosis, InstanceStartupSnapshot } from '../../../shared/contracts/instance-resources'
+export type { InstanceStartupDiagnosis, InstanceStartupSnapshot }
 import type {
   ConsoleLogHistoryDto,
   InstanceConnectInfoDto,
@@ -76,7 +76,7 @@ export type InstanceMaintenancePushResult = InstanceMaintenancePushResultDto
 
 export default {
   getInstanceStartup: (id: string, options?: { signal?: AbortSignal }) => api.get('app/instance/startup', { params: { id }, ...options }) as Promise<{ data: InstanceStartupSnapshot | null }>,
-  getInstanceList: (data?: InstanceListQuery) => api.post('app/instance/list', data),
+  getInstanceList: (data?: InstanceListQuery, options?: { signal?: AbortSignal, timeout?: number, suppressErrorToast?: boolean }) => api.post('app/instance/list', data, options),
   /**
    * 实例标识选项：给"要在界面上选一个实例"的模块用（Mod、备份、计划任务、成员授权）。
    *

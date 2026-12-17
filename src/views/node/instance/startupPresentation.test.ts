@@ -1,7 +1,22 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { InstanceStartupSnapshot } from '@/api/modules/instance'
-import { createStartupNoticeTracker, isInstanceWorldReady, shouldPollStartup, startupFailureTitle, startupPhaseLabel } from './startupPresentation'
+import {
+  UNVERIFIED_STARTUP_FAILURE_MESSAGE,
+  createStartupNoticeTracker,
+  getCurrentStartupFailure,
+  getStartupFailureView,
+  isInstanceWorldReady,
+  shouldPollStartup,
+  startupDiagnosisMessage,
+  startupFailureTitle,
+  startupPhaseLabel,
+} from './startupPresentation'
+import {
+  dismissStartupFailure,
+  getStartupFailureSignature,
+  isStartupFailureDismissed,
+} from './startupFailureDismissal'
 
 function snapshot(overrides: Partial<InstanceStartupSnapshot> = {}): InstanceStartupSnapshot {
   return {
@@ -57,6 +72,87 @@ describe('完整启动展示', () => {
     const instance = { status: 'stopped' as const, runtimeReadyAt: null, startup: snapshot({ status: 'success', phase: 'ready' }) }
     assert.equal(isInstanceWorldReady(instance), false)
     assert.equal(shouldPollStartup(instance), false)
+  })
+})
+
+describe('启动失败分类', () => {
+  const failed = (diagnosis: InstanceStartupSnapshot['diagnosis']) => ({
+    status: 'error' as const, lastError: '旧错误原文', lastErrorPhase: 'runtime' as const,
+    startup: snapshot({ status: 'failed', phase: 'failed', master: { state: 'failed' }, caves: { state: 'stopped' }, diagnosis }),
+  })
+
+  it('只有带证据版本的明确令牌错误才展示令牌问题', () => {
+    const legacy = failed({ code: 'DST_CLUSTER_TOKEN_INVALID', message: '旧版：Klei 集群令牌缺失或无效' })
+    assert.equal(startupDiagnosisMessage(legacy.startup.diagnosis!), UNVERIFIED_STARTUP_FAILURE_MESSAGE)
+    assert.equal(getStartupFailureView(legacy)?.kind, 'unclassified')
+    assert.equal(getStartupFailureView(legacy)?.title, '上次启动失败，原因待核实')
+    assert.equal(getCurrentStartupFailure(legacy)?.kind, 'unclassified')
+    assert.doesNotMatch(getStartupFailureView(legacy)!.message, /令牌|token/i)
+
+    const verified = failed({ code: 'DST_CLUSTER_TOKEN_INVALID', message: 'Klei 登录请求被拒绝，请检查集群令牌', evidenceVersion: 1 })
+    assert.equal(getStartupFailureView(verified)?.kind, 'token_invalid')
+    assert.equal(getStartupFailureView(verified)?.badge, '令牌失效')
+    assert.equal(getStartupFailureView(verified)?.message, 'Klei 登录请求被拒绝，请检查集群令牌')
+  })
+
+  it('网络、拥有权和无法归因的登录失败使用各自的文案', () => {
+    const network = failed({ code: 'KLEI_LOGIN_NETWORK_FAILURE', message: '连接 Klei 登录服务器失败：无法解析主机', evidenceVersion: 1 })
+    assert.deepEqual(
+      { kind: getStartupFailureView(network)?.kind, badge: getStartupFailureView(network)?.badge, title: getStartupFailureView(network)?.title },
+      { kind: 'login_network', badge: '登录网络异常', title: 'Klei 登录网络异常' },
+    )
+    assert.match(getStartupFailureView(network)!.message, /连接 Klei 登录服务器失败/)
+    assert.equal(getStartupFailureView(failed({ code: 'KLEI_ACCOUNT_NOT_OWNED', message: 'Klei 账号没有游戏拥有权', evidenceVersion: 1 }))?.kind, 'account_not_owned')
+    assert.equal(getStartupFailureView(failed({ code: 'KLEI_LOGIN_FAILED', message: 'Klei 登录失败，请查看日志', evidenceVersion: 1 }))?.kind, 'login_failed')
+  })
+
+  it('非登录分类保持原文，只有旧文本和安装错误不会冒充启动诊断', () => {
+    const lua = failed({ code: 'lua_error', message: 'Lua 脚本错误：worldgen.lua:12' })
+    assert.equal(getStartupFailureView(lua)?.kind, 'startup_failed')
+    assert.equal(getStartupFailureView(lua)?.message, 'Lua 脚本错误：worldgen.lua:12')
+    assert.equal(getStartupFailureView({ status: 'error', lastError: 'E_INVALID_TOKEN 旧文本', lastErrorPhase: 'runtime', startup: null })?.kind, 'unclassified')
+    assert.equal(getStartupFailureView({ status: 'error', lastError: '下载失败', lastErrorPhase: 'install', startup: null }), null)
+    assert.equal(getCurrentStartupFailure({ ...failed(null), status: 'stopped' }), null)
+  })
+})
+
+describe('启动失败提示关闭', () => {
+  const failed = (taskId: string, id = 'inst-1') => ({
+    id, status: 'error' as const, lastError: '旧错误原文', lastErrorPhase: 'runtime' as const,
+    startup: snapshot({
+      taskId, status: 'failed', phase: 'failed', master: { state: 'failed' }, caves: { state: 'stopped' },
+      diagnosis: { code: 'DST_CLUSTER_TOKEN_INVALID', message: '旧版：Klei 集群令牌缺失或无效' },
+    }),
+  })
+
+  it('只关闭当前这次启动失败，新任务或其它实例仍会重新提示', () => {
+    const values = new Map<string, string>()
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value) },
+    }
+    const legacy = failed('task-legacy')
+    const signature = getStartupFailureSignature(legacy)
+    assert.ok(signature)
+    assert.equal(isStartupFailureDismissed(legacy, storage), false)
+
+    dismissStartupFailure(legacy, storage)
+    assert.equal(isStartupFailureDismissed(legacy, storage), true)
+    assert.notEqual(getStartupFailureSignature(failed('task-new')), signature)
+    assert.equal(isStartupFailureDismissed(failed('task-new'), storage), false)
+    assert.equal(isStartupFailureDismissed(failed('task-legacy', 'inst-2'), storage), false)
+  })
+
+  it('存储不可用时不影响关闭当前页面的提示', () => {
+    const storage = {
+      getItem: () => { throw new Error('storage denied') },
+      setItem: () => { throw new Error('storage denied') },
+    }
+    const instance = failed('task-legacy')
+    assert.equal(isStartupFailureDismissed(instance, storage), false)
+    assert.doesNotThrow(() => dismissStartupFailure(instance, storage))
+    assert.equal(isStartupFailureDismissed(instance, null), false)
+    assert.doesNotThrow(() => dismissStartupFailure(instance, null))
   })
 })
 

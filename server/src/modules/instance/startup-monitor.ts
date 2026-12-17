@@ -3,9 +3,8 @@ import type { FastifyInstance } from 'fastify'
 import type { ContainerInspect, ContainerRef, ContainerRuntime, RuntimeResourceSnapshot } from '../../infra/container/types'
 import type { DstStartupProbe } from '../../infra/game-adapter/dst/startup-probe'
 import { readStartupLobbyRegistration } from '../../infra/game-adapter/dst/startup-lobby'
-import type { HostResourceSnapshot, InstanceStartupSnapshot } from '../../../../shared/contracts/instance-resources'
+import type { HostResourceSnapshot, InstanceStartupDiagnosis, InstanceStartupSnapshot } from '../../../../shared/contracts/instance-resources'
 import { worldIdSchema } from '../../../../shared/contracts/world'
-import { ErrorCode } from '../../../../shared/constants/error-code'
 import { emptyResourceSnapshot } from '../../infra/container/dst-container-resources'
 import { sampleHostResources, sampleRuntimeResources } from '../../infra/container/memory-budget'
 import { formatMemoryCapHint } from '../../infra/container/exit-reason'
@@ -26,7 +25,7 @@ export async function runStartupMonitor(app: FastifyInstance, input: {
   startedAt: string
   waitSec: number
   isCancelled: () => boolean
-  luaFailure: (shard?: Shard) => string | null
+  startupFailure: (shard?: Shard) => InstanceStartupDiagnosis | null
   probe: (ref: ContainerRef, shard: Shard, remoteShardId: string | undefined, context: { signal: AbortSignal, deadline: number }) => Promise<DstStartupProbe | null>
   startCaves?: () => Promise<{ ok: true, ref: ContainerRef, baselineRestarts?: number | null } | { ok: false, message: string, ref?: ContainerRef }>
   cleanup: (refs: ContainerRef[]) => Promise<void>
@@ -99,17 +98,25 @@ export async function runStartupMonitor(app: FastifyInstance, input: {
     return result?.value ?? null
   }
 
-  const fail = async (code: string, message: string, raw = message, inspect?: ContainerInspect | null, sampledExitCode?: number | null) => {
+  const fail = async (
+    code: string,
+    message: string,
+    raw = message,
+    inspect?: ContainerInspect | null,
+    sampledExitCode?: number | null,
+    evidenceVersion?: InstanceStartupDiagnosis['evidenceVersion'],
+  ) => {
     if (cancelled()) return
     const shard = context && !context.secondaryId ? 'master' : stateFor('master').state === 'ready' ? 'caves' : 'master'
     const keepMaster = shard === 'caves'
+    const diagnosis: InstanceStartupDiagnosis = evidenceVersion ? { code, message, evidenceVersion } : { code, message }
     stateFor(shard).state = 'failed'
-    stateFor(shard).diagnosis = { code, message }
+    stateFor(shard).diagnosis = { ...diagnosis }
     stateFor(shard).cleanupCompleted = false
     if (context) stateFor(shard).deadlineAt = null
     if (code === 'oom' && input.protectOom) { await input.protectOom(shard); return }
     const exitCode = sampledExitCode ?? inspect?.exitCode
-    task.snapshot.diagnosis = { code, message }
+    task.snapshot.diagnosis = { ...diagnosis }
     await changeStartupPhase(task, 'failed')
     if (cancelled()) return
     const exitDetails = [inspect?.exitResult ? `运行时结果：${inspect.exitResult}` : '', exitCode != null ? `退出码：${exitCode}` : ''].filter(Boolean).join('，')
@@ -237,24 +244,16 @@ export async function runStartupMonitor(app: FastifyInstance, input: {
     }
     while (Date.now() < deadline && !cancelled()) {
       const tick = Date.now()
-      const masterLuaFailure = shard === 'caves' ? input.luaFailure('master') : null
-      if (masterLuaFailure) {
+      const masterFailure = shard === 'caves' ? input.startupFailure('master') : null
+      if (masterFailure) {
         stateFor('master').state = 'failed'
-        const isInvalidToken = masterLuaFailure.includes('E_INVALID_TOKEN')
-        const summary = isInvalidToken
-          ? '主世界 Klei 集群令牌缺失或无效（E_INVALID_TOKEN），请在「房间设置」填写令牌或切换为离线模式'
-          : '主世界出现 Lua 致命错误，请查看控制台'
-        await fail(isInvalidToken ? ErrorCode.DST_CLUSTER_TOKEN_INVALID : 'lua_error', summary, masterLuaFailure)
+        await fail(masterFailure.code, masterFailure.message, masterFailure.message, undefined, undefined, masterFailure.evidenceVersion)
         return false
       }
-      const luaFailure = input.luaFailure(shard)
-      if (luaFailure) {
+      const startupFailure = input.startupFailure(shard)
+      if (startupFailure) {
         stateFor(shard).state = 'failed'
-        const isInvalidToken = luaFailure.includes('E_INVALID_TOKEN')
-        const summary = isInvalidToken
-          ? `${label(shard)} Klei 集群令牌缺失或无效（E_INVALID_TOKEN），请在「房间设置」填写令牌或切换为离线模式`
-          : `${label(shard)}出现 Lua 致命错误，请查看控制台`
-        await fail(isInvalidToken ? ErrorCode.DST_CLUSTER_TOKEN_INVALID : 'lua_error', summary, luaFailure)
+        await fail(startupFailure.code, startupFailure.message, startupFailure.message, undefined, undefined, startupFailure.evidenceVersion)
         return false
       }
       let inspect: ContainerInspect | null = null

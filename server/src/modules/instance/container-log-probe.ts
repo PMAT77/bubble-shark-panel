@@ -4,6 +4,7 @@ import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { FastifyInstance } from 'fastify'
 import { readBrandEnv } from '../../../../shared/brand-env'
+import { INSTANCE_STARTUP_EVIDENCE_VERSION, type InstanceStartupDiagnosis } from '../../../../shared/contracts/instance-resources'
 import type { WorldDefinition } from '../../../../shared/contracts/world'
 import { getContainerRuntime } from '../../infra/container'
 import { describeSystemdExitReason, readHostMemorySnapshot, readRuntimeMemoryCapMb } from '../../infra/container/exit-reason'
@@ -86,19 +87,74 @@ function readTailText(filePath: string, maxBytes = 64 * 1024): string | null {
   }
 }
 
-const INVALID_TOKEN_FAILURE = /\bE_INVALID_TOKEN\b|Invalid cluster token|\bACCOUNT_NOT_OWNED\b|Account Failed \(6\)|Your Server Will Not Start/i
+const INVALID_CLUSTER_TOKEN_EVIDENCE = /\bE_INVALID_TOKEN\b|Invalid cluster token/i
+const ACCOUNT_NOT_OWNED_EVIDENCE = /\bACCOUNT_NOT_OWNED\b/
+const CURL_ERROR_LINE = /\bCURL ERROR\b/i
+const GENERIC_KLEI_LOGIN_FAILURE = /\bAccount Failed \(6\)|Your Server Will Not Start/i
+const ANSI_ESCAPE = /\u001B(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007]*(?:\u0007|\u001B\\))/g
 
-export function isInvalidClusterTokenLog(text: string): boolean {
-  return INVALID_TOKEN_FAILURE.test(text)
+/** 只保留用户排障需要的一行；日志里的令牌、URL 凭据和终端控制符不能进入界面或报告。 */
+function safeFailureLine(raw: string): string {
+  const line = raw
+    .replace(ANSI_ESCAPE, '')
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\bpds-[A-Za-z0-9_-]{8,}\b/gi, '[凭据已隐藏]')
+    .replace(/\b(token|password|passwd|secret|api[_-]?key)=([^\s&]+)/gi, '$1=[凭据已隐藏]')
+    .replace(/\/\/[^/\s:@]+:[^/\s@]+@/g, '//[凭据已隐藏]@')
+  return line.length > 240 ? `${line.slice(0, 239)}…` : line
 }
 
-function parseShardLuaFailure(text: string, shard: 'master' | 'caves'): string | null {
-  if (isInvalidClusterTokenLog(text)) {
-    return `${shard === 'master' ? '主世界' : '洞穴'}分片启动失败：Klei 集群令牌缺失或无效（E_INVALID_TOKEN），请在「房间设置」填写有效令牌，或切换为「离线」模式后重启。`
+/**
+ * 只根据 Klei 登录阶段的实际日志下结论：
+ * - 网络故障优先于通用失败，不能把连接失败说成令牌无效；
+ * - 只有明确拒绝才判定令牌无效；
+ * - Account Failed (6) / Your Server Will Not Start 本身没有失败原因。
+ */
+export function classifyKleiLoginFailure(text: string): InstanceStartupDiagnosis | null {
+  const curl = text.split(/\r?\n/).find(line => CURL_ERROR_LINE.test(line))
+  if (curl) {
+    const detail = safeFailureLine(curl)
+    return {
+      code: 'KLEI_LOGIN_NETWORK_FAILURE',
+      message: `连接 Klei 登录服务器失败${detail ? `：${detail}` : ''}。请检查本机网络、代理或防火墙后重试启动，或打开控制台查看原始日志。`,
+      evidenceVersion: INSTANCE_STARTUP_EVIDENCE_VERSION,
+    }
   }
+  if (INVALID_CLUSTER_TOKEN_EVIDENCE.test(text)) {
+    return {
+      code: 'DST_CLUSTER_TOKEN_INVALID',
+      message: 'Klei 集群令牌被拒绝（E_INVALID_TOKEN）。请核实「房间设置」中的令牌，或切换为「离线」模式后重启。',
+      evidenceVersion: INSTANCE_STARTUP_EVIDENCE_VERSION,
+    }
+  }
+  if (ACCOUNT_NOT_OWNED_EVIDENCE.test(text)) {
+    return {
+      code: 'KLEI_ACCOUNT_NOT_OWNED',
+      message: 'Klei 账号没有该游戏的服务器拥有权（ACCOUNT_NOT_OWNED）。请确认用于启动的 Klei 账号拥有 Don\'t Starve Together。',
+      evidenceVersion: INSTANCE_STARTUP_EVIDENCE_VERSION,
+    }
+  }
+  if (GENERIC_KLEI_LOGIN_FAILURE.test(text)) {
+    return {
+      code: 'KLEI_LOGIN_FAILED',
+      message: 'Klei 登录失败，日志没有给出具体原因。请打开控制台查看原始日志后重试启动。',
+      evidenceVersion: INSTANCE_STARTUP_EVIDENCE_VERSION,
+    }
+  }
+  return null
+}
+
+function parseShardStartupFailure(text: string, shard: 'master' | 'caves'): InstanceStartupDiagnosis | null {
+  const loginFailure = classifyKleiLoginFailure(text)
+  if (loginFailure) return loginFailure
   if (!/LUA ERROR stack traceback:/.test(text)) return null
   const detail = text.split(/\r?\n/).find(line => /\[string .+\]:\d+:/.test(line))?.trim()
-  return `${shard === 'master' ? '主世界' : '洞穴'}分片发生 Lua 致命错误${detail ? `：${detail.slice(0, 500)}` : ''}。请检查 Mod 与存档，完整日志见控制台。`
+  return {
+    code: 'lua_error',
+    message: `${shard === 'master' ? '主世界' : '洞穴'}分片发生 Lua 致命错误${detail ? `：${detail.slice(0, 500)}` : ''}。请检查 Mod 与存档，完整日志见控制台。`,
+  }
 }
 
 /** 只缓存解析结果；文件未变化时，启动等待与状态对账共用结果，不重复读取大日志。 */
@@ -132,7 +188,7 @@ function readShardLogProbe(
       startedAt,
       fingerprint,
       ready: MASTER_READY_MARKER.test(text),
-      luaFailure: parseShardLuaFailure(text, shard),
+      failure: parseShardStartupFailure(text, shard),
     }
     shardLogProbeCache.set(key, result)
     return result
@@ -165,32 +221,50 @@ export function hasMasterReadyMarker(instanceId: string, installPath?: string, s
   return readShardLogProbe(instanceId, installPath, 'master', startedAt)?.ready ?? false
 }
 
-/** 致命 Lua 错误会让游戏停在错误界面，进程却仍存活；普通 prefab 警告不算失败。 */
-export function findShardLuaFailure(
+/** 从本轮日志读取结构化启动失败；普通 prefab 警告不算失败。 */
+export function findShardStartupFailure(
   instanceId: string,
   installPath?: string,
   startedAt?: string | null,
   onlyShard?: 'master' | 'caves',
-): string | null {
+): InstanceStartupDiagnosis | null {
   const since = startedAt ? Date.parse(startedAt) : 0
   for (const shard of ['master', 'caves'] as const) {
     if (onlyShard && shard !== onlyShard) continue
     const lines = instanceConsoleLogStore.listLogs(instanceId, 0, 2000)
       .filter(line => line.stream === 'stdout' && line.shard === shard && (!since || Date.parse(line.at) >= since))
       .map(line => line.text)
-    const failure = parseShardLuaFailure(lines.join('\n'), shard)
-      ?? (installPath ? readShardLogProbe(instanceId, installPath, shard, startedAt)?.luaFailure : null)
+    const failure = parseShardStartupFailure(lines.join('\n'), shard)
+      ?? (installPath ? readShardLogProbe(instanceId, installPath, shard, startedAt)?.failure : null)
     if (failure) return failure
   }
   return null
 }
 
-export function findManagedWorldLuaFailure(
+/** 旧调用方需要单行文案；新诊断链路必须使用保留证据版本的结构化结果。 */
+export function findShardLuaFailure(
+  instanceId: string,
+  installPath?: string,
+  startedAt?: string | null,
+  onlyShard?: 'master' | 'caves',
+): string | null {
+  return findShardStartupFailure(instanceId, installPath, startedAt, onlyShard)?.message ?? null
+}
+
+function parseWorldStartupFailure(text: string, world: Pick<WorldDefinition, 'displayName'>): InstanceStartupDiagnosis | null {
+  const loginFailure = classifyKleiLoginFailure(text)
+  if (loginFailure) return loginFailure
+  return /LUA ERROR stack traceback:/.test(text)
+    ? { code: 'lua_error', message: `${world.displayName}发生 Lua 致命错误，请查看控制台并检查 Mod 与存档` }
+    : null
+}
+
+export function findManagedWorldStartupFailure(
   instanceId: string,
   installPath: string,
   world: Pick<WorldDefinition, 'id' | 'directory' | 'displayName'>,
   startedAt?: string | null,
-): string | null {
+): InstanceStartupDiagnosis | null {
   const since = startedAt ? Date.parse(startedAt) : 0
   const live = instanceConsoleLogStore.listLogs(instanceId).filter(line => line.stream === 'stdout'
     && (line.worldId ?? line.shard) === world.id && (!since || Date.parse(line.at) >= since)).map(line => line.text).join('\n')
@@ -200,10 +274,16 @@ export function findManagedWorldLuaFailure(
     if (!since || fs.statSync(file).mtimeMs >= since) text += `\n${readTailText(file, 64 * 1024) ?? ''}`
   }
   catch { /* 日志文件缺失时仍使用本轮已采集输出。 */ }
-  if (isInvalidClusterTokenLog(text)) {
-    return `${world.displayName}启动失败：Klei 集群令牌缺失或无效（E_INVALID_TOKEN），请在「房间设置」填写有效令牌，或切换为「离线」模式后重启。`
-  }
-  return /LUA ERROR stack traceback:/.test(text) ? `${world.displayName}发生 Lua 致命错误，请查看控制台并检查 Mod 与存档` : null
+  return parseWorldStartupFailure(text, world)
+}
+
+export function findManagedWorldLuaFailure(
+  instanceId: string,
+  installPath: string,
+  world: Pick<WorldDefinition, 'id' | 'directory' | 'displayName'>,
+  startedAt?: string | null,
+): string | null {
+  return findManagedWorldStartupFailure(instanceId, installPath, world, startedAt)?.message ?? null
 }
 
 /**

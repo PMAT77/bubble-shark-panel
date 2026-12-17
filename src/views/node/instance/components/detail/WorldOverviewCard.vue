@@ -9,7 +9,7 @@ import { computed, onMounted, ref } from 'vue'
 import { routeToDstWorldSettings } from '@/navigation/game-routes'
 import { resolveShardDisplayStatus, statusTagType } from '@/constants/statusDictionary'
 import { dstSeasonLabel } from '../../instanceCommandShortcuts'
-import { isInstanceWorldReady, isStartupActive } from '../../startupPresentation'
+import { isInstanceWorldReady, isStartupActive, startupDiagnosisMessage } from '../../startupPresentation'
 import { trackStartupAccepted } from '../../composables/useInstanceStartup'
 
 /** 世界运行时状态（P1：指令注入查询，实例未运行时 available=false） */
@@ -107,7 +107,7 @@ const worldCards = computed(() => {
         label: !world.enabled ? '已停用' : connecting ? (snapshot.masterConfirmation === 'unknown' ? '连接状态待确认' : '验证连接中') : descriptor.label,
         tone: world.enabled ? descriptor.tone : 'neutral' as const,
         legacyId: null,
-        diagnosis: world.enabled ? snapshot?.diagnosis?.message : undefined,
+        diagnosis: world.enabled && snapshot?.diagnosis ? startupDiagnosisMessage(snapshot.diagnosis) : undefined,
       }
     })
   }
@@ -115,7 +115,7 @@ const worldCards = computed(() => {
     const snapshot = startup?.[world.id]
     const descriptor = resolveShardDisplayStatus(world, snapshot)
     return { world, name: world.isMaster ? '地上' : '洞穴', label: descriptor.label, tone: descriptor.tone,
-      legacyId: world.id, diagnosis: snapshot?.diagnosis?.message }
+      legacyId: world.id, diagnosis: snapshot?.diagnosis ? startupDiagnosisMessage(snapshot.diagnosis) : undefined }
   })
 })
 

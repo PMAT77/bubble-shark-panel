@@ -1,7 +1,7 @@
 import type { InstanceInstallLogPayload, InstanceInstallLogSource, InstanceItem, InstanceStartupSnapshot, InstanceStatus } from '@/api/modules/instance'
 
 import { INSTANCE_START_FAILED, INSTANCE_STARTING, INSTANCE_STATE, INSTANCE_STATUS, statusBadgeClass, type StatusDescriptor } from '@/constants/statusDictionary'
-import { isInstanceWorldReady, isStartupActive, startupPhaseLabel } from './startupPresentation'
+import { isInstanceWorldReady, isStartupActive, startupDiagnosisMessage, startupPhaseLabel } from './startupPresentation'
 
 /** 实例原始状态中文标签（无上下文时的兜底；列表页请优先用 getInstanceState） */
 export function getStatusLabel(status: InstanceStatus) {
@@ -101,7 +101,7 @@ export function resolveRuntimeReadinessView(
 export function getInstanceListStatus(instance: InstanceItem, nowMs = Date.now()) {
   const state = getInstanceState(instance)
   const startup = instance.startup
-  const diagnosis = startup?.diagnosis?.message?.trim() || undefined
+  const diagnosis = startup?.diagnosis ? startupDiagnosisMessage(startup.diagnosis).trim() || undefined : undefined
   if (startup && isStartupActive(startup) && !isInstanceInstallingStatus(instance.status)) {
     return { label: startupPhaseLabel(startup), tone: state.tone, readinessDetail: formatStartupWait(startup), diagnosis }
   }

@@ -20,6 +20,12 @@ import { getDesktopBridge } from '@/utils/desktop-bridge'
 import type { LocalKleiSaveCandidate } from '../../../shared/contracts/desktop-ipc'
 import { DESKTOP_WORKBENCH_REFRESH_KEY, persistLastActiveInstanceId } from './desktop-preferences'
 import { DESKTOP_PATHS, desktopWorldLocation } from './desktop-routes'
+import { getCurrentStartupFailure } from '@/views/node/instance/startupPresentation'
+import {
+  dismissStartupFailure,
+  getStartupFailureSignature,
+  isStartupFailureDismissed,
+} from '@/views/node/instance/startupFailureDismissal'
 
 defineOptions({
   name: 'DesktopWorldGallery',
@@ -36,6 +42,7 @@ const instances = ref<InstanceItem[]>([])
 const connectMap = ref<Record<string, InstanceConnectInfo>>({})
 const actionBusyId = ref<string | null>(null)
 const keyword = ref('')
+const dismissedStartupFailureSignatures = ref<Record<string, string>>({})
 
 const showImportModal = ref(false)
 const scanningSaves = ref(false)
@@ -61,12 +68,9 @@ const filteredInstances = computed(() => {
   return list.filter(item => item.name.toLowerCase().includes(kw))
 })
 
-function isTokenInvalidError(item: InstanceItem): boolean {
-  const err = item.lastError ?? ''
-  return err.includes('DST_CLUSTER_TOKEN_INVALID') || /令牌无效|Invalid cluster token|E_INVALID_TOKEN/i.test(err)
-}
-
 function resolveStatusTag(item: InstanceItem): { label: string, type: 'success' | 'warning' | 'error' | 'default' } {
+  const failure = getCurrentStartupFailure(item)
+  if (failure) return { label: failure.badge, type: failure.tone === 'error' ? 'error' : 'warning' }
   if (item.status === 'running') {
     return item.runtimeReadyAt
       ? { label: '运行中', type: 'success' }
@@ -76,6 +80,21 @@ function resolveStatusTag(item: InstanceItem): { label: string, type: 'success' 
   if (item.status === 'error') return { label: '异常', type: 'error' }
   if (item.status === 'pending_install') return { label: '待安装', type: 'default' }
   return { label: '已停止', type: 'default' }
+}
+
+function getVisibleStartupFailure(item: InstanceItem) {
+  const signature = getStartupFailureSignature(item)
+  if (!signature
+    || dismissedStartupFailureSignatures.value[item.id] === signature
+    || isStartupFailureDismissed(item)) return null
+  return getCurrentStartupFailure(item)
+}
+
+function closeStartupFailure(item: InstanceItem) {
+  const signature = getStartupFailureSignature(item)
+  if (!signature) return
+  dismissedStartupFailureSignatures.value = { ...dismissedStartupFailureSignatures.value, [item.id]: signature }
+  dismissStartupFailure(item)
 }
 
 async function fetchGallery(silent = false) {
@@ -165,6 +184,17 @@ async function handleCopyConnect(item: InstanceItem) {
 async function openWorkbench(item: InstanceItem) {
   await persistLastActiveInstanceId(item.id)
   await router.push(desktopWorldLocation(item.id, 'overview'))
+}
+
+async function openConsole(item: InstanceItem) {
+  await persistLastActiveInstanceId(item.id)
+  await router.push(desktopWorldLocation(item.id, 'console'))
+}
+
+function primaryActionLabel(item: InstanceItem) {
+  if (item.status === 'running') return '安全停服'
+  const failure = getCurrentStartupFailure(item)
+  return failure && failure.kind !== 'token_invalid' ? '重试启动' : '启动'
 }
 
 function getMoreOptions(item: InstanceItem) {
@@ -373,15 +403,38 @@ async function handleFixFirewall() {
           </NTag>
         </div>
 
-        <NAlert v-if="isTokenInvalidError(item)" type="warning" class="mt-3">
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-xs">Klei 服务器令牌已失效</span>
-            <NButton v-if="hasPermission('room:write')" size="tiny" type="warning" @click="openFixTokenModal(item)">
-              更新令牌
-            </NButton>
+        <NAlert
+          v-if="getVisibleStartupFailure(item)"
+          :type="getVisibleStartupFailure(item)?.tone === 'error' ? 'error' : 'warning'"
+          class="mt-3"
+          closable
+          @close="closeStartupFailure(item)"
+        >
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-medium">{{ getVisibleStartupFailure(item)?.title }}</span>
+              <NButton
+                v-if="getVisibleStartupFailure(item)?.kind === 'token_invalid' && hasPermission('room:write')"
+                size="tiny"
+                type="warning"
+                @click="openFixTokenModal(item)"
+              >
+                更新令牌
+              </NButton>
+              <NButton
+                v-else-if="getVisibleStartupFailure(item)?.kind !== 'token_invalid' && hasPermission('instance.console:read')"
+                size="tiny"
+                @click="openConsole(item)"
+              >
+                查看控制台
+              </NButton>
+            </div>
+            <p class="m-0 text-xs opacity-85">
+              {{ getVisibleStartupFailure(item)?.message }}
+            </p>
           </div>
         </NAlert>
-        <div v-else-if="item.lastError" class="mt-3 truncate text-xs text-red-400" :title="item.lastError">
+        <div v-else-if="item.lastError && !getCurrentStartupFailure(item)" class="mt-3 truncate text-xs text-red-400" :title="item.lastError">
           {{ item.lastError }}
         </div>
 
@@ -398,7 +451,7 @@ async function handleFixFirewall() {
             :disabled="item.status === 'installing'"
             @click="handleToggleRun(item)"
           >
-            {{ item.status === 'running' ? '安全停服' : '启动' }}
+            {{ primaryActionLabel(item) }}
           </NButton>
           <NButton size="small" :disabled="item.status !== 'running'" @click="handleCopyConnect(item)">
             复制直连

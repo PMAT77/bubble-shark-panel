@@ -33,7 +33,7 @@ async function fixture(t: TestContext) {
   })
   const cleanup = t.mock.fn(async () => {})
   return { app, task, cleanup, masterRef: { id: 'master', name: 'master' }, startedAt: new Date().toISOString(), waitSec: 2, pollIntervalMs: 1,
-    isCancelled: () => false, luaFailure: () => null }
+    isCancelled: () => false, startupFailure: () => null }
 }
 
 it('historical OOM flags and counters do not fail a healthy loading process', async t => {

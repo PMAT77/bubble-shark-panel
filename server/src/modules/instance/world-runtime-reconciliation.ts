@@ -1,11 +1,12 @@
 import type { FastifyInstance } from 'fastify'
+import type { InstanceStartupDiagnosis } from '../../../../shared/contracts/instance-resources'
 import type { DbGameInstance } from '../../shared/db'
 import { getGameInstanceById, updateGameInstanceRuntime } from '../../shared/db'
 import { getContainerRuntime } from '../../infra/container'
 import { currentStartupTask, getStartupSnapshot, linkStartupWorldProjections, persistStartupTask } from './startup-state'
 import { findRecordedWorldRef } from './world-runtime-state'
 import { cleanupWorldRuntime } from './world-runtime-cleanup'
-import { ensureInstanceContainerLogFollow, findManagedWorldLuaFailure, instanceRuntimeGeneration, isCurrentCavesStartGeneration, isInstanceStopping, isMemoryProtectionInFlight, protectExitedShardOom, runtimeMemoryEpoch, stopInstanceContainer } from './container-lifecycle'
+import { ensureInstanceContainerLogFollow, findManagedWorldStartupFailure, instanceRuntimeGeneration, isCurrentCavesStartGeneration, isInstanceStopping, isMemoryProtectionInFlight, protectExitedShardOom, runtimeMemoryEpoch, stopInstanceContainer } from './container-lifecycle'
 import { emitPanelEvent } from '../notify/events'
 
 const reconciling = new Set<string>()
@@ -32,28 +33,29 @@ export async function reconcileManagedWorldRuntime(app: FastifyInstance, instanc
         if (await protectExitedShardOom(app, instance, ref, inspected)) return true
         unknown = true; continue
       }
-      const lua = instance.installPath && world.directory ? findManagedWorldLuaFailure(instance.id, instance.installPath,
+      const failure = instance.installPath && world.directory ? findManagedWorldStartupFailure(instance.id, instance.installPath,
         { id, directory: world.directory, displayName: world.displayName }, world.startedAt ?? instance.runtimeStartedAt) : null
-      if (!lua && inspected?.running && !inspected.restarting) continue
+      if (!failure && inspected?.running && !inspected.restarting) continue
       const current = await getGameInstanceById(instance.id)
       if (!current || stale() || runtimeMemoryEpoch(current) !== runtimeMemoryEpoch(instance)) return null
-      const message = lua || `${world.displayName}异常退出${world.role === 'master' ? '，已停止全部世界' : '，其他世界继续运行'}；请手动重启实例`
+      const message = failure?.message || `${world.displayName}异常退出${world.role === 'master' ? '，已停止全部世界' : '，其他世界继续运行'}；请手动重启实例`
+      const diagnosis: InstanceStartupDiagnosis = failure ?? { code: 'world_exited', message }
       if (world.role === 'master') {
         if (!await stopInstanceContainer(instance.id, runtimeMemoryEpoch(instance))) return null
         const stopped = await getGameInstanceById(instance.id)
         if (!stopped || stopped.lastStartupReport?.taskId !== report.taskId || stopped.status !== 'stopped') return null
         const stoppedReport = stopped.lastStartupReport!
         const primary = stoppedReport.worlds?.[id]
-        if (primary) { primary.state = 'failed'; primary.diagnosis = { code: lua ? 'lua_error' : 'world_exited', message } }
+        if (primary) { primary.state = 'failed'; primary.diagnosis = { ...diagnosis } }
         stoppedReport.status = 'failed'; stoppedReport.phase = 'failed'; stoppedReport.phaseDeadlineAt = null
-        stoppedReport.diagnosis = { code: lua ? 'lua_error' : 'world_exited', message }
+        stoppedReport.diagnosis = { ...diagnosis }
         linkStartupWorldProjections(stoppedReport)
         await updateGameInstanceRuntime(instance.id, { status: 'error', lastStartupReport: stoppedReport,
           lastError: message, lastErrorPhase: 'runtime', runtimeWarning: message, whereStartupTaskId: report.taskId, whereStatus: 'stopped' })
       }
       else {
         world.state = 'failed'; world.readyAt = null; world.cleanupCompleted = false
-        world.diagnosis = { code: lua ? 'lua_error' : 'world_exited', message }
+        world.diagnosis = { ...diagnosis }
         report.status = 'failed'; report.phase = 'failed'; report.phaseDeadlineAt = null; report.updatedAt = new Date().toISOString()
         report.diagnosis = world.diagnosis
         const save = async () => {

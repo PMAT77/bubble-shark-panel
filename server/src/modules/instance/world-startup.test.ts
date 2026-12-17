@@ -74,7 +74,7 @@ async function fixture(t: TestContext) {
     return { worldReady: true, shardId: id === 'master' ? '1' : id === 'caves' ? '2' : '3', remoteConnected: remote ? true : null }
   })
   const run = (overrides: Partial<Parameters<typeof runWorldStartup>[1]> = {}) => runWorldStartup(app, {
-    task, runtime, plans, modCount: 0, isCancelled: () => false, luaFailure: () => null,
+    task, runtime, plans, modCount: 0, isCancelled: () => false, startupFailure: () => null,
     probe, pollIntervalMs: 5, ...overrides,
   })
   t.after(async () => {

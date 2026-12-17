@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { it } from 'node:test'
 import type { InstanceItem, InstanceStartupSnapshot } from '@/api/modules/instance'
 import { collectInstanceAnomalies, createInstanceAnomalyTracker, instanceAnomalyText } from './instanceAnomalies'
+import { UNVERIFIED_STARTUP_FAILURE_MESSAGE } from './startupPresentation'
 
 function instance(overrides: Partial<InstanceItem> = {}): InstanceItem {
   return { id: 'one', name: '联机房间', status: 'error', lastError: null, runtimeWarning: null, ...overrides } as InstanceItem
@@ -65,6 +66,28 @@ it('新启动排队与加载期间忽略旧错误，保留本轮实际分片失�
     assert.deepEqual(collectInstanceAnomalies(instance({ ...old, startup: failed })), [{ reason: '本轮进程退出', world: 'master' }])
     assert.deepEqual(collectInstanceAnomalies(instance({ ...old, lastError: null, runtimeWarning: null, startup: { ...failed, status: 'failed' } })), [{ reason: '本轮进程退出', world: 'master' }])
   }
+})
+
+it('旧登录诊断不展示令牌结论，核实后的登录失败也会盖过同源旧字段', () => {
+  const oldToken = instance({
+    runtimeWarning: '主世界启动失败：Klei 集群令牌缺失或无效，请更新令牌',
+    lastError: 'DST_CLUSTER_TOKEN_INVALID: Invalid cluster token',
+    startup: startup({
+      diagnosis: { code: 'DST_CLUSTER_TOKEN_INVALID', message: 'Klei 集群令牌缺失或无效，请更新令牌' },
+    }),
+  })
+  const legacyAnomalies = collectInstanceAnomalies(oldToken)
+  assert.deepEqual(legacyAnomalies, [{ reason: UNVERIFIED_STARTUP_FAILURE_MESSAGE, world: 'master' }])
+  assert.doesNotMatch(legacyAnomalies.map(item => item.reason).join('\n'), /令牌|token/i)
+
+  const network = collectInstanceAnomalies(instance({
+    runtimeWarning: '旧版令牌无效',
+    lastError: '旧版令牌无效',
+    startup: startup({
+      diagnosis: { code: 'KLEI_LOGIN_NETWORK_FAILURE', message: '连接 Klei 登录服务器失败：无法解析主机', evidenceVersion: 1 },
+    }),
+  }))
+  assert.deepEqual(network, [{ reason: '连接 Klei 登录服务器失败：无法解析主机', world: 'master' }])
 })
 
 it('轮询、返回和重新加载去重；新原因、新任务和解除后再次发生可以提醒', () => {

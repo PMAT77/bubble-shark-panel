@@ -23,7 +23,12 @@ import { resolveRouterViewKey } from '@/router/view-key'
 import { copyTextToClipboard } from '@/utils/copyToClipboard'
 import { getDesktopBridge } from '@/utils/desktop-bridge'
 import { dstSeasonLabel } from '@/views/node/instance/instanceCommandShortcuts'
-import { isInstanceWorldReady } from '@/views/node/instance/startupPresentation'
+import { getCurrentStartupFailure, getStartupFailureView, isInstanceWorldReady } from '@/views/node/instance/startupPresentation'
+import {
+  dismissStartupFailure,
+  getStartupFailureSignature,
+  isStartupFailureDismissed,
+} from '@/views/node/instance/startupFailureDismissal'
 import type { DesktopReleaseNotesState, LocalKleiSaveCandidate } from '../../../shared/contracts/desktop-ipc'
 import DesktopReleaseNotesModal from './DesktopReleaseNotesModal.vue'
 import {
@@ -134,18 +139,36 @@ const worldTabs = computed(() => {
   return tabs.filter(tab => tab.visible)
 })
 
-function isTokenInvalidError(item: InstanceItem): boolean {
-  const err = item.lastError ?? ''
-  return err.includes('DST_CLUSTER_TOKEN_INVALID') || /令牌无效|Invalid cluster token|E_INVALID_TOKEN/i.test(err)
+const activeStartupFailure = computed(() => activeInstance.value ? getCurrentStartupFailure(activeInstance.value) : null)
+const activeStartupFailureSignature = computed(() =>
+  activeInstance.value ? getStartupFailureSignature(activeInstance.value) : null,
+)
+const startupFailureDismissed = ref(false)
+watch([activeInstanceId, activeStartupFailureSignature], () => {
+  startupFailureDismissed.value = activeInstance.value ? isStartupFailureDismissed(activeInstance.value) : false
+}, { immediate: true })
+
+function dismissActiveStartupFailure() {
+  const item = activeInstance.value
+  if (!item) return
+  dismissStartupFailure(item)
+  startupFailureDismissed.value = true
 }
 
 function getWorldStatusTone(item: InstanceItem): { label: string, dotClass: string, badgeClass: string } {
-  if (isTokenInvalidError(item)) {
-    return {
-      label: '令牌失效',
-      dotClass: 'bg-[#ef6b6b]',
-      badgeClass: 'bg-[#ef6b6b]/15 text-[#f59c9c]',
-    }
+  const failure = getCurrentStartupFailure(item)
+  if (failure) {
+    return failure.tone === 'error' || failure.kind === 'token_invalid'
+      ? {
+          label: failure.badge,
+          dotClass: 'bg-[#ef6b6b]',
+          badgeClass: 'bg-[#ef6b6b]/15 text-[#f59c9c]',
+        }
+      : {
+          label: failure.badge,
+          dotClass: 'bg-[#e8923a]',
+          badgeClass: 'bg-[#e8923a]/18 text-[#f5b36b]',
+        }
   }
   if (item.status === 'running') {
     if (item.runtimeReadyAt) {
@@ -191,8 +214,9 @@ function formatSidebarRightTag(item: InstanceItem): string {
 }
 
 function formatSidebarSubLine(item: InstanceItem): string {
-  if (isTokenInvalidError(item)) {
-    return 'Klei 令牌失效 · 点击处理'
+  const failure = getStartupFailureView(item)
+  if (failure) {
+    return failure.kind === 'token_invalid' ? 'Klei 令牌被拒绝 · 点击处理' : `${failure.badge} · 点击查看`
   }
   const summary = roomSummaryMap.value[item.id]
   if (summary?.enabledWorldCount && summary.enabledWorldCount > 0) {
@@ -391,7 +415,7 @@ async function handlePrimaryAction() {
   const item = activeInstance.value
   if (!item || lifecycleBusy.value) return
 
-  if (isTokenInvalidError(item) && hasPermission('room:write')) {
+  if (activeStartupFailure.value?.kind === 'token_invalid' && hasPermission('room:write')) {
     tokenInput.value = ''
     showTokenModal.value = true
     return
@@ -418,6 +442,13 @@ async function handlePrimaryAction() {
     lifecycleBusy.value = false
   }
 }
+
+const activePrimaryActionLabel = computed(() => {
+  const item = activeInstance.value
+  if (!item) return ''
+  if (item.status === 'running') return '安全停服'
+  return activeStartupFailure.value && activeStartupFailure.value.kind !== 'token_invalid' ? '重试启动' : '启动世界'
+})
 
 async function handleCopyConnectCode() {
   const item = activeInstance.value
@@ -698,7 +729,7 @@ async function handleConfirmDeleteInstance() {
             </div>
             <div
               class="mt-1 truncate pl-4 text-[11px]"
-              :class="isTokenInvalidError(item) ? 'text-[#F59C9C]' : 'text-[#8D8277]'"
+              :class="getStartupFailureView(item) ? 'text-[#F59C9C]' : 'text-[#8D8277]'"
             >
               {{ formatSidebarSubLine(item) }}
             </div>
@@ -760,7 +791,7 @@ async function handleConfirmDeleteInstance() {
 
           <div class="flex flex-wrap items-center gap-2">
             <NButton
-              v-if="isTokenInvalidError(activeInstance) && hasPermission('room:write')"
+              v-if="activeStartupFailure?.kind === 'token_invalid' && hasPermission('room:write')"
               size="small"
               type="primary"
               @click="handlePrimaryAction"
@@ -776,9 +807,16 @@ async function handleConfirmDeleteInstance() {
               :disabled="activeInstance.status === 'installing' || activeInstance.status === 'pending_install'"
               @click="handlePrimaryAction"
             >
-              {{ activeInstance.status === 'running' ? '安全停服' : '启动世界' }}
+              {{ activePrimaryActionLabel }}
             </NButton>
 
+            <NButton
+              v-if="activeStartupFailure && activeStartupFailure.kind !== 'token_invalid' && hasPermission('instance.console:read')"
+              size="small"
+              @click="handleSelectTab('console')"
+            >
+              查看控制台
+            </NButton>
             <NButton size="small" :disabled="activeInstance.status !== 'running'" @click="handleCopyConnectCode">
               复制直连代码
             </NButton>
@@ -792,6 +830,19 @@ async function handleConfirmDeleteInstance() {
             </NDropdown>
           </div>
         </div>
+
+        <NAlert
+          v-if="activeStartupFailure && !startupFailureDismissed"
+          :type="activeStartupFailure.tone === 'error' ? 'error' : 'warning'"
+          class="mb-3"
+          closable
+          @close="dismissActiveStartupFailure"
+        >
+          <div class="space-y-1">
+            <div class="text-xs font-medium">{{ activeStartupFailure.title }}</div>
+            <p class="m-0 text-xs opacity-85">{{ activeStartupFailure.message }}</p>
+          </div>
+        </NAlert>
 
         <nav class="-mb-px flex items-center gap-1 overflow-x-auto whitespace-nowrap" aria-label="世界工作台页签">
           <button

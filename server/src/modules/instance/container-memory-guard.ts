@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
-import type { InstanceStartupSnapshot, MemoryProtectionStop } from '../../../../shared/contracts/instance-resources'
+import type { InstanceStartupDiagnosis, InstanceStartupSnapshot, MemoryProtectionStop } from '../../../../shared/contracts/instance-resources'
 import { getContainerRuntime } from '../../infra/container'
 import { sampleHostResources, sampleRuntimeResources } from '../../infra/container/memory-budget'
 import { buildCavesContainerName, buildMasterContainerName } from '../../infra/container/naming'
@@ -209,7 +209,13 @@ export async function protectExitedShardOom(
 }
 
 /** 运行期洞穴失败只清理该分片；保护锁与失败现场留在同一份报告中。 */
-export async function stopFailedCaves(app: FastifyInstance, observed: DbGameInstance, code: string, message: string): Promise<void> {
+export async function stopFailedCaves(
+  app: FastifyInstance,
+  observed: DbGameInstance,
+  code: string,
+  message: string,
+  evidenceVersion?: InstanceStartupDiagnosis['evidenceVersion'],
+): Promise<void> {
   if (memoryProtectionInFlight.has(observed.id) || startupIsActive(currentStartupTask(observed.id)?.snapshot)) return
   const current = await getGameInstanceById(observed.id)
   if (!current || runtimeMemoryEpoch(current) !== runtimeMemoryEpoch(observed)) return
@@ -241,12 +247,13 @@ export async function stopFailedCaves(app: FastifyInstance, observed: DbGameInst
   const stale = () => !isCurrentCavesStartGeneration(current.id, generation)
   report.caves.state = 'failed'
   report.caves.cleanupCompleted = false
-  report.caves.diagnosis = { code, message }
+  const diagnosis: InstanceStartupDiagnosis = evidenceVersion ? { code, message, evidenceVersion } : { code, message }
+  report.caves.diagnosis = { ...diagnosis }
   report.status = 'failed'
   report.phase = 'failed'
   report.updatedAt = at
   report.phaseDeadlineAt = null
-  report.diagnosis = { code, message }
+  report.diagnosis = { ...diagnosis }
   const cached = currentStartupTask(current.id)
   if (cached) {
     cached.snapshot = report

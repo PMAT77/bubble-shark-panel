@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { NAlert } from 'naive-ui'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import WorldGallery from '../WorldGallery.vue'
 import { DESKTOP_ROUTE_NAMES } from '../desktop-routes'
@@ -65,6 +66,7 @@ vi.mock('naive-ui', async (importOriginal) => {
 describe('WorldGallery.vue', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    localStorage.clear()
     window.bspDesktop = {
       version: '1.1.0',
       isPortable: false,
@@ -94,7 +96,7 @@ describe('WorldGallery.vue', () => {
     delete window.bspDesktop
   })
 
-  it('renders world cards with invalid-token prompt and core lifecycle actions', async () => {
+  it('renders world cards, does not trust legacy token text, and keeps lifecycle actions', async () => {
     getInstanceListMock.mockResolvedValue({
       data: [
         {
@@ -189,8 +191,11 @@ describe('WorldGallery.vue', () => {
 
     expect(wrapper.text()).toContain('篝火测试服')
     expect(wrapper.text()).toContain('运行中')
-    expect(wrapper.text()).toContain('Klei 服务器令牌已失效')
-    expect(wrapper.text()).toContain('更新令牌')
+    expect(wrapper.text()).not.toContain('Klei 服务器令牌已失效')
+    expect(wrapper.text()).not.toContain('更新令牌')
+    expect(wrapper.text()).toContain('上次启动失败，原因待核实')
+    const retryBtn = wrapper.findAll('button').find(b => b.text().trim() === '重试启动')
+    expect(retryBtn).toBeDefined()
 
     const stopBtn = wrapper.findAll('button').find(b => b.text().includes('安全停服'))
     expect(stopBtn).toBeDefined()
@@ -205,5 +210,49 @@ describe('WorldGallery.vue', () => {
       name: DESKTOP_ROUTE_NAMES.worldOverview,
       params: { instanceId: 'inst-1' },
     })
+
+    const consoleBtn = wrapper.findAll('button').find(b => b.text().trim() === '查看控制台')
+    expect(consoleBtn).toBeDefined()
+    await consoleBtn!.trigger('click')
+    await flushPromises()
+    expect(pushMock).toHaveBeenCalledWith({
+      name: DESKTOP_ROUTE_NAMES.worldConsole,
+      params: { instanceId: 'inst-2' },
+    })
+
+    await wrapper.findComponent(NAlert).vm.$emit('close')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('上次启动失败，原因待核实')
+    expect(wrapper.text()).not.toContain('DST_CLUSTER_TOKEN_INVALID')
+  })
+
+  it('shows structured login failures with retry and token actions', async () => {
+    const failure = (id: string, name: string, diagnosis: Record<string, unknown>) => ({
+      id, name, status: 'error', gamePort: 11001, lastError: '旧错误原文', lastErrorPhase: 'runtime',
+      startup: {
+        status: 'failed', phase: 'failed', master: { state: 'failed' }, caves: { state: 'stopped' }, diagnosis,
+      },
+    })
+    getInstanceListMock.mockResolvedValue({
+      data: [
+        failure('net-1', '登录网络异常服', {
+          code: 'KLEI_LOGIN_NETWORK_FAILURE', message: '连接 Klei 登录服务器失败：无法解析登录主机', evidenceVersion: 1,
+        }),
+        failure('token-1', '令牌被拒服', {
+          code: 'DST_CLUSTER_TOKEN_INVALID', message: 'Klei 登录请求被拒绝，请检查集群令牌', evidenceVersion: 1,
+        }),
+      ],
+    })
+    const wrapper = mount(WorldGallery, { global: { stubs: { FaIcon: true } } })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Klei 登录网络异常')
+    expect(wrapper.text()).toContain('连接 Klei 登录服务器失败：无法解析登录主机')
+    expect(wrapper.text()).toContain('重试启动')
+    expect(wrapper.text()).toContain('Klei 集群令牌被拒绝')
+    expect(wrapper.text()).toContain('登录网络异常')
+    expect(wrapper.text()).toContain('令牌失效')
+    expect(wrapper.text()).toContain('更新令牌')
+    expect(wrapper.text()).not.toContain('旧错误原文')
   })
 })

@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { NAlert } from 'naive-ui'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, inject, onActivated, onDeactivated, onMounted, reactive } from 'vue'
 import DesktopWorkbenchLayout from '../DesktopWorkbenchLayout.vue'
@@ -165,6 +166,7 @@ const sampleInstances = [
 describe('DesktopWorkbenchLayout.vue', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    localStorage.clear()
     reactiveRoute.path = '/desktop/world/inst-1/overview'
     reactiveRoute.name = DESKTOP_ROUTE_NAMES.worldOverview
     reactiveRoute.params = { instanceId: 'inst-1' }
@@ -334,5 +336,54 @@ describe('DesktopWorkbenchLayout.vue', () => {
     expect(mountedOverviewCount).toBe(1)
     expect(activatedOverviewCount).toBe(2)
     expect(wrapper.find('[data-testid="mock-overview"]').exists()).toBe(true)
+  })
+
+  it('dismisses a startup failure for the current task and shows a later failure again', async () => {
+    const legacyStartup = {
+      taskId: 'task-legacy',
+      status: 'failed',
+      phase: 'failed',
+      master: { state: 'failed' },
+      caves: { state: 'stopped' },
+      diagnosis: { code: 'DST_CLUSTER_TOKEN_INVALID', message: '旧版：Klei 集群令牌缺失或无效' },
+    }
+    const failure = {
+      ...sampleInstances[0],
+      status: 'error',
+      lastError: '旧错误原文',
+      lastErrorPhase: 'runtime',
+      startup: legacyStartup,
+    }
+    getInstanceListMock.mockResolvedValue({ data: [failure, sampleInstances[1]] })
+
+    const wrapper = mount(DesktopWorkbenchLayout, {
+      global: { stubs: { FaIcon: true, RouterView: true } },
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('上次启动失败，原因待核实')
+
+    await wrapper.findComponent(NAlert).vm.$emit('close')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('上次启动失败，原因待核实')
+    expect(wrapper.text()).toContain('启动失败')
+    expect(wrapper.text()).toContain('重试启动')
+    wrapper.unmount()
+
+    const remounted = mount(DesktopWorkbenchLayout, {
+      global: { stubs: { FaIcon: true, RouterView: true } },
+    })
+    await flushPromises()
+    expect(remounted.text()).not.toContain('上次启动失败，原因待核实')
+    remounted.unmount()
+
+    getInstanceListMock.mockResolvedValue({
+      data: [{ ...failure, startup: { ...legacyStartup, taskId: 'task-new' } }, sampleInstances[1]],
+    })
+    const nextFailure = mount(DesktopWorkbenchLayout, {
+      global: { stubs: { FaIcon: true, RouterView: true } },
+    })
+    await flushPromises()
+    expect(nextFailure.text()).toContain('上次启动失败，原因待核实')
+    nextFailure.unmount()
   })
 })

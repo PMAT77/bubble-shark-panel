@@ -66,6 +66,15 @@ export const memoryProtectionStopSchema = z.object({
 })
 export type MemoryProtectionStop = z.infer<typeof memoryProtectionStopSchema>
 
+/** 证据版本 1：登录类结论仅由当前启动的原始日志直接证实。 */
+export const INSTANCE_STARTUP_EVIDENCE_VERSION = 1 as const
+export const instanceStartupDiagnosisSchema = z.object({
+  code: z.string(),
+  message: z.string(),
+  evidenceVersion: z.literal(INSTANCE_STARTUP_EVIDENCE_VERSION).optional(),
+})
+export type InstanceStartupDiagnosis = z.infer<typeof instanceStartupDiagnosisSchema>
+
 export const instanceStartupShardSchema = z.object({
   state: z.enum(['pending', 'loading', 'ready', 'failed', 'disabled', 'stopped']),
   startedAt: z.string().optional(),
@@ -73,7 +82,7 @@ export const instanceStartupShardSchema = z.object({
   /** 动态世界保留自己的期限，切换到其它世界验证时不能重置。 */
   deadlineAt: z.string().nullable().optional(),
   loadingPhase: z.enum(['loading', 'connecting']).optional(),
-  diagnosis: z.object({ code: z.string(), message: z.string() }).nullable().optional(),
+  diagnosis: instanceStartupDiagnosisSchema.nullable().optional(),
   cleanupCompleted: z.boolean().optional(),
   protectionStop: memoryProtectionStopSchema.optional(),
   lastProbe: z.object({ at: z.string(), worldReady: z.boolean(), shardId: z.string().nullable(), remoteConnected: z.boolean().nullable() }).optional(),
@@ -115,7 +124,7 @@ export const instanceStartupSnapshotSchema = z.object({
   worlds: z.record(worldIdSchema, instanceStartupWorldSchema).optional(),
   primaryWorldId: worldIdSchema.optional(),
   activeWorldId: worldIdSchema.optional(),
-  diagnosis: z.object({ code: z.string(), message: z.string() }).nullable(),
+  diagnosis: instanceStartupDiagnosisSchema.nullable(),
   swapAdvice: swapAdviceSchema.optional(),
   protectionStop: memoryProtectionStopSchema.optional(),
   poolOomBaseline: nullableNumber.optional(),

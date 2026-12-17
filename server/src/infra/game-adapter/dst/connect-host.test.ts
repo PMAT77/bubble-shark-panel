@@ -142,6 +142,43 @@ describe('connect-host', () => {
     }
   })
 
+  it('pins IP echo requests to IPv4 on dual-stack hosts', async () => {
+    const prevHost = process.env.BSP_DST_CONNECT_HOST
+    const prevAuto = process.env.BSP_DST_AUTO_PUBLIC_IP
+    const prevMode = process.env.BSP_RUNTIME_MODE
+    delete process.env.BSP_DST_CONNECT_HOST
+    delete process.env.BSP_DST_AUTO_PUBLIC_IP
+    process.env.BSP_RUNTIME_MODE = 'desktop'
+    clearDstConnectHostCache()
+
+    const echoRequests: Array<{ url: string, ipv4Only?: boolean }> = []
+    setDstConnectHostFetcherForTest((url, init) => {
+      echoRequests.push({ url, ipv4Only: init?.ipv4Only })
+      if (url.includes('ifconfig.me')) {
+        return Promise.resolve({ ok: true, text: async () => init?.ipv4Only ? '203.0.113.42' : '2001:db8::42' })
+      }
+      return Promise.resolve({ ok: false, text: async () => '' })
+    })
+
+    try {
+      const resolved = await resolveDstConnectHost()
+      assert.equal(resolved.host, '203.0.113.42')
+      assert.equal(resolved.source, 'ip_echo')
+      assert.equal(echoRequests.length, 3)
+      assert.ok(echoRequests.every(request => request.ipv4Only), 'every IP echo probe must force IPv4')
+    }
+    finally {
+      resetDstConnectHostFetcherForTest()
+      clearDstConnectHostCache()
+      if (prevHost === undefined) delete process.env.BSP_DST_CONNECT_HOST
+      else process.env.BSP_DST_CONNECT_HOST = prevHost
+      if (prevAuto === undefined) delete process.env.BSP_DST_AUTO_PUBLIC_IP
+      else process.env.BSP_DST_AUTO_PUBLIC_IP = prevAuto
+      if (prevMode === undefined) delete process.env.BSP_RUNTIME_MODE
+      else process.env.BSP_RUNTIME_MODE = prevMode
+    }
+  })
+
   it('coalesces concurrent resolveDstConnectHost calls via singleflight', async () => {
     const prevHost = process.env.BSP_DST_CONNECT_HOST
     const prevAuto = process.env.BSP_DST_AUTO_PUBLIC_IP

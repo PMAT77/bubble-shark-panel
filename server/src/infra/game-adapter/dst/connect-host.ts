@@ -1,4 +1,5 @@
 import { readBrandEnv } from '../../../../../shared/brand-env'
+import https from 'node:https'
 import os from 'node:os'
 
 export type ConnectHostSource =
@@ -25,12 +26,40 @@ const ECHO_FETCH_TIMEOUT_MS = 1500
 const IPV4_PATTERN = /^(?:\d{1,3}\.){3}\d{1,3}$/
 
 type PublicIpDiscoveryResult = { ip: string, source: 'cloud_metadata' | 'ip_echo' }
-type FetchLike = (url: string, init?: RequestInit) => Promise<{ ok: boolean, text: () => Promise<string> }>
+interface ProbeRequestInit extends RequestInit {
+  ipv4Only?: boolean
+}
+type FetchLike = (url: string, init?: ProbeRequestInit) => Promise<{ ok: boolean, text: () => Promise<string> }>
+
+function getViaIpv4(url: string, signal?: AbortSignal | null): Promise<{ ok: boolean, text: () => Promise<string> }> {
+  return new Promise((resolve, reject) => {
+    const request = https.get(url, { family: 4, signal: signal ?? undefined }, (response) => {
+      const chunks: Buffer[] = []
+      response.on('data', chunk => chunks.push(Buffer.from(chunk)))
+      response.on('error', reject)
+      response.on('end', () => {
+        const status = response.statusCode ?? 0
+        resolve({
+          ok: status >= 200 && status < 300,
+          text: async () => Buffer.concat(chunks).toString('utf8'),
+        })
+      })
+    })
+    request.on('error', reject)
+  })
+}
+
+function defaultFetch(url: string, init: ProbeRequestInit = {}) {
+  if (init.ipv4Only) {
+    return getViaIpv4(url, init.signal)
+  }
+  return fetch(url, init)
+}
 
 let cachedPublicIp: { result: PublicIpDiscoveryResult | null, expiresAt: number } | null = null
 let inFlightDiscovery: Promise<PublicIpDiscoveryResult | null> | null = null
 let cacheEpoch = 0
-let fetchImpl: FetchLike = (url, init) => fetch(url, init)
+let fetchImpl: FetchLike = defaultFetch
 
 /** 测试替身注入（仅测试使用） */
 export function setDstConnectHostFetcherForTest(fn: FetchLike): void {
@@ -39,7 +68,7 @@ export function setDstConnectHostFetcherForTest(fn: FetchLike): void {
 
 /** 恢复默认 fetch 实现（仅测试使用） */
 export function resetDstConnectHostFetcherForTest(): void {
-  fetchImpl = (url, init) => fetch(url, init)
+  fetchImpl = defaultFetch
 }
 
 function isDesktopRuntimeMode(): boolean {
@@ -122,12 +151,12 @@ async function fetchTextWithTimeout(
   }
 }
 
-interface MetadataProbe {
+interface IpProbe {
   url: string
-  init?: RequestInit
+  init?: ProbeRequestInit
 }
 
-const CLOUD_METADATA_PROBES: MetadataProbe[] = [
+const CLOUD_METADATA_PROBES: IpProbe[] = [
   { url: 'http://169.254.169.254/latest/meta-data/public-ipv4' },
   { url: 'http://100.100.100.200/latest/meta-data/eipv4' },
   { url: 'http://100.100.100.200/latest/meta-data/public-ipv4' },
@@ -150,7 +179,7 @@ const IP_ECHO_URLS = [
 ]
 
 /** 并行竞速探测公网 IPv4，首个合法响应立即返回并中止其余未完成请求 */
-function raceValidIpProbes(probes: MetadataProbe[], timeoutMs: number): Promise<string | null> {
+function raceValidIpProbes(probes: IpProbe[], timeoutMs: number): Promise<string | null> {
   if (probes.length === 0) {
     return Promise.resolve(null)
   }
@@ -197,7 +226,7 @@ async function probeCloudMetadata(): Promise<string | null> {
 }
 
 async function probeIpEchoServices(): Promise<string | null> {
-  return raceValidIpProbes(IP_ECHO_URLS.map(url => ({ url })), ECHO_FETCH_TIMEOUT_MS)
+  return raceValidIpProbes(IP_ECHO_URLS.map(url => ({ url, init: { ipv4Only: true } })), ECHO_FETCH_TIMEOUT_MS)
 }
 
 async function discoverPublicIpv4(): Promise<PublicIpDiscoveryResult | null> {

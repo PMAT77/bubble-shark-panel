@@ -259,7 +259,7 @@ async function runBatch(
     }
 
     if (succeeded.length > 0) {
-      await markBatchReady(state, succeeded, byId, payloadById, verifiedDownloads)
+      await markBatchReady(state, succeeded, payloadById, verifiedDownloads)
       await syncInstanceModFilesFromDb(state.instanceId, state.installPath)
     }
     state.failed += terminalFailedCount
@@ -275,7 +275,6 @@ async function runBatch(
 async function markBatchReady(
   state: InstanceQueueState,
   workshopIds: string[],
-  byId: Map<string, DbInstanceMod>,
   payloadById: Map<string, ModInstallPayload>,
   downloadedIds: Set<string>,
 ): Promise<void> {
@@ -285,17 +284,13 @@ async function markBatchReady(
   let dependencyMapDirty = false
   const readyVersions = new Map<string, string>()
   for (const workshopId of workshopIds) {
-    const mod = byId.get(workshopId)
+    const mod = await modDownloadRuntime.getInstanceModByWorkshopId(state.instanceId, workshopId)
     const contentSource = downloadedIds.has(workshopId) ? 'steam' : (mod?.contentSource ?? 'steam')
     const localVersion = resolveLocalModContentVersion(state.installPath, workshopId, { installedItems, contentSource, knownUpdatedAt: mod?.localUpdatedAt })
+    const needsName = !mod?.name?.trim() || isPlaceholderModName(mod.name)
     try {
-      const ready = await modDownloadRuntime.upsertInstanceMod({
-        instanceId: state.instanceId,
-        workshopId,
-        name: resolvePersistedModName(state.installPath, workshopId, mod?.name),
-        previewImage: mod?.previewImage ?? null,
-        enabled: mod?.enabled ?? false,
-        loadOrder: mod?.loadOrder ?? 0,
+      const ready = await modDownloadRuntime.updateInstanceModByWorkshopId(state.instanceId, workshopId, {
+        ...(needsName ? { name: resolvePersistedModName(state.installPath, workshopId, mod?.name) } : {}),
         version: contentSource === 'steam' && downloadedIds.has(workshopId)
           ? readLocalModInfo(path.join(resolveDstSteamWorkshopModDir(state.installPath, workshopId), 'modinfo.lua')).version
           : (mod?.version ?? null),
@@ -308,6 +303,7 @@ async function markBatchReady(
         retryCount: 0,
         nextRetryAt: null,
       })
+      if (!ready) throw new Error(`mod record missing: ${state.instanceId}:${workshopId}`)
       readyVersions.set(workshopId, ready.updatedAt)
       state.success += 1
     }

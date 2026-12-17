@@ -456,7 +456,7 @@ describe('mod-download-service', () => {
     assert.equal(finished.status, 'success')
     assert.equal(listedMods[0]?.installStatus, 'ready')
     assert.equal(upsertCalls.some(call => call.installStatus === 'pending'), true)
-    assert.equal(upsertCalls.some(call => call.installStatus === 'ready'), true)
+    assert.equal(updateCalls.some(call => call.installStatus === 'ready'), true)
     assert.equal(fs.existsSync(path.join(installPath, 'mods', 'dedicated_server_mods_setup.lua')), true)
     // DST 只从 ugc_mods 加载创意工坊 Mod，下载完成即必须完成落位
     assert.equal(fs.existsSync(path.join(resolveDstUgcModDir(installPath, 'Master', '54321'), 'modinfo.lua')), true)
@@ -562,7 +562,7 @@ describe('mod-download-service', () => {
     })
     await waitForModInstallJob('instance-e', '66666')
 
-    const readyCall = upsertCalls.find(call => call.installStatus === 'ready')
+    const readyCall = updateCalls.find(call => call.installStatus === 'ready')
     const versionIso = new Date(1_800_000_000 * 1000).toISOString()
     // 本机内容对应的版本时间来自内容凭据（这里是 SteamCMD 清单），更新后必须重新入账
     assert.equal(readyCall?.localUpdatedAt, versionIso)
@@ -599,7 +599,7 @@ describe('mod-download-service', () => {
     })
     await waitForModInstallJob('instance-h', '66667')
 
-    const readyCall = upsertCalls.find(call => call.installStatus === 'ready')
+    const readyCall = updateCalls.find(call => call.installStatus === 'ready')
     assert.equal(readyCall?.localUpdatedAt, '2025-01-01T00:00:00.000Z')
     // 工坊取不到就什么都不写：绝不拿「刚下载的时刻」冒充版本时间
     assert.equal(readyCall?.remoteUpdatedAt, undefined)
@@ -629,7 +629,7 @@ describe('mod-download-service', () => {
     })
     await waitForModInstallJob('instance-i', '66668')
 
-    const readyCall = upsertCalls.find(call => call.installStatus === 'ready')
+    const readyCall = updateCalls.find(call => call.installStatus === 'ready')
     assert.equal(readyCall?.localUpdatedAt, new Date(1_800_000_000 * 1000).toISOString())
     assert.equal(listedMods.find(mod => mod.workshopId === '66668')?.remoteUpdatedAt, workshopUpdatedAtIso)
   })
@@ -806,7 +806,7 @@ describe('mod-download-service', () => {
     assert.equal(finished.status, 'failed')
     assert.match(finished.error ?? '', /未能安装到服务器目录/)
     assert.equal(listedMods[0]?.installStatus, 'failed')
-    assert.equal(upsertCalls.some(call => call.installStatus === 'ready'), false)
+    assert.equal(updateCalls.some(call => call.installStatus === 'ready'), false)
   })
 
   it('resolveModInstallJob falls back to failed mod record when memory job is gone', async () => {
@@ -1450,6 +1450,30 @@ describe('persistent download intent and truthful queue state', () => {
       assert.equal(getModInstallJob('manual-placeholder', '61').status, 'success')
     }
     finally { finish({ ok: false, items: new Map() }) }
+  })
+
+  it('keeps workshop identity written while the download is running', async () => {
+    installDbHooks()
+    const installPath = createInstallPath()
+    setModDownloadExecutorForTest(async ({ workshopIds }) => {
+      workshopIds.forEach(id => writeWorkshopMod(installPath, id))
+      const index = listedMods.findIndex(item => item.workshopId === '62')
+      assert.ok(index >= 0)
+      listedMods[index] = {
+        ...listedMods[index]!,
+        name: '真实工坊名称',
+        previewImage: 'https://img.example/cover.jpg',
+        updatedAt: new Date().toISOString(),
+      }
+      return { ok: true }
+    })
+
+    await enqueueModDownload({ instanceId: 'identity-during-download', installPath, payload: { workshopId: '62', name: '工坊 62' } })
+    await waitForModDownloadQueueIdle('identity-during-download')
+
+    assert.equal(listedMods[0]?.installStatus, 'ready')
+    assert.equal(listedMods[0]?.name, '真实工坊名称')
+    assert.equal(listedMods[0]?.previewImage, 'https://img.example/cover.jpg')
   })
 
   it('preserves a failed update intent when retrying through the batch entry', async () => {

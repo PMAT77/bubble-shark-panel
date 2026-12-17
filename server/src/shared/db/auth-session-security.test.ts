@@ -47,6 +47,90 @@ describe('auth session security', () => {
     assert.ok(await findUserByToken(rotated.tokens.accessToken), 'new access token should be valid')
   })
 
+  it('lets only one concurrent refresh claim the same refresh token', async () => {
+    const user = await findUserByAccount('superadmin')
+    assert.ok(user, 'superadmin should exist')
+
+    const tokens = await createSessionTokens(user.id, { remember: true })
+    const sqliteDb = new DatabaseSync(dbFilePath)
+    const rowsBefore = (sqliteDb.prepare('SELECT COUNT(*) AS count FROM auth_sessions WHERE user_id = ?').get(user.id) as { count: number }).count
+    const results = await Promise.all(Array.from(
+      { length: 8 },
+      () => rotateSessionByRefreshToken(tokens.refreshToken),
+    ))
+    const rowsAfter = (sqliteDb.prepare('SELECT COUNT(*) AS count FROM auth_sessions WHERE user_id = ?').get(user.id) as { count: number }).count
+    sqliteDb.close()
+
+    const winners = results.filter(result => result !== undefined)
+    assert.equal(winners.length, 1, 'one refresh token must only mint one successor session')
+    assert.equal(rowsAfter, rowsBefore + 1, 'only one successor session should be inserted')
+    assert.ok(await findUserByToken(winners[0]!.tokens.accessToken), 'winner access token should remain valid')
+    assert.equal(await findUserByToken(tokens.accessToken), undefined, 'old access token should be revoked')
+    assert.equal(await rotateSessionByRefreshToken(tokens.refreshToken), undefined, 'replaying old refresh token must fail')
+  })
+
+  it('preserves the chosen remember duration across rotation', async () => {
+    const user = await findUserByAccount('superadmin')
+    assert.ok(user, 'superadmin should exist')
+
+    const remembered = await createSessionTokens(user.id, { remember: true })
+    const rememberedRotation = await rotateSessionByRefreshToken(remembered.refreshToken)
+    assert.ok(rememberedRotation)
+    assert.equal(rememberedRotation.tokens.refreshExpiresInSec, 30 * 24 * 60 * 60)
+
+    const regular = await createSessionTokens(user.id, { remember: false })
+    const regularRotation = await rotateSessionByRefreshToken(regular.refreshToken)
+    assert.ok(regularRotation)
+    assert.equal(regularRotation.tokens.refreshExpiresInSec, 7 * 24 * 60 * 60)
+  })
+
+  it('rolls back the claim when issuing the successor session fails', async () => {
+    const user = await findUserByAccount('superadmin')
+    assert.ok(user, 'superadmin should exist')
+    const tokens = await createSessionTokens(user.id)
+    const sqliteDb = new DatabaseSync(dbFilePath)
+    sqliteDb.exec(`
+      CREATE TRIGGER reject_refresh_insert
+      BEFORE INSERT ON auth_sessions
+      WHEN NEW.user_agent = 'force-refresh-insert-failure'
+      BEGIN
+        SELECT RAISE(ABORT, 'forced successor failure');
+      END;
+    `)
+    try {
+      await assert.rejects(
+        rotateSessionByRefreshToken(tokens.refreshToken, { userAgent: 'force-refresh-insert-failure' }),
+        /forced successor failure/,
+      )
+      assert.ok(await findUserByToken(tokens.accessToken), 'the original access token must survive the rollback')
+    }
+    finally {
+      sqliteDb.exec('DROP TRIGGER IF EXISTS reject_refresh_insert')
+      sqliteDb.close()
+    }
+
+    const retried = await rotateSessionByRefreshToken(tokens.refreshToken)
+    assert.ok(retried, 'a failed successor insert must not consume the refresh token')
+    assert.ok(await findUserByToken(retried.tokens.accessToken))
+  })
+
+  it('rejects rotation for a disabled user without revoking the session row', async () => {
+    const user = await findUserByAccount('superadmin')
+    assert.ok(user, 'superadmin should exist')
+    const tokens = await createSessionTokens(user.id)
+    const sqliteDb = new DatabaseSync(dbFilePath)
+    try {
+      sqliteDb.prepare('UPDATE users SET status = 0 WHERE id = ?').run(user.id)
+      assert.equal(await rotateSessionByRefreshToken(tokens.refreshToken), undefined)
+    }
+    finally {
+      sqliteDb.prepare('UPDATE users SET status = 1 WHERE id = ?').run(user.id)
+      sqliteDb.close()
+    }
+    const rotated = await rotateSessionByRefreshToken(tokens.refreshToken)
+    assert.ok(rotated, 'restoring the user should make the untouched session usable again')
+  })
+
   it('rejects expired refresh token', async () => {
     const user = await findUserByAccount('superadmin')
     assert.ok(user, 'superadmin should exist')

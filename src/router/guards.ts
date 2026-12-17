@@ -3,6 +3,7 @@ import type { Router } from 'vue-router'
 import { useNProgress } from '@vueuse/integrations/useNProgress'
 import { warnKeepAliveComponentNameMissing } from 'virtual:fantastic-admin/turbo-console'
 import { ensureDynamicRoutes } from './ensure-dynamic-routes'
+import { resolveStartupRedirect, STARTUP_RECOVERY_ROUTE_NAME, startupRecoveryLocation } from './startup-recovery'
 import { isDesktopShell } from '@/utils/desktop-bridge'
 import { DESKTOP_PATHS, mapWebLocationToDesktop } from '@/views/desktop/desktop-routes'
 import '@/assets/styles/nprogress.css'
@@ -13,6 +14,24 @@ function setupRoutes(router: Router) {
     const appAccountStore = useAppAccountStore()
     const appRouteStore = useAppRouteStore()
     const appMenuStore = useAppMenuStore()
+    if (to.name === STARTUP_RECOVERY_ROUTE_NAME) {
+      if (!appAccountStore.isLogin) {
+        return {
+          name: 'login',
+          query: { redirect: resolveStartupRedirect(to.query.redirect) },
+        }
+      }
+      if (appAccountStore.mustChangePassword) {
+        return { name: 'forceChangePassword', replace: true }
+      }
+      if (appRouteStore.isGenerate) {
+        return {
+          path: resolveStartupRedirect(to.query.redirect) ?? appSettingsStore.settings.app.home.fullPath,
+          replace: true,
+        }
+      }
+      return true
+    }
     // 是否已登录
     if (appAccountStore.isLogin) {
       if (appAccountStore.mustChangePassword && to.name !== 'forceChangePassword') {
@@ -90,10 +109,13 @@ function setupRoutes(router: Router) {
           if (appAccountStore.mustChangePassword) {
             return { path: '/force-change-password', replace: true }
           }
-          // 网络或菜单初始化失败不代表登录失效。仍有会话时交给启动错误提示，
-          // 否则 login 会再次进入这里，反复跳转到自己。
+          // 网络或菜单初始化失败不代表登录失效。仍有会话时进入可重试页，
+          // 不再让路由初始化一直失败并把整个启动遮罩永久留住。
           if (appAccountStore.isLogin) {
-            throw error
+            return {
+              ...startupRecoveryLocation(to.fullPath),
+              replace: true,
+            }
           }
           return {
             name: 'login',

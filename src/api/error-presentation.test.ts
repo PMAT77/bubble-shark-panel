@@ -16,11 +16,14 @@ it('world and market forms show local errors while other requests, permission he
   let logouts = 0
   let passwordChangeRequired = false
   const account = {
-    isLogin: true, isGuestRole: false, permissions: ['mod:read'], token: 'expired', refreshToken: 'refresh',
+    isLogin: true, isGuestRole: false, permissions: ['mod:read'], token: 'expired', refreshToken: 'refresh', authVersion: 0,
     getPermissions: async () => { permissionRefreshes++ },
     setMustChangePassword: (value: boolean) => { passwordChangeRequired = value },
-    requestLogout: () => { logouts++; account.isLogin = false },
-    applySessionTokens: (tokens: { token: string, refreshToken: string }) => Object.assign(account, tokens),
+    requestLogout: () => { logouts++; account.isLogin = false; account.authVersion++ },
+    applySessionTokens: (tokens: { token: string, refreshToken: string }) => {
+      Object.assign(account, tokens)
+      account.authVersion++
+    },
   }
   globals.faToast = { error: () => notices.push('error'), warning: () => notices.push('warning') }
   globals.useAppAccountStore = () => account
@@ -90,10 +93,10 @@ it('world and market forms show local errors while other requests, permission he
     assert.deepEqual(notices.splice(0), ['error'])
     assert.equal(permissionRefreshes, 2)
 
-    api.defaults.adapter = async (config: { url: string, suppressErrorToast?: boolean, skipAuthRefresh?: boolean }) => {
+    api.defaults.adapter = async (config: { url: string, suppressErrorToast?: boolean, skipAuthRecovery?: boolean, headers?: { Token?: string } }) => {
       const data = config.url.endsWith('token/refresh')
         ? { status: 1, data: { token: 'renewed', refreshToken: 'renewed-refresh' } }
-        : config.skipAuthRefresh ? { status: 1, data: { items: [] } } : { status: 0, code: 'AUTH_UNAUTHORIZED' }
+        : account.token === 'renewed' ? { status: 1, data: { items: [] } } : { status: 0, code: 'AUTH_UNAUTHORIZED' }
       if (!config.url.endsWith('token/refresh')) assert.equal(config.suppressErrorToast, true)
       return { status: 200, statusText: 'OK', headers: {}, config, data }
     }

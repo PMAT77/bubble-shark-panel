@@ -4,6 +4,7 @@ import Login from '@/components/AppAccountForm/login.vue'
 import ResetPassword from '@/components/AppAccountForm/reset-password.vue'
 import ColorScheme from '@/layouts/components/Topbar/Toolbar/ColorScheme/index.vue'
 import { ensureDynamicRoutes, resetEnsureDynamicRoutes } from '@/router/ensure-dynamic-routes'
+import { startupRecoveryLocation } from '@/router/startup-recovery'
 import { FRONTEND_ROUTE_PATHS } from '../../shared/constants/frontend-routes'
 import settingsDefault from '@/settings'
 
@@ -45,6 +46,10 @@ async function handleLogin() {
     await ensureDynamicRoutes(router)
   }
   catch (error) {
+    if (appAccountStore.isLogin) {
+      await router.replace(startupRecoveryLocation(redirect.value))
+      return
+    }
     const message = error instanceof Error && error.message
       ? `无法加载菜单与路由：${error.message}`
       : '无法加载菜单与路由，请稍后重试'

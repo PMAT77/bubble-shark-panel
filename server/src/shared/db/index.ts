@@ -169,6 +169,19 @@ export async function createSessionTokens(
 ): Promise<SessionTokenBundle> {
   const { drizzleDb } = ensureDb()
   const nowMs = Date.now()
+  const { bundle, row } = createSessionTokenBundle(userId, options, nowMs)
+
+  await drizzleDb.insert(authSessions).values(row)
+
+  return bundle
+}
+
+/** 先在内存中生成令牌对，让普通登录与刷新轮换共用同一套 TTL 和落库字段。 */
+function createSessionTokenBundle(
+  userId: string,
+  options: { remember?: boolean, ip?: string, userAgent?: string },
+  nowMs: number,
+) {
   const now = toIsoFromMs(nowMs)
   const accessExpiresInMs = ACCESS_TOKEN_TTL_MS
   const refreshExpiresInMs = options.remember ? REFRESH_TOKEN_REMEMBER_TTL_MS : REFRESH_TOKEN_TTL_MS
@@ -177,28 +190,29 @@ export async function createSessionTokens(
   const accessToken = generateSessionToken('atk')
   const refreshToken = generateSessionToken('rtk')
 
-  await drizzleDb.insert(authSessions).values({
-    token: randomUUID(),
-    tokenHash: hashSessionToken(accessToken),
-    refreshTokenHash: hashSessionToken(refreshToken),
-    userId,
-    createdAt: now,
-    lastSeenAt: now,
-    expiresAt: accessExpiresAt,
-    refreshExpiresAt,
-    rotatedAt: null,
-    lastSeenIp: options.ip ?? null,
-    userAgent: options.userAgent ?? null,
-    revokedAt: null,
-  })
-
   return {
-    accessToken,
-    refreshToken,
-    accessExpiresAt,
-    refreshExpiresAt,
-    accessExpiresInSec: Math.floor(accessExpiresInMs / 1000),
-    refreshExpiresInSec: Math.floor(refreshExpiresInMs / 1000),
+    bundle: {
+      accessToken,
+      refreshToken,
+      accessExpiresAt,
+      refreshExpiresAt,
+      accessExpiresInSec: Math.floor(accessExpiresInMs / 1000),
+      refreshExpiresInSec: Math.floor(refreshExpiresInMs / 1000),
+    },
+    row: {
+      token: randomUUID(),
+      tokenHash: hashSessionToken(accessToken),
+      refreshTokenHash: hashSessionToken(refreshToken),
+      userId,
+      createdAt: now,
+      lastSeenAt: now,
+      expiresAt: accessExpiresAt,
+      refreshExpiresAt,
+      rotatedAt: null,
+      lastSeenIp: options.ip ?? null,
+      userAgent: options.userAgent ?? null,
+      revokedAt: null,
+    },
   }
 }
 
@@ -329,69 +343,90 @@ export async function rotateSessionByRefreshToken(
     userAgent?: string
   } = {},
 ): Promise<{ user: Pick<DbUserRow, 'id' | 'account' | 'email' | 'avatar' | 'must_change_password'>, tokens: SessionTokenBundle } | undefined> {
-  const { drizzleDb } = ensureDb()
+  const { sqliteDb } = ensureDb()
   const nowMs = Date.now()
   const now = toIsoFromMs(nowMs)
   const refreshTokenHash = hashSessionToken(refreshToken)
-  const row = (await drizzleDb
-    .select({
-      sessionToken: authSessions.token,
-      refreshExpiresAt: authSessions.refreshExpiresAt,
-      createdAt: authSessions.createdAt,
-      userId: users.id,
-      account: users.account,
-      email: users.email,
-      avatar: users.avatar,
-      mustChangePassword: users.mustChangePassword,
-    })
-    .from(authSessions)
-    .innerJoin(users, eq(authSessions.userId, users.id))
-    .where(
-      and(
-        eq(authSessions.refreshTokenHash, refreshTokenHash),
-        isNull(authSessions.revokedAt),
-        eq(users.status, 1),
-      ),
+  /**
+   * 刷新令牌是单次凭证：查、占用、签发后继会话必须原子完成。
+   * 这里直接用同步 SQLite 事务，避免异步 Drizzle 代理在 BEGIN 与后续语句之间让出事件循环，
+   * 也避免两个并发刷新都先读到「未吊销」再各自创建一个后继会话。
+   */
+  sqliteDb.exec('BEGIN IMMEDIATE')
+  try {
+    const row = sqliteDb.prepare(`
+      SELECT s.token AS session_token, s.refresh_expires_at, s.created_at,
+        u.id AS user_id, u.account, u.email, u.avatar, u.must_change_password
+      FROM auth_sessions s
+      INNER JOIN users u ON u.id = s.user_id
+      WHERE s.refresh_token_hash = ? AND s.revoked_at IS NULL AND u.status = 1
+      LIMIT 1
+    `).get(refreshTokenHash) as {
+      session_token: string
+      refresh_expires_at: string | null
+      created_at: string
+      user_id: string
+      account: string
+      email: string
+      avatar: string
+      must_change_password: number
+    } | undefined
+
+    if (!row) {
+      sqliteDb.exec('COMMIT')
+      return undefined
+    }
+    if (isExpiredAt(row.refresh_expires_at, nowMs)) {
+      sqliteDb.prepare('UPDATE auth_sessions SET revoked_at = ? WHERE token = ? AND revoked_at IS NULL')
+        .run(now, row.session_token)
+      sqliteDb.exec('COMMIT')
+      return undefined
+    }
+
+    const claimed = sqliteDb.prepare(`
+      UPDATE auth_sessions SET revoked_at = ?, rotated_at = ?
+      WHERE token = ? AND revoked_at IS NULL
+    `).run(now, now, row.session_token)
+    if (Number(claimed.changes) !== 1) {
+      sqliteDb.exec('COMMIT')
+      return undefined
+    }
+
+    const createdAtMs = Date.parse(row.created_at)
+    const refreshExpiresAtMs = row.refresh_expires_at ? Date.parse(row.refresh_expires_at) : Number.NaN
+    const remember = !Number.isNaN(createdAtMs)
+      && !Number.isNaN(refreshExpiresAtMs)
+      && refreshExpiresAtMs - createdAtMs > REFRESH_TOKEN_TTL_MS
+    const { bundle: tokens, row: next } = createSessionTokenBundle(row.user_id, {
+      remember,
+      ip: options.ip,
+      userAgent: options.userAgent,
+    }, nowMs)
+
+    sqliteDb.prepare(`
+      INSERT INTO auth_sessions (
+        token, token_hash, refresh_token_hash, user_id, created_at, last_seen_at,
+        expires_at, refresh_expires_at, rotated_at, last_seen_ip, user_agent, revoked_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      next.token, next.tokenHash, next.refreshTokenHash, next.userId, next.createdAt, next.lastSeenAt,
+      next.expiresAt, next.refreshExpiresAt, next.rotatedAt, next.lastSeenIp, next.userAgent, next.revokedAt,
     )
-    .limit(1))[0]
-
-  if (!row) {
-    return undefined
+    sqliteDb.exec('COMMIT')
+    return {
+      user: {
+        id: row.user_id,
+        account: row.account,
+        email: row.email,
+        avatar: row.avatar,
+        must_change_password: row.must_change_password,
+      },
+      tokens,
+    }
   }
-  if (isExpiredAt(row.refreshExpiresAt, nowMs)) {
-    await revokeSession(refreshToken)
-    return undefined
-  }
-
-  await drizzleDb
-    .update(authSessions)
-    .set({
-      revokedAt: now,
-      rotatedAt: now,
-    })
-    .where(eq(authSessions.token, row.sessionToken))
-
-  const createdAtMs = Date.parse(row.createdAt)
-  const refreshExpiresAtMs = row.refreshExpiresAt ? Date.parse(row.refreshExpiresAt) : Number.NaN
-  const remember = !Number.isNaN(createdAtMs)
-    && !Number.isNaN(refreshExpiresAtMs)
-    && refreshExpiresAtMs - createdAtMs > REFRESH_TOKEN_TTL_MS
-
-  const tokens = await createSessionTokens(row.userId, {
-    remember,
-    ip: options.ip,
-    userAgent: options.userAgent,
-  })
-
-  return {
-    user: {
-      id: row.userId,
-      account: row.account,
-      email: row.email,
-      avatar: row.avatar,
-      must_change_password: row.mustChangePassword,
-    },
-    tokens,
+  catch (error) {
+    sqliteDb.exec('ROLLBACK')
+    throw error
   }
 }
 

@@ -15,13 +15,36 @@ declare module 'axios' {
     retry?: boolean
     retryCount?: number
     fake?: boolean
-    skipAuthRefresh?: boolean
+    /** 登录、找回密码等认证入口自身处理未授权，不自动续期或清除会话。 */
+    skipAuthRecovery?: boolean
+    /** 由请求拦截器写入：请求发出时所属的登录凭据代次。 */
+    authVersionAtSend?: number
+    /** 这条逻辑请求已经自动恢复的次数，达到上限后不再重放。 */
+    authRecoveryAttempts?: number
+    /** 由这条请求的刷新产生，且尚未被证实可用的凭据代次；再次被拒即判定会话失效。 */
+    authFreshVersion?: number
     /** 由调用页面展示错误；认证与权限处理仍然生效。 */
     suppressErrorToast?: boolean
   }
 }
 
-let refreshingAuthPromise: Promise<boolean> | null = null
+const MAX_AUTH_RECOVERY_ATTEMPTS = 2
+const AUTH_NOT_RECOVERED = Symbol('AUTH_NOT_RECOVERED')
+let refreshingAuth: { version: number, promise: Promise<AuthRefreshOutcome> } | null = null
+
+type AuthRefreshOutcome
+  = | { kind: 'rotated' }
+    | { kind: 'rejected' }
+    | { kind: 'superseded' }
+    | { kind: 'unavailable', error: Error }
+
+function createAuthRefreshUnavailableError(cause?: unknown) {
+  const error = new Error('登录续期暂时无法完成，请检查网络后重试。') as Error & { code: string, cause?: unknown }
+  error.name = 'AuthRefreshUnavailableError'
+  error.code = 'AUTH_REFRESH_UNAVAILABLE'
+  if (cause !== undefined) error.cause = cause
+  return error
+}
 
 /** 同文案业务错误 8 秒内只提示一次，避免轮询期间 toast 刷屏 */
 let lastToastMessage = ''
@@ -111,7 +134,11 @@ api.interceptors.request.use(
       if (appAccountStore.isLogin) {
         request.headers.Token = appAccountStore.token
       }
+      else {
+        delete request.headers.Token
+      }
     }
+    request.authVersionAtSend = appAccountStore.authVersion
     // 是否将 POST 请求参数进行字符串化处理
     if (request.method === 'post') {
       // request.data = qs.stringify(request.data, {
@@ -155,14 +182,9 @@ async function handleError(rawError: unknown) {
     }
     return rejectRequest()
   }
-  if (responseData?.code === 'AUTH_UNAUTHORIZED') {
-    if (config?.skipAuthRefresh !== true) {
-      const refreshed = await tryRefreshAuthSession()
-      if (refreshed) {
-        return api({ ...config, skipAuthRefresh: true })
-      }
-    }
-    useAppAccountStore().requestLogout()
+  if (responseData?.code === 'AUTH_UNAUTHORIZED' || error.status === 401) {
+    const recovered = await recoverUnauthorized(config)
+    if (recovered !== AUTH_NOT_RECOVERED) return recovered
     return rejectRequest()
   }
   if (responseData?.code === 'AUTH_FORBIDDEN') {
@@ -174,10 +196,7 @@ async function handleError(rawError: unknown) {
     if (showErrorToast) toastBusinessErrorOnce(responseData.error)
     return rejectRequest()
   }
-  if (error.status === 401) {
-    useAppAccountStore().requestLogout()
-  }
-  else if (showErrorToast) {
+  if (showErrorToast) {
     faToast.error('请求失败', {
       description: error.message,
     })
@@ -185,38 +204,119 @@ async function handleError(rawError: unknown) {
   return rejectRequest()
 }
 
-async function tryRefreshAuthSession(): Promise<boolean> {
-  if (refreshingAuthPromise) {
-    return refreshingAuthPromise
+function getErrorResponseStatus(error: unknown) {
+  if (typeof error !== 'object' || error === null) return undefined
+  const shaped = error as { status?: unknown, response?: { status?: unknown } }
+  if (typeof shaped.response?.status === 'number') return shaped.response.status
+  return typeof shaped.status === 'number' ? shaped.status : undefined
+}
+
+function getApiErrorCode(error: unknown) {
+  if (typeof error !== 'object' || error === null) return undefined
+  if (axios.isAxiosError(error)) {
+    const data = error.response?.data
+    return typeof data === 'object' && data !== null ? (data as { code?: unknown }).code : undefined
   }
-  refreshingAuthPromise = (async () => {
-    const appAccountStore = useAppAccountStore()
-    const refreshToken = appAccountStore.refreshToken?.trim()
-    if (!refreshToken) {
-      return false
-    }
-    try {
-      const res = await api.post('app/account/token/refresh', { refreshToken }, {
-        skipAuthRefresh: true,
-        timeout: 15_000,
-      })
-      appAccountStore.applySessionTokens({
-        token: String(res.data.token ?? ''),
-        refreshToken: String(res.data.refreshToken ?? ''),
-      })
-      return Boolean(res.data.token && res.data.refreshToken)
-    }
-    catch (error) {
-      // 只有服务端确认会话失效（拦截器已清除登录态）才登出。
-      // 刷新令牌请求超时或网络失败时保留会话，让调用方显示可重试错误。
-      if (!appAccountStore.isLogin) return false
-      throw error
-    }
-    finally {
-      refreshingAuthPromise = null
-    }
-  })()
-  return refreshingAuthPromise
+  return (error as { code?: unknown }).code
+}
+
+/** 只有认证服务器明确拒绝刷新凭证才结束会话；断网、超时与 5xx 都只是暂时不可用。 */
+function isRefreshRejected(error: unknown) {
+  return getApiErrorCode(error) === 'AUTH_UNAUTHORIZED' || getErrorResponseStatus(error) === 401
+}
+
+async function requestRefresh(version: number): Promise<AuthRefreshOutcome> {
+  const appAccountStore = useAppAccountStore()
+  const refreshToken = appAccountStore.refreshToken?.trim()
+  if (!refreshToken) return { kind: 'rejected' }
+
+  let res: { data?: { token?: unknown, refreshToken?: unknown } } | undefined
+  try {
+    res = await api.post('app/account/token/refresh', { refreshToken }, {
+      skipAuthRecovery: true,
+      timeout: 15_000,
+    })
+  }
+  catch (error) {
+    if (appAccountStore.authVersion !== version) return { kind: 'superseded' }
+    if (isRefreshRejected(error)) return { kind: 'rejected' }
+    return { kind: 'unavailable', error: createAuthRefreshUnavailableError(error) }
+  }
+
+  // 等待期间用户可能已重新登录或登出；迟到的旧刷新结果不能覆盖新凭据。
+  if (appAccountStore.authVersion !== version) return { kind: 'superseded' }
+  const token = String(res?.data?.token ?? '')
+  const nextRefreshToken = String(res?.data?.refreshToken ?? '')
+  if (!token || !nextRefreshToken) {
+    return { kind: 'unavailable', error: createAuthRefreshUnavailableError() }
+  }
+  appAccountStore.applySessionTokens({ token, refreshToken: nextRefreshToken })
+  return { kind: 'rotated' }
+}
+
+function refreshAuthSession(version: number): Promise<AuthRefreshOutcome> {
+  const appAccountStore = useAppAccountStore()
+  if (appAccountStore.authVersion !== version) return Promise.resolve({ kind: 'superseded' })
+  if (refreshingAuth?.version === version) return refreshingAuth.promise
+
+  const promise = requestRefresh(version).finally(() => {
+    if (refreshingAuth?.promise === promise) refreshingAuth = null
+  })
+  refreshingAuth = { version, promise }
+  return promise
+}
+
+function replayAfterUnauthorized(config: AxiosRequestConfig, attempts: number, freshVersion?: number) {
+  return api({
+    ...config,
+    authRecoveryAttempts: attempts + 1,
+    ...(freshVersion === undefined ? {} : { authFreshVersion: freshVersion }),
+    skipAuthRecovery: false,
+  })
+}
+
+/**
+ * 所有未授权响应都从这里恢复：
+ * - 旧代次请求迟到了：新会话已经存在，直接用当前 token 重放，绝不再刷新；
+ * - 当前代次失效：同一代次的并发 401 共用一次刷新，刷新成功后重放；
+ * - 刚刷新得到的令牌仍被拒绝：不再刷新，把它视为真正失效；
+ * - 刷新被服务端明确拒绝：只清除被拒绝的那一代凭据并转登录；
+ * - 刷新断网/超时：保留会话，抛可重试错误；每次逻辑请求最多恢复两次。
+ */
+async function recoverUnauthorized(config: AxiosRequestConfig | undefined): Promise<unknown | typeof AUTH_NOT_RECOVERED> {
+  if (!config || config.skipAuthRecovery) return AUTH_NOT_RECOVERED
+  const appAccountStore = useAppAccountStore()
+  const attempts = config.authRecoveryAttempts ?? 0
+  if (!appAccountStore.isLogin) {
+    return AUTH_NOT_RECOVERED
+  }
+
+  const failedVersion = config.authVersionAtSend ?? appAccountStore.authVersion
+  if (appAccountStore.authVersion !== failedVersion) {
+    if (attempts >= MAX_AUTH_RECOVERY_ATTEMPTS) return AUTH_NOT_RECOVERED
+    return replayAfterUnauthorized(config, attempts)
+  }
+  if (config.authFreshVersion === failedVersion) {
+    appAccountStore.requestLogout()
+    return AUTH_NOT_RECOVERED
+  }
+  if (attempts >= MAX_AUTH_RECOVERY_ATTEMPTS) return AUTH_NOT_RECOVERED
+
+  const outcome = await refreshAuthSession(failedVersion)
+  if (outcome.kind === 'rotated') {
+    return replayAfterUnauthorized(config, attempts, appAccountStore.authVersion)
+  }
+  if (outcome.kind === 'unavailable') throw outcome.error
+  if (outcome.kind === 'superseded') {
+    return appAccountStore.authVersion !== failedVersion && appAccountStore.isLogin
+      ? replayAfterUnauthorized(config, attempts)
+      : AUTH_NOT_RECOVERED
+  }
+  if (outcome.kind === 'rejected' && appAccountStore.authVersion === failedVersion) {
+    // 多个旧请求可能一起等到了拒绝结果；第一次清除已推进代次，其余请求不会再清一次。
+    appAccountStore.requestLogout()
+  }
+  return AUTH_NOT_RECOVERED
 }
 
 api.interceptors.response.use(
@@ -229,6 +329,11 @@ api.interceptors.response.use(
      */
     if (isBinaryResponse(response.config, response.data)) {
       return response
+    }
+    if (response.data?.code === 'AUTH_UNAUTHORIZED') {
+      const recovered = await recoverUnauthorized(response.config)
+      if (recovered !== AUTH_NOT_RECOVERED) return recovered
+      return Promise.reject(response.data)
     }
     /**
      * 全局拦截请求发送后返回的数据，如果数据有报错则在这做全局的错误提示
@@ -258,7 +363,6 @@ api.interceptors.response.use(
         }
       }
       else {
-        const requestConfig = response.config
         if (response.data.code === 'AUTH_FORCE_PASSWORD_CHANGE') {
           useAppAccountStore().setMustChangePassword(true)
           if (router.currentRoute.value.name !== 'forceChangePassword') {
@@ -266,17 +370,6 @@ api.interceptors.response.use(
           }
           return Promise.reject(response.data)
         }
-        const canRetryAuth = response.data.code === 'AUTH_UNAUTHORIZED' && requestConfig.skipAuthRefresh !== true
-        if (canRetryAuth) {
-          const refreshed = await tryRefreshAuthSession()
-          if (refreshed) {
-            return api({
-              ...requestConfig,
-              skipAuthRefresh: true,
-            })
-          }
-        }
-        useAppAccountStore().requestLogout()
         return Promise.reject(response.data)
       }
       return Promise.resolve(response.data)

@@ -14,7 +14,7 @@ function createBootstrap() {
   }
   let timeout: (() => void) | undefined
   window.setTimeout = (fn, ms) => {
-    assert.equal(ms, 30_000)
+    assert.equal(ms, 45_000)
     timeout = fn
     return 1
   }

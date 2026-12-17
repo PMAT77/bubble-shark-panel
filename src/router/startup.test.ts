@@ -6,7 +6,7 @@ import { it } from 'node:test'
 import { build } from 'esbuild'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
-it('initial navigation completes or rejects once, preserving auth and password-change behavior', async () => {
+it('initial navigation recovers temporary menu failures and preserves auth and password-change behavior', async () => {
   const root = fs.mkdtempSync(path.join(process.cwd(), '.agent-router-'))
   const globals = globalThis as unknown as Record<string, unknown>
   const keys = ['useAppSettingsStore', 'useAppAccountStore', 'useAppRouteStore', 'useAppMenuStore', 'useAppKeepAliveStore', 'useAppAuth', 'faToast', 'document']
@@ -50,7 +50,7 @@ it('initial navigation completes or rejects once, preserving auth and password-c
           permissionCalls++
           if (scenario === 'permissionForcePasswordChange') account.mustChangePassword = true
           if (scenario === 'expiredSession') account.isLogin = false
-          if (scenario === 'permissionFailure' || scenario === 'expiredSession') throw new Error('permission failed')
+          if ((scenario === 'permissionFailure' && permissionCalls === 1) || scenario === 'expiredSession') throw new Error('permission failed')
         },
       }
       const routeStore = {
@@ -59,7 +59,7 @@ it('initial navigation completes or rejects once, preserving auth and password-c
         systemRoutes: [], setCurrentRemoveRoutes: () => {},
         generateRoutesAtBack: async () => {
           menuCalls++
-          if (scenario === 'menuFailure' || scenario === 'permissionForcePasswordChange') throw new Error('menu failed')
+          if ((scenario === 'menuFailure' && menuCalls === 1) || scenario === 'permissionForcePasswordChange') throw new Error('menu failed')
           routeStore.isGenerate = true
         },
       }
@@ -70,27 +70,45 @@ it('initial navigation completes or rejects once, preserving auth and password-c
         routes: [
           { path: '/login', name: 'login', component: {} },
           { path: '/force-change-password', name: 'forceChangePassword', component: {} },
+          { path: '/startup-recovery', name: 'startupRecovery', component: {} },
           { path: '/:all(.*)*', name: 'notFound', component: {} },
         ],
       })
       setupGuards(router)
       const errors: unknown[] = []
       router.onError(error => errors.push(error))
+      await router.push('/detail')
+      await router.isReady()
+      assert.equal(errors.length, 0)
       if (scenario.endsWith('Failure')) {
-        const ready = assert.rejects(router.isReady(), /failed/)
-        await assert.rejects(router.push('/detail'), /failed/)
-        await ready
         assert.equal(account.isLogin, true)
-        assert.equal(router.currentRoute.value.fullPath, '/')
-        assert.equal(errors.length, 1)
-        await assert.rejects(router.push('/login'), /failed/)
-        assert.equal(permissionCalls, 1, 'failure stays latched, without redirecting to login')
+        assert.equal(router.currentRoute.value.name, 'startupRecovery')
+        assert.equal(router.currentRoute.value.query.redirect, '/detail')
+        assert.equal(permissionCalls, 1)
+        assert.equal(menuCalls, scenario === 'menuFailure' ? 1 : 0)
+
+        await router.push('/login')
+        assert.equal(router.currentRoute.value.name, 'startupRecovery')
+        assert.equal(permissionCalls, 1, 'failure stays latched without losing the session')
+
+        resetEnsureDynamicRoutes()
+        await router.replace('/detail')
+        assert.equal(router.currentRoute.value.name, 'detail')
+        assert.equal(permissionCalls, 2)
+        assert.equal(menuCalls, scenario === 'menuFailure' ? 2 : 1)
       }
       else {
-        await router.push('/detail')
-        await router.isReady()
-        assert.equal(errors.length, 0)
-        assert.equal(router.currentRoute.value.name, scenario === 'success' ? 'detail' : scenario === 'expiredSession' ? 'login' : 'forceChangePassword')
+        assert.equal(
+          router.currentRoute.value.name,
+          scenario === 'success'
+            ? 'detail'
+            : scenario === 'expiredSession'
+              ? 'login'
+              : 'forceChangePassword',
+        )
+        if (scenario === 'expiredSession') {
+          assert.equal(router.currentRoute.value.query.redirect, '/detail')
+        }
         assert.equal(permissionCalls, scenario === 'forcePasswordChange' ? 0 : 1)
         assert.equal(menuCalls, scenario === 'success' || scenario === 'permissionForcePasswordChange' ? 1 : 0)
       }

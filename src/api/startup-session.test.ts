@@ -12,9 +12,12 @@ it('startup requests use short timeouts; refresh network errors preserve the ses
   const saved = new Map(['faToast', 'useAppAccountStore'].map(key => [key, globals[key]]))
   let logouts = 0
   const account = {
-    isLogin: true, token: 'expired-token', refreshToken: 'valid-refresh',
-    requestLogout: () => { logouts++; account.isLogin = false },
-    applySessionTokens: (tokens: { token: string, refreshToken: string }) => Object.assign(account, tokens),
+    isLogin: true, token: 'expired-token', refreshToken: 'valid-refresh', authVersion: 0,
+    requestLogout: () => { logouts++; account.isLogin = false; account.authVersion++ },
+    applySessionTokens: (tokens: { token: string, refreshToken: string }) => {
+      Object.assign(account, tokens)
+      account.authVersion++
+    },
   }
   globals.faToast = { error: () => {}, warning: () => {} }
   globals.useAppAccountStore = () => account
@@ -31,7 +34,7 @@ it('startup requests use short timeouts; refresh network errors preserve the ses
     })
     const { api, app } = await import(pathToFileURL(modulePath).href)
     let refreshes = 0
-    api.defaults.adapter = async (config: { url: string, timeout: number, skipAuthRefresh?: boolean }) => {
+    api.defaults.adapter = async (config: { url: string, timeout: number }) => {
       assert.equal(config.timeout, 15_000)
       if (config.url.endsWith('token/refresh')) {
         refreshes++
@@ -39,12 +42,15 @@ it('startup requests use short timeouts; refresh network errors preserve the ses
       }
       return { status: 200, statusText: 'OK', headers: {}, config, data: { status: 0, code: 'AUTH_UNAUTHORIZED', data: {} } }
     }
-    await assert.rejects(app.permission(), /refresh timed out/)
+    await assert.rejects(app.permission(), (failure: Error & { code?: string }) => {
+      assert.equal(failure.code, 'AUTH_REFRESH_UNAVAILABLE')
+      return /登录续期暂时无法完成/.test(failure.message)
+    })
     assert.equal(refreshes, 1)
     assert.equal(logouts, 0)
     assert.equal(account.isLogin, true)
     let protectedRequests = 0
-    api.defaults.adapter = async (config: { url: string, timeout: number, skipAuthRefresh?: boolean }) => {
+    api.defaults.adapter = async (config: { url: string, timeout: number }) => {
       assert.equal(config.timeout, 15_000)
       let data
       if (config.url.endsWith('token/refresh')) {
@@ -53,7 +59,7 @@ it('startup requests use short timeouts; refresh network errors preserve the ses
       }
       else {
         protectedRequests++
-        data = config.skipAuthRefresh ? { status: 1, data: [] } : { status: 0, code: 'AUTH_UNAUTHORIZED', data: {} }
+        data = account.token === 'new-token' ? { status: 1, data: [] } : { status: 0, code: 'AUTH_UNAUTHORIZED', data: {} }
       }
       return { status: 200, statusText: 'OK', headers: {}, config, data }
     }

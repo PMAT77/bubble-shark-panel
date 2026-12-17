@@ -9,7 +9,7 @@
       let state = 'pending'
       let message = ''
       let recoverable = false
-      const timer = window.setTimeout(() => fail('页面加载超时，请检查连接后重新加载。', true), 30000)
+      const timer = window.setTimeout(() => fail('页面加载超时，请检查连接后重新加载。', true), 45000)
 
       function notify() {
         window.dispatchEvent(new Event('bsp:bootstrap'))

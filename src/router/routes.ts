@@ -1,6 +1,7 @@
 import type { RouteRecordMainRaw } from '@fantastic-admin/types'
 import type { RouteRecordRaw } from 'vue-router'
 import pinia from '@/store'
+import { STARTUP_RECOVERY_ROUTE_NAME } from './startup-recovery'
 import { DESKTOP_PATHS, DESKTOP_ROUTE_NAMES } from '@/views/desktop/desktop-routes'
 import { FRONTEND_ROUTE_PATHS } from '../../shared/constants/frontend-routes'
 
@@ -54,6 +55,14 @@ const constantRoutes: RouteRecordRaw[] = [
     component: () => import('@/views/force-change-password.vue'),
     meta: {
       title: '修改初始密码',
+    },
+  },
+  {
+    path: '/startup-recovery',
+    name: STARTUP_RECOVERY_ROUTE_NAME,
+    component: () => import('@/views/startup-recovery.vue'),
+    meta: {
+      title: '暂时无法加载',
     },
   },
   {

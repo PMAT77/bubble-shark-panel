@@ -40,6 +40,8 @@ export const useAppAccountStore = defineStore('appAccount', () => {
   const account = ref(readAccountStorageValue('account'))
   const avatar = ref(readAccountStorageValue('avatar'))
   const email = ref(readAccountStorageValue('email'))
+  /** 每次登录、续期或清除凭据都会推进；请求用它判断迟到的 401 是否还属于当前会话。 */
+  const authVersion = ref(0)
 
   // 权限信息
   const permissions = ref<string[]>([])
@@ -139,6 +141,7 @@ export const useAppAccountStore = defineStore('appAccount', () => {
     mustChangePassword.value = data.mustChangePassword === true
     writeMustChangePasswordFlag(mustChangePassword.value, remember)
     suggestPasswordChangeOnFirstLogin.value = false
+    authVersion.value += 1
   }
 
   function applySessionTokens(payload: {
@@ -153,15 +156,18 @@ export const useAppAccountStore = defineStore('appAccount', () => {
       localStorage.removeItem('refreshToken')
       sessionStorage.removeItem('token')
       sessionStorage.removeItem('refreshToken')
+      authVersion.value += 1
       return
     }
     if (localStorage.getItem('account')) {
       localStorage.setItem('token', payload.token)
       localStorage.setItem('refreshToken', refresh)
+      authVersion.value += 1
       return
     }
     sessionStorage.setItem('token', payload.token)
     sessionStorage.setItem('refreshToken', refresh)
+    authVersion.value += 1
   }
 
   function clearSuggestPasswordChangeOnFirstLogin() {
@@ -183,6 +189,7 @@ export const useAppAccountStore = defineStore('appAccount', () => {
     clearAccountStorage()
     token.value = ''
     refreshToken.value = ''
+    authVersion.value += 1
     router.push({
       name: 'login',
       query: {
@@ -196,6 +203,7 @@ export const useAppAccountStore = defineStore('appAccount', () => {
     clearAccountStorage()
     token.value = ''
     refreshToken.value = ''
+    authVersion.value += 1
     router.push({
       name: 'login',
       query: {
@@ -269,6 +277,7 @@ export const useAppAccountStore = defineStore('appAccount', () => {
   return {
     token,
     refreshToken,
+    authVersion,
     account,
     avatar,
     email,

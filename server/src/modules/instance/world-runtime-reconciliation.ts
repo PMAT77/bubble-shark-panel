@@ -6,7 +6,7 @@ import { getContainerRuntime } from '../../infra/container'
 import { currentStartupTask, getStartupSnapshot, linkStartupWorldProjections, persistStartupTask } from './startup-state'
 import { findRecordedWorldRef } from './world-runtime-state'
 import { cleanupWorldRuntime } from './world-runtime-cleanup'
-import { ensureInstanceContainerLogFollow, findManagedWorldStartupFailure, instanceRuntimeGeneration, isCurrentCavesStartGeneration, isInstanceStopping, isMemoryProtectionInFlight, protectExitedShardOom, runtimeMemoryEpoch, stopInstanceContainer } from './container-lifecycle'
+import { ensureInstanceContainerLogFollow, findManagedWorldRuntimeFatalFailure, instanceRuntimeGeneration, isCurrentCavesStartGeneration, isInstanceStopping, isMemoryProtectionInFlight, protectExitedShardOom, runtimeMemoryEpoch, stopInstanceContainer } from './container-lifecycle'
 import { emitPanelEvent } from '../notify/events'
 
 const reconciling = new Set<string>()
@@ -33,7 +33,7 @@ export async function reconcileManagedWorldRuntime(app: FastifyInstance, instanc
         if (await protectExitedShardOom(app, instance, ref, inspected)) return true
         unknown = true; continue
       }
-      const failure = instance.installPath && world.directory ? findManagedWorldStartupFailure(instance.id, instance.installPath,
+      const failure = instance.installPath && world.directory ? findManagedWorldRuntimeFatalFailure(instance.id, instance.installPath,
         { id, directory: world.directory, displayName: world.displayName }, world.startedAt ?? instance.runtimeStartedAt) : null
       if (!failure && inspected?.running && !inspected.restarting) continue
       const current = await getGameInstanceById(instance.id)

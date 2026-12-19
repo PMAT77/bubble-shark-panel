@@ -511,16 +511,16 @@ it('日志出现 E_INVALID_TOKEN 时快速判定启动失败，不拖到 300s �
   })
   assert.equal(f.task.snapshot.status, 'failed')
   assert.equal(f.task.snapshot.diagnosis?.code, 'DST_CLUSTER_TOKEN_INVALID')
-  assert.equal(f.task.snapshot.diagnosis?.evidenceVersion, 1)
+  assert.equal(f.task.snapshot.diagnosis?.evidenceVersion, 2)
 })
 
 it('日志中的明确拒绝与账号无所有权分别归类，通用启动失败不归咎令牌', async (t) => {
   for (const [sample, code] of [
-    ['Invalid cluster token provided', 'DST_CLUSTER_TOKEN_INVALID'],
-    ['Klei error: ACCOUNT_NOT_OWNED', 'KLEI_ACCOUNT_NOT_OWNED'],
+    ['Your Server Will Not Start\nInvalid cluster token provided', 'DST_CLUSTER_TOKEN_INVALID'],
+    ['Your Server Will Not Start\nKlei error: ACCOUNT_NOT_OWNED', 'KLEI_ACCOUNT_NOT_OWNED'],
     ['Your Server Will Not Start: Account Failed (6)', 'KLEI_LOGIN_FAILED'],
   ] as const) {
-    const f = await fixture(t, `token-${sample.slice(0, 8)}`)
+    const f = await fixture(t, `token-${code}`)
     instanceConsoleLogStore.appendDockerLine(f.instance.id, sample, 'master')
     const reason = findShardStartupFailure(f.instance.id, undefined, f.task.snapshot.startedAt, 'master')
     assert.equal(reason?.code, code)
@@ -530,6 +530,67 @@ it('日志中的明确拒绝与账号无所有权分别归类，通用启动失�
     })
     assert.equal(f.task.snapshot.status, 'failed')
     assert.equal(f.task.snapshot.diagnosis?.code, code)
-    assert.equal(f.task.snapshot.diagnosis?.evidenceVersion, 1)
+    assert.equal(f.task.snapshot.diagnosis?.evidenceVersion, 2)
   }
+})
+
+it('主世界已就绪后，旧登录日志不能再次打断洞穴加载', async (t) => {
+  const f = await fixture(t, 'master-ready-login-evidence-stays-historical')
+  let caveStarted = false
+  await f.run({
+    waitSec: 0.5,
+    startCaves: async () => {
+      caveStarted = true
+      return { ok: true, ref: f.cavesRef, baselineRestarts: 7 }
+    },
+    startupFailure: shard => caveStarted && shard === 'master'
+      ? { code: 'KLEI_LOGIN_NETWORK_FAILURE', message: '主世界的旧登录失败', evidenceVersion: 2 }
+      : null,
+    runtimeFatalFailure: () => null,
+    probe: async (_ref, shard, remoteShardId) => ({
+      worldReady: true,
+      shardId: shard === 'master' ? '1' : 'caves-1',
+      remoteConnected: shard === 'master' && remoteShardId ? true : null,
+    }),
+  })
+  assert.equal(caveStarted, true)
+  assert.equal(f.task.snapshot.status, 'success')
+  assert.equal(f.task.snapshot.caves.state, 'ready')
+  assert.equal(f.cleanup.mock.callCount(), 0)
+})
+
+it('主世界加载阶段不看运行期致命错误，就绪后仍需由运行期检查捕获真正 Lua 错误', async (t) => {
+  const f = await fixture(t, 'runtime-fatal-only-after-ready')
+  const runtimeFatal = t.mock.fn((shard?: string) => shard === 'master'
+    ? { code: 'lua_error', message: '主世界发生 Lua 致命错误', evidenceVersion: 2 } as const
+    : null)
+  let attempts = 0
+  await f.run({
+    waitSec: 0.5,
+    runtimeFatalFailure: runtimeFatal,
+    probe: async () => ({ worldReady: ++attempts > 1, shardId: '1', remoteConnected: null }),
+  })
+  assert.equal(f.task.snapshot.status, 'success')
+  assert.equal(runtimeFatal.mock.callCount(), 0, '主世界加载完成前只采信启动阶段证据')
+
+  const second = await fixture(t, 'runtime-fatal-while-waiting-caves')
+  let caveStarted = false
+  await second.run({
+    waitSec: 0.2,
+    startCaves: async () => {
+      caveStarted = true
+      return { ok: true, ref: second.cavesRef, baselineRestarts: 7 }
+    },
+    startupFailure: () => null,
+    runtimeFatalFailure: shard => caveStarted && shard === 'master'
+      ? { code: 'lua_error', message: '主世界发生 Lua 致命错误', evidenceVersion: 2 }
+      : null,
+    probe: async (_ref, shard, remoteShardId) => shard === 'master'
+      ? { worldReady: true, shardId: '1', remoteConnected: remoteShardId ? true : null }
+      : { worldReady: false, shardId: 'caves-1', remoteConnected: null },
+  })
+  assert.equal(caveStarted, true)
+  assert.equal(second.task.snapshot.status, 'failed')
+  assert.equal(second.task.snapshot.diagnosis?.code, 'lua_error')
+  assert.equal(second.task.snapshot.master.state, 'failed')
 })

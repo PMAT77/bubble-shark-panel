@@ -56,7 +56,9 @@ import { withDstPortOperation } from '../../shared/instance/dst-port-operation'
 import { scheduleWorldSeedProbes } from '../console/world-seed-probe'
 import { syncInstanceModFilesFromDb } from '../mod/mod-file-sync-service'
 import {
+  findManagedWorldRuntimeFatalFailure,
   findManagedWorldStartupFailure,
+  findShardRuntimeFatalFailure,
   findShardStartupFailure,
   queryStartupShard,
   reportLoadedModsAfterStart,
@@ -104,8 +106,10 @@ export {
 export {
   classifyMasterProbe,
   findManagedWorldLuaFailure,
+  findManagedWorldRuntimeFatalFailure,
   findManagedWorldStartupFailure,
   findShardLuaFailure,
+  findShardRuntimeFatalFailure,
   findShardStartupFailure,
   hasMasterReadyMarker,
   isHealthyRuntimeForResurrect,
@@ -575,6 +579,7 @@ export async function startCavesAfterMasterReady(
     waitSec: task.snapshot.settings.shardReadyWaitSec,
     isCancelled: stale,
     startupFailure: shard => findShardStartupFailure(input.instanceId, input.installPath, task.snapshot[shard ?? 'master'].startedAt ?? input.startedAt, shard),
+    runtimeFatalFailure: shard => findShardRuntimeFatalFailure(input.instanceId, input.installPath, task.snapshot[shard ?? 'master'].startedAt ?? input.startedAt, shard),
     probe: (ref, shard, remoteShardId, context) => queryStartupShard(ref, input.instanceId, shard, context.signal, remoteShardId, context.deadline),
     protectOom: async (shard) => {
       const current = await getGameInstanceById(input.instanceId)
@@ -774,6 +779,7 @@ function queueManagedWorldStart(app: FastifyInstance, instance: DbGameInstance, 
       cancelled: () => !isCurrentCavesStartGeneration(instance.id, generation) || memoryProtectionInFlight.has(instance.id),
       probe: (ref, id, remote, context) => queryStartupShard(ref, instance.id, id, context.signal, remote, context.deadline),
       startupFailure: world => findManagedWorldStartupFailure(instance.id, instance.installPath!, world, task.snapshot.worlds?.[world.id]?.startedAt),
+      runtimeFatalFailure: world => findManagedWorldRuntimeFatalFailure(instance.id, instance.installPath!, world, task.snapshot.worlds?.[world.id]?.startedAt),
       protectOom: async (id) => {
         const current = await getGameInstanceById(instance.id)
         if (!current || !isCurrentCavesStartGeneration(instance.id, generation)) return

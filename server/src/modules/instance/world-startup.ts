@@ -38,6 +38,7 @@ export async function runWorldStartup(app: FastifyInstance, input: {
   isCancelled: () => boolean
   probe: (ref: ContainerRef, worldId: string, remoteShardId: string | undefined, context: { signal: AbortSignal, deadline: number }) => Promise<DstStartupProbe | null>
   startupFailure: (worldId: string) => InstanceStartupDiagnosis | null
+  runtimeFatalFailure?: (worldId: string) => InstanceStartupDiagnosis | null
   protectOom?: (worldId: string) => Promise<void>
   onStarted?: (world: WorldDefinition, ref: ContainerRef) => void
   previousReport?: InstanceStartupSnapshot | null
@@ -166,6 +167,9 @@ export async function runWorldStartup(app: FastifyInstance, input: {
       isCancelled: input.isCancelled, worldContext: { primaryId: primary.world.id, secondaryId: secondary?.world.id, complete: false },
       publicLobby: input.publicLobby,
       startupFailure: role => input.startupFailure(role === 'caves' && secondary ? secondary.world.id : primary.world.id),
+      runtimeFatalFailure: input.runtimeFatalFailure
+        ? role => input.runtimeFatalFailure!(role === 'caves' && secondary ? secondary.world.id : primary.world.id)
+        : undefined,
       protectOom: input.protectOom ? role => input.protectOom!(role === 'caves' && secondary ? secondary.world.id : primary.world.id) : undefined,
       probe: (ref, role, remote, context) => input.probe(ref, role === 'caves' && secondary ? secondary.world.id : primary.world.id, remote, context),
       startCaves: secondary ? () => start(secondary) : undefined,

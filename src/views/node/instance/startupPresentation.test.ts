@@ -89,21 +89,25 @@ describe('启动失败分类', () => {
     assert.equal(getCurrentStartupFailure(legacy)?.kind, 'unclassified')
     assert.doesNotMatch(getStartupFailureView(legacy)!.message, /令牌|token/i)
 
-    const verified = failed({ code: 'DST_CLUSTER_TOKEN_INVALID', message: 'Klei 登录请求被拒绝，请检查集群令牌', evidenceVersion: 1 })
+    const versionOne = failed({ code: 'DST_CLUSTER_TOKEN_INVALID', message: '旧版：Klei 集群令牌缺失或无效', evidenceVersion: 1 })
+    assert.equal(getStartupFailureView(versionOne)?.kind, 'unclassified')
+    assert.equal(getStartupFailureView(versionOne)?.message, UNVERIFIED_STARTUP_FAILURE_MESSAGE)
+
+    const verified = failed({ code: 'DST_CLUSTER_TOKEN_INVALID', message: 'Klei 登录请求被拒绝，请检查集群令牌', evidenceVersion: 2 })
     assert.equal(getStartupFailureView(verified)?.kind, 'token_invalid')
     assert.equal(getStartupFailureView(verified)?.badge, '令牌失效')
     assert.equal(getStartupFailureView(verified)?.message, 'Klei 登录请求被拒绝，请检查集群令牌')
   })
 
   it('网络、拥有权和无法归因的登录失败使用各自的文案', () => {
-    const network = failed({ code: 'KLEI_LOGIN_NETWORK_FAILURE', message: '连接 Klei 登录服务器失败：无法解析主机', evidenceVersion: 1 })
+    const network = failed({ code: 'KLEI_LOGIN_NETWORK_FAILURE', message: '连接 Klei 登录服务器失败：无法解析主机', evidenceVersion: 2 })
     assert.deepEqual(
       { kind: getStartupFailureView(network)?.kind, badge: getStartupFailureView(network)?.badge, title: getStartupFailureView(network)?.title },
       { kind: 'login_network', badge: '登录网络异常', title: 'Klei 登录网络异常' },
     )
     assert.match(getStartupFailureView(network)!.message, /连接 Klei 登录服务器失败/)
-    assert.equal(getStartupFailureView(failed({ code: 'KLEI_ACCOUNT_NOT_OWNED', message: 'Klei 账号没有游戏拥有权', evidenceVersion: 1 }))?.kind, 'account_not_owned')
-    assert.equal(getStartupFailureView(failed({ code: 'KLEI_LOGIN_FAILED', message: 'Klei 登录失败，请查看日志', evidenceVersion: 1 }))?.kind, 'login_failed')
+    assert.equal(getStartupFailureView(failed({ code: 'KLEI_ACCOUNT_NOT_OWNED', message: 'Klei 账号没有游戏拥有权', evidenceVersion: 2 }))?.kind, 'account_not_owned')
+    assert.equal(getStartupFailureView(failed({ code: 'KLEI_LOGIN_FAILED', message: 'Klei 登录失败，请查看日志', evidenceVersion: 2 }))?.kind, 'login_failed')
   })
 
   it('非登录分类保持原文，只有旧文本和安装错误不会冒充启动诊断', () => {

@@ -26,6 +26,8 @@ export async function runStartupMonitor(app: FastifyInstance, input: {
   waitSec: number
   isCancelled: () => boolean
   startupFailure: (shard?: Shard) => InstanceStartupDiagnosis | null
+  /** 已就绪分片的日志只允许命中运行期致命错误（目前为 Lua）；登录失败不能停掉已就绪的世界。 */
+  runtimeFatalFailure?: (shard?: Shard) => InstanceStartupDiagnosis | null
   probe: (ref: ContainerRef, shard: Shard, remoteShardId: string | undefined, context: { signal: AbortSignal, deadline: number }) => Promise<DstStartupProbe | null>
   startCaves?: () => Promise<{ ok: true, ref: ContainerRef, baselineRestarts?: number | null } | { ok: false, message: string, ref?: ContainerRef }>
   cleanup: (refs: ContainerRef[]) => Promise<void>
@@ -51,6 +53,9 @@ export async function runStartupMonitor(app: FastifyInstance, input: {
     return state
   }
   const idFor = (shard: Shard) => context ? shard === 'master' ? context.primaryId : context.secondaryId : shard
+  const logFailure = (shard: Shard) => stateFor(shard).state === 'ready'
+    ? input.runtimeFatalFailure?.(shard) ?? null
+    : input.startupFailure(shard)
   const label = (shard: Shard) => context ? task.snapshot.worlds?.[idFor(shard) ?? '']?.displayName ?? '世界' : shard === 'master' ? '主世界' : '洞穴'
   const oomMessage = (shard: Shard, resources: RuntimeResourceSnapshot | null) => `${label(shard)}被内存不足终止${formatMemoryCapHint(resources?.memoryMaxMb)}，请检查分片额度与宿主机余量`
   const signal = task.controller.signal
@@ -244,13 +249,13 @@ export async function runStartupMonitor(app: FastifyInstance, input: {
     }
     while (Date.now() < deadline && !cancelled()) {
       const tick = Date.now()
-      const masterFailure = shard === 'caves' ? input.startupFailure('master') : null
+      const masterFailure = shard === 'caves' ? logFailure('master') : null
       if (masterFailure) {
         stateFor('master').state = 'failed'
         await fail(masterFailure.code, masterFailure.message, masterFailure.message, undefined, undefined, masterFailure.evidenceVersion)
         return false
       }
-      const startupFailure = input.startupFailure(shard)
+      const startupFailure = logFailure(shard)
       if (startupFailure) {
         stateFor(shard).state = 'failed'
         await fail(startupFailure.code, startupFailure.message, startupFailure.message, undefined, undefined, startupFailure.evidenceVersion)

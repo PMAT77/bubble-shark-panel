@@ -90,7 +90,8 @@ function readTailText(filePath: string, maxBytes = 64 * 1024): string | null {
 const INVALID_CLUSTER_TOKEN_EVIDENCE = /\bE_INVALID_TOKEN\b|Invalid cluster token/i
 const ACCOUNT_NOT_OWNED_EVIDENCE = /\bACCOUNT_NOT_OWNED\b/
 const CURL_ERROR_LINE = /\bCURL ERROR\b/i
-const GENERIC_KLEI_LOGIN_FAILURE = /\bAccount Failed \(6\)|Your Server Will Not Start/i
+const KLEI_LOGIN_TERMINAL_EVIDENCE = /Your Server Will Not Start/i
+const KLEI_LOGIN_HOSTNAME = /^login(?:-[a-z0-9]+)?\.kleientertainment\.com$/i
 const ANSI_ESCAPE = /\u001B(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007]*(?:\u0007|\u001B\\))/g
 
 /** 只保留用户排障需要的一行；日志里的令牌、URL 凭据和终端控制符不能进入界面或报告。 */
@@ -106,22 +107,35 @@ function safeFailureLine(raw: string): string {
   return line.length > 240 ? `${line.slice(0, 239)}…` : line
 }
 
-/**
- * 只根据 Klei 登录阶段的实际日志下结论：
- * - 网络故障优先于通用失败，不能把连接失败说成令牌无效；
- * - 只有明确拒绝才判定令牌无效；
- * - Account Failed (6) / Your Server Will Not Start 本身没有失败原因。
- */
-export function classifyKleiLoginFailure(text: string): InstanceStartupDiagnosis | null {
-  const curl = text.split(/\r?\n/).find(line => CURL_ERROR_LINE.test(line))
-  if (curl) {
-    const detail = safeFailureLine(curl)
-    return {
-      code: 'KLEI_LOGIN_NETWORK_FAILURE',
-      message: `连接 Klei 登录服务器失败${detail ? `：${detail}` : ''}。请检查本机网络、代理或防火墙后重试启动，或打开控制台查看原始日志。`,
-      evidenceVersion: INSTANCE_STARTUP_EVIDENCE_VERSION,
-    }
+function curlErrorHostname(line: string): string | null {
+  for (const match of line.matchAll(/\bCURL ERROR:\s*\(([^)]+)\)/gi)) {
+    const hostname = hostnameOf(match[1] as string)
+    if (hostname && KLEI_LOGIN_HOSTNAME.test(hostname)) return hostname
   }
+  for (const match of line.matchAll(/\bhttps?:\/\/[^\s)]+/gi)) {
+    const hostname = hostnameOf(match[0])
+    if (hostname && KLEI_LOGIN_HOSTNAME.test(hostname)) return hostname
+  }
+  return null
+}
+
+function hostnameOf(raw: string): string | null {
+  try {
+    const value = raw.trim()
+    const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `https://${value}`)
+    return url.hostname.replace(/\.$/, '').toLowerCase()
+  }
+  catch {
+    return null
+  }
+}
+
+/**
+ * 只有引擎宣布这次启动不会继续，日志里的登录错误才是一次终止原因。
+ * 普通 CURL 警告可能来自遥测或大厅服务；单纯出现登录主机、令牌文案或账号失败码都不够。
+ */
+export function classifyKleiStartupLoginFailure(text: string): InstanceStartupDiagnosis | null {
+  if (!KLEI_LOGIN_TERMINAL_EVIDENCE.test(text)) return null
   if (INVALID_CLUSTER_TOKEN_EVIDENCE.test(text)) {
     return {
       code: 'DST_CLUSTER_TOKEN_INVALID',
@@ -136,25 +150,33 @@ export function classifyKleiLoginFailure(text: string): InstanceStartupDiagnosis
       evidenceVersion: INSTANCE_STARTUP_EVIDENCE_VERSION,
     }
   }
-  if (GENERIC_KLEI_LOGIN_FAILURE.test(text)) {
+  const curl = text.split(/\r?\n/).reverse().find(line => CURL_ERROR_LINE.test(line) && curlErrorHostname(line) !== null)
+  if (curl) {
+    const detail = safeFailureLine(curl)
     return {
-      code: 'KLEI_LOGIN_FAILED',
-      message: 'Klei 登录失败，日志没有给出具体原因。请打开控制台查看原始日志后重试启动。',
+      code: 'KLEI_LOGIN_NETWORK_FAILURE',
+      message: `连接 Klei 登录服务器失败${detail ? `：${detail}` : ''}。请检查本机网络、代理或防火墙后重试启动，或打开控制台查看原始日志。`,
       evidenceVersion: INSTANCE_STARTUP_EVIDENCE_VERSION,
     }
   }
-  return null
+  return {
+    code: 'KLEI_LOGIN_FAILED',
+    message: 'Klei 登录失败，日志没有给出具体原因。请打开控制台查看原始日志后重试启动。',
+    evidenceVersion: INSTANCE_STARTUP_EVIDENCE_VERSION,
+  }
 }
 
-function parseShardStartupFailure(text: string, shard: 'master' | 'caves'): InstanceStartupDiagnosis | null {
-  const loginFailure = classifyKleiLoginFailure(text)
-  if (loginFailure) return loginFailure
+function parseShardLuaFailure(text: string, shard: 'master' | 'caves'): InstanceStartupDiagnosis | null {
   if (!/LUA ERROR stack traceback:/.test(text)) return null
   const detail = text.split(/\r?\n/).find(line => /\[string .+\]:\d+:/.test(line))?.trim()
   return {
     code: 'lua_error',
     message: `${shard === 'master' ? '主世界' : '洞穴'}分片发生 Lua 致命错误${detail ? `：${detail.slice(0, 500)}` : ''}。请检查 Mod 与存档，完整日志见控制台。`,
   }
+}
+
+function parseShardStartupFailure(text: string, shard: 'master' | 'caves'): InstanceStartupDiagnosis | null {
+  return classifyKleiStartupLoginFailure(text) ?? parseShardLuaFailure(text, shard)
 }
 
 /** 只缓存解析结果；文件未变化时，启动等待与状态对账共用结果，不重复读取大日志。 */
@@ -188,7 +210,7 @@ function readShardLogProbe(
       startedAt,
       fingerprint,
       ready: MASTER_READY_MARKER.test(text),
-      failure: parseShardStartupFailure(text, shard),
+      failure: parseShardLuaFailure(text, shard),
     }
     shardLogProbeCache.set(key, result)
     return result
@@ -221,12 +243,12 @@ export function hasMasterReadyMarker(instanceId: string, installPath?: string, s
   return readShardLogProbe(instanceId, installPath, 'master', startedAt)?.ready ?? false
 }
 
-/** 从本轮日志读取结构化启动失败；普通 prefab 警告不算失败。 */
-export function findShardStartupFailure(
+function findShardLogFailure(
   instanceId: string,
   installPath?: string,
   startedAt?: string | null,
   onlyShard?: 'master' | 'caves',
+  includeLoginFailure = false,
 ): InstanceStartupDiagnosis | null {
   const since = startedAt ? Date.parse(startedAt) : 0
   for (const shard of ['master', 'caves'] as const) {
@@ -234,11 +256,32 @@ export function findShardStartupFailure(
     const lines = instanceConsoleLogStore.listLogs(instanceId, 0, 2000)
       .filter(line => line.stream === 'stdout' && line.shard === shard && (!since || Date.parse(line.at) >= since))
       .map(line => line.text)
-    const failure = parseShardStartupFailure(lines.join('\n'), shard)
+    const text = lines.join('\n')
+    const failure = (includeLoginFailure ? parseShardStartupFailure(text, shard) : parseShardLuaFailure(text, shard))
       ?? (installPath ? readShardLogProbe(instanceId, installPath, shard, startedAt)?.failure : null)
     if (failure) return failure
   }
   return null
+}
+
+/** 从本轮控制台读取结构化启动失败；磁盘日志 tail 不能证明其中登录错误属于本轮。 */
+export function findShardStartupFailure(
+  instanceId: string,
+  installPath?: string,
+  startedAt?: string | null,
+  onlyShard?: 'master' | 'caves',
+): InstanceStartupDiagnosis | null {
+  return findShardLogFailure(instanceId, installPath, startedAt, onlyShard, true)
+}
+
+/** 就绪后或仅需识别 Lua 致命错误时使用；登录、网络和令牌日志不再触发停服。 */
+export function findShardRuntimeFatalFailure(
+  instanceId: string,
+  installPath?: string,
+  startedAt?: string | null,
+  onlyShard?: 'master' | 'caves',
+): InstanceStartupDiagnosis | null {
+  return findShardLogFailure(instanceId, installPath, startedAt, onlyShard)
 }
 
 /** 旧调用方需要单行文案；新诊断链路必须使用保留证据版本的结构化结果。 */
@@ -248,15 +291,40 @@ export function findShardLuaFailure(
   startedAt?: string | null,
   onlyShard?: 'master' | 'caves',
 ): string | null {
-  return findShardStartupFailure(instanceId, installPath, startedAt, onlyShard)?.message ?? null
+  return findShardRuntimeFatalFailure(instanceId, installPath, startedAt, onlyShard)?.message ?? null
 }
 
-function parseWorldStartupFailure(text: string, world: Pick<WorldDefinition, 'displayName'>): InstanceStartupDiagnosis | null {
-  const loginFailure = classifyKleiLoginFailure(text)
-  if (loginFailure) return loginFailure
+function parseWorldLuaFailure(text: string, world: Pick<WorldDefinition, 'displayName'>): InstanceStartupDiagnosis | null {
   return /LUA ERROR stack traceback:/.test(text)
     ? { code: 'lua_error', message: `${world.displayName}发生 Lua 致命错误，请查看控制台并检查 Mod 与存档` }
     : null
+}
+
+function parseWorldStartupFailure(text: string, world: Pick<WorldDefinition, 'displayName'>): InstanceStartupDiagnosis | null {
+  return classifyKleiStartupLoginFailure(text) ?? parseWorldLuaFailure(text, world)
+}
+
+function readManagedWorldLogTail(installPath: string, world: Pick<WorldDefinition, 'id' | 'directory'>, since: number): string {
+  try {
+    const file = path.join(resolveWorldDirectory(installPath, world), 'server_log.txt')
+    if (!since || fs.statSync(file).mtimeMs >= since) return readTailText(file, 64 * 1024) ?? ''
+  }
+  catch { /* 日志文件缺失时仍使用本轮已采集输出。 */ }
+  return ''
+}
+
+function findManagedWorldFailure(
+  instanceId: string,
+  installPath: string,
+  world: Pick<WorldDefinition, 'id' | 'directory' | 'displayName'>,
+  startedAt: string | null | undefined,
+  includeLoginFailure: boolean,
+): InstanceStartupDiagnosis | null {
+  const since = startedAt ? Date.parse(startedAt) : 0
+  const live = instanceConsoleLogStore.listLogs(instanceId).filter(line => line.stream === 'stdout'
+    && (line.worldId ?? line.shard) === world.id && (!since || Date.parse(line.at) >= since)).map(line => line.text).join('\n')
+  const liveFailure = includeLoginFailure ? parseWorldStartupFailure(live, world) : parseWorldLuaFailure(live, world)
+  return liveFailure ?? parseWorldLuaFailure(readManagedWorldLogTail(installPath, world, since), world)
 }
 
 export function findManagedWorldStartupFailure(
@@ -265,16 +333,16 @@ export function findManagedWorldStartupFailure(
   world: Pick<WorldDefinition, 'id' | 'directory' | 'displayName'>,
   startedAt?: string | null,
 ): InstanceStartupDiagnosis | null {
-  const since = startedAt ? Date.parse(startedAt) : 0
-  const live = instanceConsoleLogStore.listLogs(instanceId).filter(line => line.stream === 'stdout'
-    && (line.worldId ?? line.shard) === world.id && (!since || Date.parse(line.at) >= since)).map(line => line.text).join('\n')
-  let text = live
-  try {
-    const file = path.join(resolveWorldDirectory(installPath, world), 'server_log.txt')
-    if (!since || fs.statSync(file).mtimeMs >= since) text += `\n${readTailText(file, 64 * 1024) ?? ''}`
-  }
-  catch { /* 日志文件缺失时仍使用本轮已采集输出。 */ }
-  return parseWorldStartupFailure(text, world)
+  return findManagedWorldFailure(instanceId, installPath, world, startedAt, true)
+}
+
+export function findManagedWorldRuntimeFatalFailure(
+  instanceId: string,
+  installPath: string,
+  world: Pick<WorldDefinition, 'id' | 'directory' | 'displayName'>,
+  startedAt?: string | null,
+): InstanceStartupDiagnosis | null {
+  return findManagedWorldFailure(instanceId, installPath, world, startedAt, false)
 }
 
 export function findManagedWorldLuaFailure(
@@ -283,7 +351,7 @@ export function findManagedWorldLuaFailure(
   world: Pick<WorldDefinition, 'id' | 'directory' | 'displayName'>,
   startedAt?: string | null,
 ): string | null {
-  return findManagedWorldStartupFailure(instanceId, installPath, world, startedAt)?.message ?? null
+  return findManagedWorldRuntimeFatalFailure(instanceId, installPath, world, startedAt)?.message ?? null
 }
 
 /**

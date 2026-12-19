@@ -13,6 +13,8 @@ import {
   bumpCavesStartGeneration,
   ensureContainerRuntimeReady,
   findShardLuaFailure,
+  findShardRuntimeFatalFailure,
+  findShardStartupFailure,
   hasMasterReadyMarker,
   isCurrentCavesStartGeneration,
   isHealthyRuntimeForResurrect,
@@ -274,6 +276,23 @@ describe('hasMasterReadyMarker', () => {
     assert.match(findShardLuaFailure(instanceId, installPath) ?? '', /test.lua/)
     assert.equal(hasMasterReadyMarker(instanceId, installPath), true)
     assert.equal(read.mock.callCount(), 3)
+  })
+
+  it('磁盘日志 tail 不能证明本轮登录失败，只有本轮控制台里的登录日志才可触发启动失败', () => {
+    const instanceId = freshInstanceId()
+    const installPath = createTempDir()
+    const loginFailure = [
+      'Your Server Will Not Start',
+      'CURL ERROR: (login.kleientertainment.com) [28]Operation timed out',
+    ].join('\n')
+    writeShardLog(installPath, loginFailure)
+    assert.equal(findShardStartupFailure(instanceId, installPath, undefined, 'master'), null)
+    assert.equal(findShardLuaFailure(instanceId, installPath, undefined, 'master'), null)
+
+    instanceConsoleLogStore.appendDockerLine(instanceId, loginFailure, 'master')
+    assert.equal(findShardStartupFailure(instanceId, installPath, undefined, 'master')?.code, 'KLEI_LOGIN_NETWORK_FAILURE')
+    assert.equal(findShardRuntimeFatalFailure(instanceId, installPath, undefined, 'master'), null)
+    instanceConsoleLogStore.removeInstance(instanceId)
   })
 
   it('截断与同大小替换日志时丢弃旧的就绪和错误结果', () => {

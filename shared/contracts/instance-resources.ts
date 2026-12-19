@@ -66,12 +66,19 @@ export const memoryProtectionStopSchema = z.object({
 })
 export type MemoryProtectionStop = z.infer<typeof memoryProtectionStopSchema>
 
-/** 证据版本 1：登录类结论仅由当前启动的原始日志直接证实。 */
-export const INSTANCE_STARTUP_EVIDENCE_VERSION = 1 as const
+/**
+ * 证据版本 2 起，登录类结论还要求本轮启动日志出现引擎终止句。
+ * 版本 1 只用于读取历史快照；当前代码产出的诊断一律标记为 2。
+ */
+export const INSTANCE_STARTUP_EVIDENCE_VERSION = 2 as const
+const supportedStartupEvidenceVersionSchema = z.union([
+  z.literal(1),
+  z.literal(INSTANCE_STARTUP_EVIDENCE_VERSION),
+])
 export const instanceStartupDiagnosisSchema = z.object({
   code: z.string(),
   message: z.string(),
-  evidenceVersion: z.literal(INSTANCE_STARTUP_EVIDENCE_VERSION).optional(),
+  evidenceVersion: supportedStartupEvidenceVersionSchema.optional(),
 })
 export type InstanceStartupDiagnosis = z.infer<typeof instanceStartupDiagnosisSchema>
 

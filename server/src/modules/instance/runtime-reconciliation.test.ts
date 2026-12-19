@@ -47,6 +47,35 @@ it('Lua 崩溃但进程存活时停止两个分片并保留错误，后续对账
   assert.equal((await getGameInstanceById(instance.id))?.status, 'error')
 })
 
+it('已就绪实例忽略旧登录日志，但仍会因新的 Lua 致命错误停止', async (t) => {
+  const app = Fastify()
+  const nextApp = Fastify()
+  t.after(() => app.close())
+  t.after(() => nextApp.close())
+  const instance = await createGameInstance({ nodeId: 'local-node', name: 'runtime-login-is-not-fatal', gameCode: '343050', status: 'running' })
+  t.after(() => { instanceConsoleLogStore.removeInstance(instance.id); return deleteGameInstanceById(instance.id) })
+  const startedAt = new Date(Date.now() - 1000).toISOString()
+  await updateGameInstanceRuntime(instance.id, { runtimeStartedAt: startedAt, runtimeReadyAt: startedAt, containerId: 'unit' })
+  const runtime = getContainerRuntime()
+  t.mock.method(runtime, 'findByName', async (name: string) => ({ id: 'unit', name }))
+  t.mock.method(runtime, 'inspect', async () => ({ id: 'unit', name: 'unit', running: true, restarts: 0, uptimeSeconds: 1000 }))
+  t.mock.method(runtime, 'logs', async function* () {})
+  const stop = t.mock.method(runtime, 'stop', async () => {})
+  t.mock.method(runtime, 'remove', async () => {})
+  t.mock.method(runtime, 'removeShardNetwork', async () => {})
+  instanceConsoleLogStore.appendDockerLine(instance.id,
+    'Your Server Will Not Start\nCURL ERROR: (login.kleientertainment.com) [28]Operation timed out', 'master')
+  await reconcileInstanceRuntimeState(app)
+  assert.equal((await getGameInstanceById(instance.id))?.status, 'running')
+  assert.equal(stop.mock.callCount(), 0)
+
+  instanceConsoleLogStore.appendDockerLine(instance.id, 'LUA ERROR stack traceback:', 'master')
+  await reconcileInstanceRuntimeState(nextApp)
+  assert.equal((await getGameInstanceById(instance.id))?.status, 'error')
+  assert.equal((await getGameInstanceById(instance.id))?.lastErrorPhase, 'runtime')
+  assert.equal(stop.mock.callCount(), 2)
+})
+
 it('preserves all running fields on unknown probes, then reconciles confirmed stop and missing units', async (t) => {
   const app = Fastify()
   t.after(() => app.close())

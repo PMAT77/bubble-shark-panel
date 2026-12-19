@@ -614,6 +614,32 @@ it('routes the existing instance stop entry through cleanup for all persisted wo
   assert.equal((await getGameInstanceById(f.instance.id))!.status, 'stopped')
 })
 
+it('多世界主世界就绪后，旧登录日志不会打断后续世界加载', async t => {
+  const f = await fixture(t)
+  const oldStartupFailure = t.mock.fn((worldId: string) => worldId === 'master'
+    && f.task.snapshot.worlds?.['caves']?.state === 'loading'
+    ? { code: 'KLEI_LOGIN_NETWORK_FAILURE', message: '主世界的旧登录失败', evidenceVersion: 2 } as const
+    : null)
+  await f.run({ startupFailure: oldStartupFailure, runtimeFatalFailure: () => null })
+  assert.equal(f.task.snapshot.status, 'success')
+  assert.equal(f.task.snapshot.worlds?.['world-forest']?.state, 'ready')
+  assert.equal(f.events.some(event => event.startsWith('create:')), true)
+})
+
+it('多世界等待后续世界时仍会采纳已就绪主世界的运行期 Lua 故障', async t => {
+  const f = await fixture(t)
+  await f.run({
+    startupFailure: () => null,
+    runtimeFatalFailure: worldId => worldId === 'master'
+      && f.task.snapshot.worlds?.['caves']?.state === 'loading'
+      ? { code: 'lua_error', message: '主世界发生运行期 Lua 错误', evidenceVersion: 2 }
+      : null,
+  })
+  assert.equal(f.task.snapshot.status, 'failed')
+  assert.equal(f.task.snapshot.diagnosis?.code, 'lua_error')
+  assert.equal(f.task.snapshot.worlds?.['master']?.state, 'failed')
+})
+
 it('can stop all recorded worlds even when the on-disk world manifest is damaged', async t => {
   const f = await fixture(t)
   await f.run()

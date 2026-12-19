@@ -236,10 +236,10 @@ describe('WorldGallery.vue', () => {
     getInstanceListMock.mockResolvedValue({
       data: [
         failure('net-1', '登录网络异常服', {
-          code: 'KLEI_LOGIN_NETWORK_FAILURE', message: '连接 Klei 登录服务器失败：无法解析登录主机', evidenceVersion: 1,
+          code: 'KLEI_LOGIN_NETWORK_FAILURE', message: '连接 Klei 登录服务器失败：无法解析登录主机', evidenceVersion: 2,
         }),
         failure('token-1', '令牌被拒服', {
-          code: 'DST_CLUSTER_TOKEN_INVALID', message: 'Klei 登录请求被拒绝，请检查集群令牌', evidenceVersion: 1,
+          code: 'DST_CLUSTER_TOKEN_INVALID', message: 'Klei 登录请求被拒绝，请检查集群令牌', evidenceVersion: 2,
         }),
       ],
     })

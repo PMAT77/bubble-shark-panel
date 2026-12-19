@@ -84,7 +84,7 @@ it('旧登录诊断不展示令牌结论，核实后的登录失败也会盖过�
     runtimeWarning: '旧版令牌无效',
     lastError: '旧版令牌无效',
     startup: startup({
-      diagnosis: { code: 'KLEI_LOGIN_NETWORK_FAILURE', message: '连接 Klei 登录服务器失败：无法解析主机', evidenceVersion: 1 },
+      diagnosis: { code: 'KLEI_LOGIN_NETWORK_FAILURE', message: '连接 Klei 登录服务器失败：无法解析主机', evidenceVersion: 2 },
     }),
   }))
   assert.deepEqual(network, [{ reason: '连接 Klei 登录服务器失败：无法解析主机', world: 'master' }])

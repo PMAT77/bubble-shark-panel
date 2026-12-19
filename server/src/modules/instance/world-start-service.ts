@@ -54,6 +54,7 @@ export async function runPreparedWorldStart(app: FastifyInstance, instance: DbGa
   cancelled: () => boolean
   probe: Parameters<typeof runWorldStartup>[1]['probe']
   startupFailure: (world: WorldDefinition) => InstanceStartupDiagnosis | null
+  runtimeFatalFailure: (world: WorldDefinition) => InstanceStartupDiagnosis | null
   protectOom: (worldId: string) => Promise<void>
   onStarted: (world: WorldDefinition, ref: ContainerRef) => void
 }) {
@@ -142,7 +143,9 @@ export async function runPreparedWorldStart(app: FastifyInstance, instance: DbGa
     }
     await runWorldStartup(app, { task, runtime, plans, modCount: (await listInstanceMods(instance.id)).filter(mod => mod.enabled).length,
       previousReport: instance.lastStartupReport, publicLobby: cluster.networkMode === 'public', isCancelled: hooks.cancelled, probe: hooks.probe,
-      startupFailure: id => hooks.startupFailure(worlds.find(world => world.id === id)!), protectOom: hooks.protectOom, onStarted: hooks.onStarted })
+      startupFailure: id => hooks.startupFailure(worlds.find(world => world.id === id)!),
+      runtimeFatalFailure: id => hooks.runtimeFatalFailure(worlds.find(world => world.id === id)!),
+      protectOom: hooks.protectOom, onStarted: hooks.onStarted })
   }
   catch (error) {
     if (stale()) return

@@ -197,6 +197,12 @@ function registerInstanceRouteHandlers(app: FastifyInstance) {
     },
   })
 
+  let stopScheduledUpdateChecks: (() => void) | undefined
+  app.addHook('onClose', async () => {
+    stopScheduledUpdateChecks?.()
+    stopScheduledUpdateChecks = undefined
+  })
+
   app.addHook('onReady', async () => {
     try {
       await reconcileOrphanedSteamcmdOnPanelReady(app)
@@ -205,6 +211,6 @@ function registerInstanceRouteHandlers(app: FastifyInstance) {
     catch (error) {
       app.log.warn({ error }, '实例运行时对齐跳过（运行时不可用或连接失败）')
     }
-    scheduleInstanceUpdateChecks(app)
+    stopScheduledUpdateChecks = scheduleInstanceUpdateChecks(app)
   })
 }

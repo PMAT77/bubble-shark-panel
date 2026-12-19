@@ -21,18 +21,18 @@ import {
   updateGameInstanceRuntime,
 } from '../../shared/db/index'
 import { getDefaultPanelSettings } from '../system/defaults'
-import { resolveRuntimeStatus } from '../../infra/runtime'
+import { resolveUpdateQueryReadiness } from '../../infra/runtime'
 import {
   checkGameUpdateAvailable,
   clearRemoteBuildCache,
   fetchRemoteAppInfo,
 } from '../../shared/steam-update/build-id'
+import { createSerialTaskQueue } from './update-check-coordinator'
+import { createInstanceUpdateCheckScheduler } from './update-scheduler'
 
-export const UPDATE_CHECK_STALE_MS = 60 * 60 * 1000
-const PERIODIC_UPDATE_CHECK_MS = 6 * 60 * 60 * 1000
 const LOCAL_NODE_ID = 'local-node'
 
-let backgroundCheckRunning = false
+const instanceUpdateCheckQueue = createSerialTaskQueue()
 
 export type InstanceCheckUpdatesResponse = InstanceCheckUpdatesPayload
 export type InstanceUpdateCheckJobStatus = InstanceUpdateCheckJobPayload
@@ -83,19 +83,21 @@ export function enqueueInstanceUpdateCheck(input: {
 
   updateCheckJobInFlight = (async () => {
     try {
-      if (input.validateRuntime) {
-        const runtimeReady = await input.validateRuntime()
-        if (!runtimeReady.ok) {
-          updateCheckJobStatus.error = runtimeReady.message ?? '游戏运行时未就绪，无法检查更新'
-          return
+      await instanceUpdateCheckQueue.run(async () => {
+        if (input.validateRuntime) {
+          const runtimeReady = await input.validateRuntime()
+          if (!runtimeReady.ok) {
+            updateCheckJobStatus.error = runtimeReady.message ?? '游戏运行时未就绪，无法检查更新'
+            return
+          }
         }
-      }
-      const result = await checkInstancesForUpdates({
-        steamcmdCommand: input.steamcmdCommand,
-        instanceIds: input.instanceIds,
-        force: input.force ?? false,
+        const result = await checkInstancesForUpdates({
+          steamcmdCommand: input.steamcmdCommand,
+          instanceIds: input.instanceIds,
+          force: input.force ?? false,
+        })
+        updateCheckJobStatus.result = result
       })
-      updateCheckJobStatus.result = result
     }
     catch (error) {
       updateCheckJobStatus.error = error instanceof Error ? error.message : String(error)
@@ -108,17 +110,6 @@ export function enqueueInstanceUpdateCheck(input: {
   })()
 
   return getInstanceUpdateCheckJobStatus()
-}
-
-export function isUpdateCheckStale(instance: Pick<DbGameInstance, 'updateCheckedAt'>): boolean {
-  if (!instance.updateCheckedAt) {
-    return true
-  }
-  const checkedAt = Date.parse(instance.updateCheckedAt)
-  if (!Number.isFinite(checkedAt)) {
-    return true
-  }
-  return Date.now() - checkedAt > UPDATE_CHECK_STALE_MS
 }
 
 export function canCheckInstanceUpdate(
@@ -295,63 +286,33 @@ export async function checkInstancesForUpdates(input: {
   }
 }
 
-export async function refreshStaleInstanceUpdateChecks(
-  app: FastifyInstance,
-  instances: DbGameInstance[],
-  steamcmdCommand: string,
-) {
-  if (backgroundCheckRunning) {
-    return
-  }
-  const stale = instances.filter(item => canCheckInstanceUpdate(item) && isUpdateCheckStale(item))
-  if (stale.length === 0) {
-    return
-  }
-  backgroundCheckRunning = true
-  try {
-    for (const instance of stale.slice(0, 8)) {
-      try {
-        await refreshInstanceUpdateStatus(instance, { steamcmdCommand })
-      }
-      catch (error) {
-        app.log.warn({
-          instanceId: instance.id,
-          err: error,
-        }, '后台检查实例更新失败')
-      }
-    }
-  }
-  finally {
-    backgroundCheckRunning = false
-  }
-}
-
-export function scheduleInstanceUpdateChecks(app: FastifyInstance) {
+export function scheduleInstanceUpdateChecks(app: FastifyInstance): () => void {
   if (readBrandEnv('BSP_UNIT_TEST') === '1') {
-    return
+    return () => {}
   }
-  const run = async () => {
-    try {
-      if ((await resolveRuntimeStatus()) !== 'running') {
-        app.log.debug('游戏运行时未运行，跳过定时游戏服务端更新检查')
-        return
+  const scheduler = createInstanceUpdateCheckScheduler({
+    checkReadiness: resolveUpdateQueryReadiness,
+    runCheck: () => instanceUpdateCheckQueue.run(async () => {
+      const instances = await listGameInstances()
+      const instanceIds = instances.filter(canCheckInstanceUpdate).map(instance => instance.id)
+      if (instanceIds.length === 0) {
+        return { checked: 0, updateAvailableCount: 0 }
       }
       const steamcmdCommand = await resolveSteamcmdCommandForUpdateCheck()
-      const instances = await listGameInstances()
-      await checkInstancesForUpdates({
+      const result = await checkInstancesForUpdates({
         steamcmdCommand,
+        instanceIds,
         force: false,
       })
-      app.log.debug({
-        checked: instances.length,
-      }, '定时检查游戏服务端更新完成')
-    }
-    catch (error) {
-      app.log.warn({ err: error }, '定时检查游戏服务端更新失败')
-    }
-  }
-  setTimeout(() => void run(), 30_000)
-  setInterval(() => void run(), PERIODIC_UPDATE_CHECK_MS)
+      return {
+        checked: result.items.length,
+        updateAvailableCount: result.updateAvailableCount,
+      }
+    }),
+    log: app.log,
+  })
+  scheduler.start()
+  return () => scheduler.stop()
 }
 
 export async function refreshInstanceUpdateStatusAfterSeed(

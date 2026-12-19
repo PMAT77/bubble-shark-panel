@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { runSteamcmdAppInfoInContainer } from '../../infra/container'
-import { resolveRuntimeStatus } from '../../infra/runtime'
+import { resolveUpdateQueryReadiness } from '../../infra/runtime'
 import { diagnoseDstInstallReadiness } from '../../infra/game-adapter/dst/install-readiness'
 import { parseKeyValuesRoot, parsePublicAppInfo, readKeyValues, type PublicAppInfo } from './app-info'
 import { resolveSteamPlatform, type SteamPlatform } from '../config/steam-platform'
@@ -82,9 +82,10 @@ export async function fetchRemoteAppInfo(
     if ((remoteBuildGenerations.get(normalizedAppId) ?? 0) === generation) remoteBuildCache.delete(normalizedAppId)
   }
   const task = (async () => {
-    if ((await resolveRuntimeStatus()) !== 'running') {
+    const readiness = await resolveUpdateQueryReadiness()
+    if (!readiness.ready) {
       discardCache()
-      return { info: null, error: '游戏运行时未就绪，无法查询 Steam 版本' }
+      return { info: null, error: readiness.message }
     }
     const result = await runSteamcmdAppInfoInContainer(normalizedAppId)
     if (!result.ok) {

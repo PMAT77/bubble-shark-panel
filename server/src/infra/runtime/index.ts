@@ -13,6 +13,7 @@ const RUNTIME_PROBE_TIMEOUT_MS = 5_000
 
 export type RuntimeMode = ServerConfig['runtimeMode']
 export type RuntimeStatus = 'running' | 'stopped'
+export type UpdateQueryReadiness = { ready: true } | { ready: false, message: string }
 
 let nativeStatusCache: { value: RuntimeStatus, expiresAt: number } | undefined
 let nativeStatusInFlight: Promise<RuntimeStatus> | undefined
@@ -78,6 +79,20 @@ export async function resolveRuntimeStatus(force = false): Promise<RuntimeStatus
     scheduleNativeStatusRefresh(true)
   }
   return nativeStatusInFlight!
+}
+
+/**
+ * SteamCMD 版本查询只需要容器运行时可用（Docker）；其余模式由直接进程 runner
+ * 检查并准备 SteamCMD。不能把 native 的 systemd user 探测结果当作版本查询前提。
+ */
+export async function resolveUpdateQueryReadiness(): Promise<UpdateQueryReadiness> {
+  if (getRuntimeMode() !== 'docker') {
+    return { ready: true }
+  }
+  if (await resolveDockerStatus() !== 'running') {
+    return { ready: false, message: 'Docker 运行时未就绪，无法查询 Steam 版本' }
+  }
+  return { ready: true }
 }
 
 export function getCachedRuntimeStatus(): RuntimeStatus {

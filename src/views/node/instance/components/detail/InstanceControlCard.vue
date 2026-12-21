@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import type { InstanceItem } from '@/api/modules/instance'
-import { NButton, NCard, NDropdown, NModal, NStatistic, NSwitch, useMessage } from 'naive-ui'
+import { NAlert, NButton, NCard, NDropdown, NModal, NStatistic, NSwitch, useMessage } from 'naive-ui'
 import type { DropdownOption } from 'naive-ui'
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
-import { routeToInstanceConsole } from '@/navigation/game-routes'
+import { routeToDstRoomSettings, routeToInstanceConsole } from '@/navigation/game-routes'
 import { isInstanceDetailRouteName } from '@/views/desktop/desktop-routes'
 import { statusBadgeClass } from '@/constants/statusDictionary'
 import {
@@ -26,7 +26,7 @@ import apiSystem from '@/api/modules/system'
 import { canRetryInstanceInstall, resolveInstanceUpdateState, buildInstanceUpdateCheckNotice, INSTANCE_VERSION_UNKNOWN_NOTICE } from '../../instanceUpdatePresentation'
 import { waitForInstanceUpdateCheckJob } from '../../composables/instanceUpdateCheckJob'
 import { formatDateTime } from '../../utils'
-import { isStartupActive, startupDiagnosisMessage } from '../../startupPresentation'
+import { getCurrentStartupFailure, isStartupActive, startupDiagnosisMessage } from '../../startupPresentation'
 import { useInstanceAnomalyNotice } from '../../composables/useInstanceAnomalyNotice'
 import { instanceAnomalyText } from '../../instanceAnomalies'
 
@@ -150,6 +150,15 @@ async function checkUpdates() {
   finally { updateCheckLoading.value = false }
 }
 
+const currentFailure = computed(() => props.instance ? getCurrentStartupFailure(props.instance) : null)
+const hasInstanceInlineFailure = computed(() => currentFailure.value?.scope === 'instance')
+const hasExtraAnomalies = computed(() => {
+  if (!anomalies.value.length) return false
+  if (props.instance?.updateCheckError?.trim()) return true
+  if (currentFailure.value) return anomalies.value.length > 1
+  return true
+})
+
 const metrics = computed(() => (props.instance ? getMetricsForInstance(props.instance.id) : null))
 
 const uptimeSeconds = computed(() => {
@@ -169,7 +178,7 @@ function canStart() {
   }
   return !actionRunning.value
     && !isStartupActive(props.instance.startup)
-    && (props.instance.status !== 'running' || (props.instance.startup?.master.state === 'ready' && ['failed', 'stopped'].includes(props.instance.startup.caves.state)))
+    && props.instance.status !== 'running'
     && props.instance.status !== 'pending_install'
     && props.instance.status !== 'installing'
 }
@@ -216,6 +225,12 @@ function requestDangerous(action: 'stop' | 'cancel_install' | 'restart' | 'delet
 function goConsole() {
   if (props.instance) {
     router.push(routeToInstanceConsole(props.instance.id))
+  }
+}
+
+function goRoomSettings() {
+  if (props.instance) {
+    router.push(routeToDstRoomSettings(props.instance.id))
   }
 }
 
@@ -273,7 +288,7 @@ async function toggleAutoStart(nextValue: boolean) {
         >
           {{ state.label }}
         </span>
-        <NButton v-if="anomalies.length" size="tiny" quaternary @click="showDetails">异常详情</NButton>
+        <NButton v-if="hasExtraAnomalies" size="tiny" quaternary @click="showDetails">异常详情</NButton>
         <span v-if="updateState === 'available'" class="text-xs text-amber-600 dark:text-amber-400">
           服务端需要更新
         </span>
@@ -291,6 +306,36 @@ async function toggleAutoStart(nextValue: boolean) {
           {{ readiness.label }}
         </span>
       </div>
+
+      <NAlert
+        v-if="hasInstanceInlineFailure && currentFailure"
+        :type="currentFailure.tone === 'error' ? 'error' : 'warning'"
+        class="mb-4"
+        data-testid="instance-inline-failure"
+      >
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div class="min-w-0 space-y-1">
+            <div class="text-sm font-medium">{{ currentFailure.title }}</div>
+            <p class="m-0 text-xs opacity-90 break-words">{{ currentFailure.message }}</p>
+          </div>
+          <NButton
+            v-if="currentFailure.kind === 'token_invalid' && hasPermission('room:write')"
+            size="tiny"
+            type="warning"
+            @click="goRoomSettings"
+          >
+            前往房间设置
+          </NButton>
+          <NButton
+            v-else-if="hasPermission('instance.console:read')"
+            size="tiny"
+            secondary
+            @click="goConsole"
+          >
+            查看控制台
+          </NButton>
+        </div>
+      </NAlert>
 
       <div class="instance-resource-grid mb-4">
         <NStatistic label="CPU（单核）">

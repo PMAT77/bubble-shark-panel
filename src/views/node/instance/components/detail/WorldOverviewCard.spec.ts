@@ -232,4 +232,41 @@ describe('WorldOverviewCard.vue', () => {
     expect(wrapper.text()).toContain('洞穴尚未准备好')
     expect(wrapper.text()).toContain('准备洞穴')
   })
+
+  it('洞穴启动失败时在分片卡片内直接展示原因并将按钮文案改为重试启动', async () => {
+    const failedInstance = {
+      ...(sampleInstance as Record<string, unknown>),
+      status: 'running',
+      runtimeReadyAt: '2026-12-07T00:01:00.000Z',
+      startup: {
+        taskId: 't-caves',
+        status: 'failed',
+        phase: 'failed',
+        elapsedSeconds: 300,
+        remainingSeconds: null,
+        master: { state: 'ready', memoryPeakMb: null },
+        caves: { state: 'failed', memoryPeakMb: null, diagnosis: { code: 'shard_connect_timeout', message: '洞穴未能在等待期限内连接主世界' } },
+        diagnosis: { code: 'shard_connect_timeout', message: '洞穴未能在等待期限内连接主世界' },
+      },
+    } as never
+    const wrapper = mount(WorldOverviewCard, {
+      props: {
+        instance: failedInstance,
+        overview: {
+          source: 'legacy',
+          data: {
+            clusterShardEnabled: true,
+            shards: [
+              { id: 'master', isMaster: true, configured: true, containerStatus: 'running', serverPort: 10999, worldgenPreset: 'SURVIVAL_TOGETHER', worldGenerated: true },
+              { id: 'caves', isMaster: false, configured: true, containerStatus: 'stopped', serverPort: 11000, worldgenPreset: 'DST_CAVE', worldGenerated: true },
+            ],
+          },
+        } as never,
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('洞穴未能在等待期限内连接主世界')
+    expect(wrapper.text()).toContain('重试启动')
+  })
 })

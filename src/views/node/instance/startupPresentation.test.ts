@@ -7,6 +7,7 @@ import {
   getCurrentStartupFailure,
   getStartupFailureView,
   isInstanceWorldReady,
+  isPrimaryWorldReady,
   shouldPollStartup,
   startupDiagnosisMessage,
   startupFailureTitle,
@@ -47,16 +48,38 @@ describe('完整启动展示', () => {
     const instance = { status: 'running' as const, runtimeReadyAt: current.startedAt, startup: current }
     assert.equal(startupPhaseLabel(current), '第二地上加载中')
     assert.equal(isInstanceWorldReady(instance), false)
+    assert.equal(isPrimaryWorldReady(instance), true)
     current.phase = 'connecting'
     assert.equal(startupPhaseLabel(current), '验证第二地上连接')
     current.status = 'success'; current.phase = 'ready'; current.worlds!['world-forest']!.state = 'ready'
     assert.equal(startupPhaseLabel(current), '全部世界已就绪')
     assert.equal(isInstanceWorldReady(instance), true)
+    assert.equal(isPrimaryWorldReady(instance), true)
   })
   it('洞穴失败继续查询主世界，并明确显示局部失败；单独主世界不显示全部就绪', () => {
-    const partial = snapshot({ status: 'failed', phase: 'failed', caves: { state: 'failed', memoryPeakMb: 1536 } })
+    const partial = snapshot({ status: 'failed', phase: 'failed', caves: { state: 'failed', memoryPeakMb: 1536 }, diagnosis: { code: 'shard_connect_timeout', message: '洞穴未连接主世界' } })
     assert.equal(startupPhaseLabel(partial), '主世界运行中 · 洞穴启动失败')
     assert.equal(isInstanceWorldReady({ status: 'running', runtimeReadyAt: partial.startedAt, startup: partial }), true)
+    const partialView = getCurrentStartupFailure({ status: 'running', lastError: '洞穴启动失败', lastErrorPhase: 'runtime', startup: partial })
+    assert.equal(partialView?.scope, 'partial_world')
+    assert.equal(partialView?.tone, 'warning')
+    assert.equal(partialView?.badge, '洞穴异常')
+    assert.equal(partialView?.message, '洞穴未连接主世界')
+    const managedPartial = snapshot({
+      status: 'failed',
+      phase: 'failed',
+      activeWorldId: 'forest-two',
+      worlds: {
+        master: { displayName: '主世界', role: 'master', kind: 'surface', enabled: true, state: 'ready', memoryPeakMb: null },
+        'forest-two': { displayName: '地上2', role: 'secondary', kind: 'surface', enabled: true, state: 'failed', memoryPeakMb: null },
+      },
+      diagnosis: { code: 'shard_connect_timeout', message: '地上2未连接主世界' },
+    })
+    assert.equal(isPrimaryWorldReady({ status: 'running', runtimeReadyAt: managedPartial.startedAt, startup: managedPartial }), true)
+    const managedView = getCurrentStartupFailure({ status: 'running', lastError: '地上2启动失败', lastErrorPhase: 'runtime', startup: managedPartial })
+    assert.equal(managedView?.scope, 'partial_world')
+    assert.equal(managedView?.badge, '部分世界异常')
+    assert.equal(managedView?.tone, 'warning')
     assert.equal(startupPhaseLabel(snapshot({ target: 'master', status: 'success', phase: 'ready', caves: { state: 'stopped', memoryPeakMb: null } })), '主世界已就绪')
   })
   it('主世界ready不能遮盖洞穴加载或互联等待', () => {

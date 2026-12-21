@@ -223,9 +223,9 @@ function goMods() {
           </NStatistic>
           <NStatistic label="洞穴">
             <NSkeleton v-if="showClusterSkeleton" text :sharp="false" class="!w-14 !h-6 rounded" aria-hidden="true" />
-            <NTag v-else size="small" :bordered="false" :type="cavesText === '已开启' ? 'success' : 'default'">
+            <span v-else :class="canViewRoom && cavesText === '已开启' ? '' : 'text-muted-foreground'">
               {{ canViewRoom ? cavesText : '—' }}
-            </NTag>
+            </span>
           </NStatistic>
         </div>
       </div>

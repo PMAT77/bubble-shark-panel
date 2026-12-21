@@ -9,7 +9,7 @@ import { computed, onMounted, ref } from 'vue'
 import { routeToDstWorldSettings } from '@/navigation/game-routes'
 import { resolveShardDisplayStatus, statusTagType } from '@/constants/statusDictionary'
 import { dstSeasonLabel } from '../../instanceCommandShortcuts'
-import { isInstanceWorldReady, isStartupActive, startupDiagnosisMessage } from '../../startupPresentation'
+import { isPrimaryWorldReady, isStartupActive, startupDiagnosisMessage } from '../../startupPresentation'
 import { trackStartupAccepted } from '../../composables/useInstanceStartup'
 
 /** 世界运行时状态（P1：指令注入查询，实例未运行时 available=false） */
@@ -59,7 +59,7 @@ const legacyShards = computed(() => props.overview?.source === 'legacy' ? props.
 const cavesShard = computed(() => legacyShards.value?.shards.find(shard => shard.id === 'caves') ?? null)
 
 const cavesEnabled = computed(() => legacyShards.value?.clusterShardEnabled === true)
-const masterReady = computed(() => !!props.instance && isInstanceWorldReady(props.instance))
+const masterReady = computed(() => !!props.instance && isPrimaryWorldReady(props.instance))
 
 function startDisabled(shard: ShardId) {
   const instance = props.instance
@@ -220,11 +220,12 @@ function goWorldSettings() {
               <NTag size="small" :bordered="false" :type="statusTagType(view.tone)" :title="view.diagnosis">
                 {{ view.label }}
               </NTag>
-              <NButton v-if="view.legacyId && hasPermission('instance:lifecycle')" size="tiny" secondary
+              <NButton v-if="view.legacyId && hasPermission('instance:lifecycle')" size="tiny"
+                :type="view.legacyId === 'caves' && view.tone === 'error' ? 'warning' : 'default'" secondary
                 :loading="startingShard === view.legacyId" :disabled="startDisabled(view.legacyId)"
                 :title="view.legacyId === 'caves' && !masterReady ? '请先启动主世界并等待就绪' : undefined"
                 @click="startShard(view.legacyId)">
-                启动{{ view.name }}
+                {{ view.legacyId === 'caves' && view.tone === 'error' ? '重试启动' : `启动${view.name}` }}
               </NButton>
             </div>
           </div>
@@ -242,6 +243,14 @@ function goWorldSettings() {
               <dd>{{ view.world.serverPort ?? '—' }}</dd>
             </div>
           </dl>
+          <p
+            v-if="view.diagnosis"
+            class="mt-2 rounded px-2.5 py-1.5 text-xs break-words"
+            :class="view.tone === 'error' ? 'bg-red-500/10 text-red-600 dark:text-red-300' : 'bg-amber-500/10 text-amber-700 dark:text-amber-300'"
+            :title="view.diagnosis"
+          >
+            {{ view.diagnosis }}
+          </p>
         </div>
       </div>
 

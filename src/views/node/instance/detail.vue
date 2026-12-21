@@ -12,7 +12,7 @@ import { computed, inject, onActivated, onBeforeUnmount, onDeactivated, onMounte
 import { routeToNodeInstance } from '@/navigation/game-routes'
 import { DESKTOP_WORKBENCH_INSTANCES_KEY } from '@/views/desktop/desktop-preferences'
 import { isDesktopRouteName, isInstanceDetailRouteName } from '@/views/desktop/desktop-routes'
-import { isInstanceWorldReady } from './startupPresentation'
+import { isPrimaryWorldReady } from './startupPresentation'
 import { useInstanceStartup } from './composables/useInstanceStartup'
 import { planInstanceDetailRequests } from './detailRequestPermissions'
 import CommandCenterCard from './components/detail/CommandCenterCard.vue'
@@ -156,8 +156,8 @@ async function loadWorldStateForOverview(
 ) {
   const primary = overview?.source === 'manifest' ? overview.data.worlds.find(world => world.role === 'master') : undefined
   const primaryReady = primary
-    ? primary.containerStatus === 'running' && (target.startup?.worlds?.[primary.id]?.state === 'ready' || isInstanceWorldReady(target))
-    : overview?.source === 'legacy' && isInstanceWorldReady(target)
+    ? primary.containerStatus === 'running' && (target.startup?.worlds?.[primary.id]?.state === 'ready' || isPrimaryWorldReady(target))
+    : overview?.source === 'legacy' && isPrimaryWorldReady(target)
   if (!allowWorldState || !primaryReady) {
     if (seq === loadSeq && targetId === instanceId.value) {
       worldState.value = null
@@ -472,7 +472,9 @@ watch(activeTab, (tab) => {
 watch(
   () => {
     const seed = findDesktopSeedInstance(instanceId.value)
-    return seed ? `${seed.id}:${seed.status}:${seed.runtimeReadyAt ?? ''}:${seed.updateCheckedAt ?? ''}` : ''
+    return seed
+      ? `${seed.id}:${seed.status}:${seed.runtimeReadyAt ?? ''}:${seed.updateCheckedAt ?? ''}:${seed.updateCheckError ?? ''}:${seed.startup?.taskId ?? ''}:${seed.startup?.status ?? ''}:${seed.startup?.phase ?? ''}:${seed.startup?.updatedAt ?? ''}`
+      : ''
   },
   (nextKey, prevKey) => {
     if (!nextKey || !prevKey || nextKey === prevKey || !ownsCurrentPage()) {

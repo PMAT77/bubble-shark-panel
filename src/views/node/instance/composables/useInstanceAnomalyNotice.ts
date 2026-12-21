@@ -2,6 +2,7 @@ import type { InstanceItem } from '@/api/modules/instance'
 import type { NotificationReactive } from 'naive-ui'
 import { NButton, useNotification } from 'naive-ui'
 import { computed, h, onBeforeUnmount, ref, watch, type Ref } from 'vue'
+import { isPartialWorldStartupFailure } from '../startupPresentation'
 import { collectInstanceAnomalies, createInstanceAnomalyTracker } from '../instanceAnomalies'
 
 // 与启动 swap 提示一样，按浏览器标签页记住已提示的异常。
@@ -47,7 +48,7 @@ export function useInstanceAnomalyNotice(instance: Readonly<Ref<InstanceItem | n
       action: () => h(NButton, { size: 'small', quaternary: true, onClick: showDetails }, () => '查看详情'),
       onAfterLeave: () => { if (notice === nextNotice) notice = null },
     }
-    const nextNotice = item.status === 'error' || item.startup?.status === 'failed' || item.lastError
+    const nextNotice = !isPartialWorldStartupFailure(item) && (item.status === 'error' || item.startup?.status === 'failed' || item.lastError)
       ? notification.error(options) : notification.warning(options)
     notice = nextNotice
   }, { immediate: true, flush: 'post' })

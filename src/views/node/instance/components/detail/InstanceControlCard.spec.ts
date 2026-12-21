@@ -90,10 +90,10 @@ const sampleInstance = {
   updateAvailable: false,
 } as never
 
-function mountCard() {
+function mountCard(instance: unknown = sampleInstance) {
   return mount(InstanceControlCard, {
     props: {
-      instance: sampleInstance,
+      instance: instance as never,
     },
     global: {
       stubs: {
@@ -154,5 +154,58 @@ describe('InstanceControlCard', () => {
 
     expect(wrapper.text()).toContain('启动')
     expect(wrapper.text()).toContain('随面板自启')
+  })
+
+  it('主世界运行中仅洞穴/从世界失败时禁用「启动」按钮且不渲染重复整服红横幅', async () => {
+    getRuntimeMetaMock.mockResolvedValue({ data: { runtimeMode: 'desktop', runtimeStatus: 'running' } })
+    const partial = {
+      ...(sampleInstance as Record<string, unknown>),
+      status: 'running',
+      runtimeReadyAt: '2026-12-07T00:01:00.000Z',
+      startup: {
+        taskId: 't-1',
+        status: 'failed',
+        phase: 'failed',
+        elapsedSeconds: 300,
+        remainingSeconds: null,
+        master: { state: 'ready', memoryPeakMb: null },
+        caves: { state: 'failed', memoryPeakMb: null, diagnosis: { code: 'shard_connect_timeout', message: '洞穴未连接主世界' } },
+        diagnosis: { code: 'shard_connect_timeout', message: '洞穴未连接主世界' },
+      },
+    }
+    const wrapper = mountCard(partial)
+    await flushPromises()
+
+    const startBtn = wrapper.findAll('button').find(btn => btn.text().trim() === '启动')
+    expect(startBtn?.attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="instance-inline-failure"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('主世界运行中 · 洞穴启动失败')
+  })
+
+  it('整服启动失败时在控制卡内联显示原因与直达入口', async () => {
+    getRuntimeMetaMock.mockResolvedValue({ data: { runtimeMode: 'docker', runtimeStatus: 'running' } })
+    const failed = {
+      ...(sampleInstance as Record<string, unknown>),
+      status: 'error',
+      lastError: 'Klei 集群令牌被拒绝',
+      lastErrorPhase: 'runtime',
+      startup: {
+        taskId: 't-2',
+        status: 'failed',
+        phase: 'failed',
+        elapsedSeconds: 10,
+        remainingSeconds: null,
+        master: { state: 'failed', memoryPeakMb: null },
+        caves: { state: 'stopped', memoryPeakMb: null },
+        diagnosis: { code: 'DST_CLUSTER_TOKEN_INVALID', message: 'Klei 集群令牌被拒绝（E_INVALID_TOKEN）', evidenceVersion: 2 },
+      },
+    }
+    const wrapper = mountCard(failed)
+    await flushPromises()
+
+    const alert = wrapper.find('[data-testid="instance-inline-failure"]')
+    expect(alert.exists()).toBe(true)
+    expect(alert.text()).toContain('Klei 集群令牌被拒绝')
+    expect(alert.text()).toContain('前往房间设置')
   })
 })

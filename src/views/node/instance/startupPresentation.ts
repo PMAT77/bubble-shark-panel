@@ -24,8 +24,10 @@ export function startupDiagnosisMessage(diagnosis: InstanceStartupDiagnosis) {
 
 export type StartupFailureKind = 'token_invalid' | 'login_network' | 'account_not_owned'
   | 'login_failed' | 'startup_failed' | 'unclassified'
+export type StartupFailureScope = 'instance' | 'partial_world'
 
 export interface StartupFailureView {
+  scope: StartupFailureScope
   kind: StartupFailureKind
   badge: string
   title: string
@@ -33,8 +35,24 @@ export interface StartupFailureView {
   tone: 'warning' | 'error'
 }
 
+export function isPartialWorldStartupFailure(
+  instance: Pick<InstanceItem, 'status' | 'startup'>,
+): boolean {
+  return instance.status === 'running'
+    && instance.startup?.status === 'failed'
+    && instance.startup.master.state === 'ready'
+}
+
+function partialWorldBadge(snapshot: InstanceStartupSnapshot): string {
+  if (!snapshot.worlds) return '洞穴异常'
+  const failed = Object.entries(snapshot.worlds)
+    .filter(([, world]) => world.role === 'secondary' && world.state === 'failed')
+  return failed.length === 1 && failed[0]![0] === 'caves' ? '洞穴异常' : '部分世界异常'
+}
+
 function unclassifiedStartupFailure(): StartupFailureView {
   return {
+    scope: 'instance',
     kind: 'unclassified',
     badge: '启动失败',
     title: '上次启动失败，原因待核实',
@@ -44,13 +62,28 @@ function unclassifiedStartupFailure(): StartupFailureView {
 }
 
 export function getStartupFailureView(instance: Pick<InstanceItem, 'status' | 'lastError' | 'lastErrorPhase' | 'startup'>): StartupFailureView | null {
+  const partialWorld = isPartialWorldStartupFailure(instance) && instance.startup ? instance.startup : null
   const diagnosis = instance.startup?.diagnosis
+  if (partialWorld) {
+    const message = diagnosis
+      ? startupDiagnosisMessage(diagnosis)
+      : '请查看控制台日志和服务器配置'
+    return {
+      scope: 'partial_world',
+      kind: diagnosis && !isUnverifiedStartupDiagnosis(diagnosis) ? 'startup_failed' : 'unclassified',
+      badge: partialWorldBadge(partialWorld),
+      title: startupFailureTitle(partialWorld),
+      message,
+      tone: 'warning',
+    }
+  }
   if (diagnosis) {
     if (isUnverifiedStartupDiagnosis(diagnosis)) return unclassifiedStartupFailure()
     const message = startupDiagnosisMessage(diagnosis)
     switch (diagnosis.code) {
       case 'DST_CLUSTER_TOKEN_INVALID':
         return {
+          scope: 'instance',
           kind: 'token_invalid',
           badge: '令牌失效',
           title: 'Klei 集群令牌被拒绝',
@@ -59,6 +92,7 @@ export function getStartupFailureView(instance: Pick<InstanceItem, 'status' | 'l
         }
       case 'KLEI_LOGIN_NETWORK_FAILURE':
         return {
+          scope: 'instance',
           kind: 'login_network',
           badge: '登录网络异常',
           title: 'Klei 登录网络异常',
@@ -67,6 +101,7 @@ export function getStartupFailureView(instance: Pick<InstanceItem, 'status' | 'l
         }
       case 'KLEI_ACCOUNT_NOT_OWNED':
         return {
+          scope: 'instance',
           kind: 'account_not_owned',
           badge: '账号无游戏权限',
           title: 'Klei 账号没有游戏拥有权',
@@ -75,6 +110,7 @@ export function getStartupFailureView(instance: Pick<InstanceItem, 'status' | 'l
         }
       case 'KLEI_LOGIN_FAILED':
         return {
+          scope: 'instance',
           kind: 'login_failed',
           badge: '登录失败',
           title: 'Klei 登录失败',
@@ -83,6 +119,7 @@ export function getStartupFailureView(instance: Pick<InstanceItem, 'status' | 'l
         }
       default:
         return {
+          scope: 'instance',
           kind: 'startup_failed',
           badge: '启动失败',
           title: instance.startup ? startupFailureTitle(instance.startup) : '启动失败',
@@ -136,6 +173,15 @@ export function startupFailureTitle(snapshot: InstanceStartupSnapshot) {
   const active = snapshot.activeWorldId ? snapshot.worlds[snapshot.activeWorldId] : undefined
   const failed = active?.state === 'failed' ? active : Object.values(snapshot.worlds).find(world => world.role === 'secondary' && world.state === 'failed')
   return `${failed?.displayName ?? '部分世界'}启动失败，主世界继续运行`
+}
+
+export function isPrimaryWorldReady(instance: Pick<InstanceItem, 'status' | 'runtimeReadyAt'> & { startup?: InstanceStartupSnapshot | null }) {
+  if (instance.status !== 'running' || instance.startup?.protectionStop) return false
+  if (instance.startup?.worlds) {
+    return Object.values(instance.startup.worlds).some(world => world.role === 'master' && world.state === 'ready')
+      || instance.startup.master.state === 'ready'
+  }
+  return instance.startup ? instance.startup.master.state === 'ready' : Boolean(instance.runtimeReadyAt)
 }
 
 export function isInstanceWorldReady(instance: Pick<InstanceItem, 'status' | 'runtimeReadyAt'> & { startup?: InstanceStartupSnapshot | null }) {

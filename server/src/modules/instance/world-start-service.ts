@@ -142,7 +142,9 @@ export async function runPreparedWorldStart(app: FastifyInstance, instance: DbGa
       await persistStartupTask(task)
     }
     await runWorldStartup(app, { task, runtime, plans, modCount: (await listInstanceMods(instance.id)).filter(mod => mod.enabled).length,
-      previousReport: instance.lastStartupReport, publicLobby: cluster.networkMode === 'public', isCancelled: hooks.cancelled, probe: hooks.probe,
+      previousReport: instance.lastStartupReport, publicLobby: cluster.networkMode === 'public',
+      masterLogPath: path.join(resolveWorldDirectory(instance.installPath!, primary), 'server_log.txt'),
+      isCancelled: hooks.cancelled, probe: hooks.probe,
       startupFailure: id => hooks.startupFailure(worlds.find(world => world.id === id)!),
       runtimeFatalFailure: id => hooks.runtimeFatalFailure(worlds.find(world => world.id === id)!),
       protectOom: hooks.protectOom, onStarted: hooks.onStarted })

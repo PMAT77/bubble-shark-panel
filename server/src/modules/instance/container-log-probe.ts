@@ -321,7 +321,7 @@ function findManagedWorldFailure(
   includeLoginFailure: boolean,
 ): InstanceStartupDiagnosis | null {
   const since = startedAt ? Date.parse(startedAt) : 0
-  const live = instanceConsoleLogStore.listLogs(instanceId).filter(line => line.stream === 'stdout'
+  const live = instanceConsoleLogStore.listLogs(instanceId, 0, 2000).filter(line => line.stream === 'stdout'
     && (line.worldId ?? line.shard) === world.id && (!since || Date.parse(line.at) >= since)).map(line => line.text).join('\n')
   const liveFailure = includeLoginFailure ? parseWorldStartupFailure(live, world) : parseWorldLuaFailure(live, world)
   return liveFailure ?? parseWorldLuaFailure(readManagedWorldLogTail(installPath, world, since), world)

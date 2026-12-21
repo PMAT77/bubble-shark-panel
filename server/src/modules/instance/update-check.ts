@@ -307,6 +307,7 @@ export function scheduleInstanceUpdateChecks(app: FastifyInstance): () => void {
       return {
         checked: result.items.length,
         updateAvailableCount: result.updateAvailableCount,
+        unknownCount: result.items.filter(item => item.updateState === 'unknown').length,
       }
     }),
     log: app.log,

@@ -109,3 +109,22 @@ it('只有本轮控制台可以触发多世界登录失败，磁盘 tail 中的�
   instanceConsoleLogStore.appendWorldLine(instanceId, 'LUA ERROR stack traceback:\n[string "scripts/example.lua"]:12: failed', world.id)
   assert.equal(findManagedWorldRuntimeFatalFailure(instanceId, installPath, world)?.code, 'lua_error')
 })
+
+it('多世界实时日志超过 500 行默认窗口后，仍能命中最近 2000 行内的登录与 Lua 错误', (t) => {
+  const instanceId = randomUUID()
+  const installPath = fs.mkdtempSync(path.join(os.tmpdir(), 'bsp-log-window-'))
+  const world = { id: 'forest-2', directory: 'Forest2', displayName: '第二地上' }
+  t.after(() => {
+    instanceConsoleLogStore.removeInstance(instanceId)
+    fs.rmSync(installPath, { recursive: true, force: true })
+  })
+  instanceConsoleLogStore.appendWorldLine(
+    instanceId,
+    `${TERMINAL}\nCURL ERROR: (login.kleientertainment.com) [28]Operation timed out`,
+    world.id,
+  )
+  for (let i = 0; i < 600; i += 1) {
+    instanceConsoleLogStore.appendWorldLine(instanceId, `[00:01:00]: mod line ${i}`, world.id)
+  }
+  assert.equal(findManagedWorldStartupFailure(instanceId, installPath, world)?.code, 'KLEI_LOGIN_NETWORK_FAILURE')
+})

@@ -576,6 +576,7 @@ export async function startCavesAfterMasterReady(
     task,
     runtime,
     publicLobby,
+    masterLogPath: path.join(resolveClusterPaths(input.installPath).clusterRoot, 'Master', 'server_log.txt'),
     waitSec: task.snapshot.settings.shardReadyWaitSec,
     isCancelled: stale,
     startupFailure: shard => findShardStartupFailure(input.instanceId, input.installPath, task.snapshot[shard ?? 'master'].startedAt ?? input.startedAt, shard),

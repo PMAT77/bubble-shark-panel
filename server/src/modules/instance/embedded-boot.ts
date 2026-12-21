@@ -97,12 +97,20 @@ export async function reconcileEmbeddedInstancesOnBoot(
     }
 
     const resetReport = resetStartupReportForBoot(instance)
+    const isMemoryProtected = instance.runtimeFailureKind === 'memory_protection'
     await updateGameInstanceRuntime(instance.id, {
       status: 'stopped',
       containerId: null,
       runtimePid: null,
       runtimeStartedAt: null,
       runtimeReadyAt: null,
+      ...(isMemoryProtected
+        ? {}
+        : {
+            lastError: null,
+            runtimeWarning: null,
+            runtimeFailureKind: null,
+          }),
       ...(resetReport ? { lastStartupReport: resetReport } : {}),
     })
     instanceConsoleLogStore.appendSystem(

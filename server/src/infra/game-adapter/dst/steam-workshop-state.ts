@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { readBrandEnv } from '../../../../../shared/brand-env'
+import { loadServerConfig } from '../../../shared/config'
 import type {
   ModLocalizedTextMap,
   SteamModSort,
@@ -88,13 +89,45 @@ const CIRCUIT_BREAKER_FAIL_THRESHOLD = IS_UNIT_TEST
   ? 100_000
   : readPositiveIntEnv('BSP_STEAM_WORKSHOP_CIRCUIT_FAIL_THRESHOLD', 6)
 const CIRCUIT_BREAKER_OPEN_MS = readPositiveIntEnv('BSP_STEAM_WORKSHOP_CIRCUIT_OPEN_MS', 30 * 1000)
-const SHOULD_DISABLE_DISK_CACHE = readBrandEnv('BSP_STEAM_WORKSHOP_DISABLE_DISK_CACHE') === '1'
-  || process.env.NODE_ENV === 'test'
-  || process.argv.includes('--test')
-const DISK_CACHE_FILE = SHOULD_DISABLE_DISK_CACHE
-  ? ''
-  : readBrandEnv('BSP_STEAM_WORKSHOP_CACHE_FILE')?.trim()
-      || path.resolve(process.cwd(), 'data', 'cache', 'steam-workshop-mod-cache.json')
+export interface ResolveSteamWorkshopCacheFileOptions {
+  disableDiskCache?: boolean
+  envCacheFile?: string | undefined
+  dbPath?: string | undefined
+  cwd?: string
+}
+
+/**
+ * 解析 Steam 创意工坊磁盘缓存文件路径：
+ * 优先显式环境变量；默认跟随数据库同级 cache/ 目录（与 audit/、console-logs/ 统一），
+ * 避免写入桌面端安装目录或只读容器/release 目录。
+ */
+export function resolveSteamWorkshopDiskCacheFile(options: ResolveSteamWorkshopCacheFileOptions = {}): string {
+  const disabled = options.disableDiskCache ?? (
+    readBrandEnv('BSP_STEAM_WORKSHOP_DISABLE_DISK_CACHE') === '1'
+    || process.env.NODE_ENV === 'test'
+    || process.argv.includes('--test')
+  )
+  if (disabled) {
+    return ''
+  }
+  const explicit = (options.envCacheFile ?? readBrandEnv('BSP_STEAM_WORKSHOP_CACHE_FILE'))?.trim()
+  if (explicit) {
+    return explicit
+  }
+  let dbPath = options.dbPath?.trim()
+  if (!dbPath) {
+    try {
+      dbPath = loadServerConfig().dbPath
+    }
+    catch {
+      dbPath = ''
+    }
+  }
+  if (dbPath) {
+    return path.join(path.dirname(dbPath), 'cache', 'steam-workshop-mod-cache.json')
+  }
+  return path.resolve(options.cwd ?? process.cwd(), 'data', 'cache', 'steam-workshop-mod-cache.json')
+}
 
 export const CACHE_SCHEMA_VERSION = 10
 export const WORKSHOP_DETAIL_CACHE_SCHEMA = 3
@@ -542,7 +575,8 @@ export function persistSteamCache(filePath: string) {
 }
 
 export function scheduleCachePersist() {
-  if (!DISK_CACHE_FILE) {
+  const filePath = resolveSteamWorkshopDiskCacheFile()
+  if (!filePath) {
     return
   }
   if (diskPersistTimer) {
@@ -551,7 +585,7 @@ export function scheduleCachePersist() {
   diskPersistTimer = setTimeout(() => {
     diskPersistTimer = null
     try {
-      persistSteamCache(DISK_CACHE_FILE)
+      persistSteamCache(resolveSteamWorkshopDiskCacheFile() || filePath)
     }
     catch {
       // 持久缓存写入失败不影响主流程
@@ -559,7 +593,7 @@ export function scheduleCachePersist() {
   }, 200)
 }
 
-export function loadDiskCacheOnce(filePath = DISK_CACHE_FILE, force = false) {
+export function loadDiskCacheOnce(filePath = resolveSteamWorkshopDiskCacheFile(), force = false) {
   if (diskCacheLoaded && !force) {
     return
   }

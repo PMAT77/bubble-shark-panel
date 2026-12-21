@@ -594,3 +594,67 @@ it('主世界加载阶段不看运行期致命错误，就绪后仍需由运行�
   assert.equal(second.task.snapshot.diagnosis?.code, 'lua_error')
   assert.equal(second.task.snapshot.master.state, 'failed')
 })
+
+it('主世界因 E_ROWID_EXIST 重试大厅注册时，弹性延长等待并在恢复后自动连接健康洞穴', async (t) => {
+  const f = await fixture(t, 'lobby-grace-connect')
+  const error = '[00:00:21]: [Error] Master Server Broadcast Error: E_ROWID_EXIST'
+  const registered = '[00:02:00]: Server registered via geo DNS in ap-southeast-1'
+  const startedMs = Date.now()
+  let lobbyRecovered = false
+  t.mock.method(f.runtime, 'logs', async function* () {
+    yield { stream: 'stdout', text: error }
+    yield { stream: 'stdout', text: error }
+    if (lobbyRecovered) yield { stream: 'stdout', text: registered }
+  })
+  await f.run({
+    waitSec: 0.25,
+    lobbyRetryGraceSec: 1.5,
+    pollIntervalMs: 30,
+    publicLobby: true,
+    startCaves: async () => ({ ok: true as const, ref: f.cavesRef, baselineRestarts: 7 }),
+    probe: async (_ref, shard, remoteShardId) => {
+      if (shard === 'caves') return { worldReady: true, shardId: '791544767', remoteConnected: null }
+      if (!remoteShardId) return { worldReady: true, shardId: '1', remoteConnected: null }
+      if (Date.now() - startedMs >= 450) {
+        lobbyRecovered = true
+        return { worldReady: true, shardId: '1', remoteConnected: true }
+      }
+      return { worldReady: true, shardId: '1', remoteConnected: false }
+    },
+  })
+  assert.equal(f.task.snapshot.status, 'success')
+  assert.equal(f.task.snapshot.caves.state, 'ready')
+  assert.equal(f.task.snapshot.diagnosis, null)
+  assert.equal(f.cleanup.mock.callCount(), 0)
+})
+
+it('日志刷过窗口返回 idle 时会清除旧的 E_ROWID_EXIST 重试状态', async (t) => {
+  const f = await fixture(t, 'lobby-idle-reset')
+  const error = '[00:00:21]: [Error] Master Server Broadcast Error: E_ROWID_EXIST'
+  let readCount = 0
+  t.mock.method(f.runtime, 'logs', async function* () {
+    readCount += 1
+    if (readCount === 1) {
+      yield { stream: 'stdout', text: error }
+      yield { stream: 'stdout', text: error }
+    }
+    else {
+      yield { stream: 'stdout', text: '[00:01:00]: RemoteCommandInput: probe' }
+    }
+  })
+  await f.run({
+    waitSec: 0.2,
+    lobbyRetryGraceSec: 0.15,
+    pollIntervalMs: 25,
+    publicLobby: true,
+    startCaves: async () => ({ ok: true as const, ref: f.cavesRef, baselineRestarts: 7 }),
+    probe: async (_ref, shard, remoteShardId) => {
+      if (shard === 'caves') return { worldReady: true, shardId: '791544767', remoteConnected: null }
+      return { worldReady: true, shardId: '1', remoteConnected: remoteShardId ? false : null }
+    },
+  })
+  assert.equal(f.task.snapshot.status, 'failed')
+  assert.equal(f.task.snapshot.diagnosis?.code, 'shard_connect_timeout')
+  assert.doesNotMatch(f.task.snapshot.diagnosis?.message ?? '', /E_ROWID_EXIST/)
+  assert.match(f.task.snapshot.diagnosis?.message ?? '', /请检查分片配置/)
+})

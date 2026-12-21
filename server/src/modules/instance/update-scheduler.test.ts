@@ -5,6 +5,7 @@ import {
   INITIAL_UPDATE_CHECK_DELAY_MS,
   PERIODIC_UPDATE_CHECK_MS,
   RETRY_UPDATE_CHECK_DELAY_MS,
+  UNKNOWN_UPDATE_CHECK_RETRY_DELAYS_MS,
   type UpdateCheckReadiness,
   type UpdateCheckSchedulerTimers,
 } from './update-scheduler'
@@ -217,5 +218,34 @@ describe('实例更新检查调度器', () => {
     await scheduler.runAttempt()
     assert.equal(readinessCalls, 1)
     assert.equal(pending().length, 0)
+  })
+
+  it('存在 unknown 版本状态时按有限次短退避重试，恢复或耗尽后回到六小时周期', async () => {
+    const { timers, pending } = createTimerHarness()
+    const logs = createLogRecorder()
+    let unknownCount = 1
+    const scheduler = createInstanceUpdateCheckScheduler({
+      checkReadiness: async () => ({ ready: true }),
+      runCheck: async () => ({ checked: 1, updateAvailableCount: 0, unknownCount }),
+      log: logs.log,
+    }, { timers })
+    scheduler.start()
+
+    await scheduler.runAttempt()
+    assert.equal(pending()[0]?.delayMs, UNKNOWN_UPDATE_CHECK_RETRY_DELAYS_MS[0])
+
+    await scheduler.runAttempt()
+    assert.equal(pending()[0]?.delayMs, UNKNOWN_UPDATE_CHECK_RETRY_DELAYS_MS[1])
+
+    await scheduler.runAttempt()
+    assert.equal(pending()[0]?.delayMs, PERIODIC_UPDATE_CHECK_MS)
+
+    // 耗尽后计数已归零，下次出现 unknown 仍重新进入短退避；恢复后立刻回六小时周期
+    await scheduler.runAttempt()
+    assert.equal(pending()[0]?.delayMs, UNKNOWN_UPDATE_CHECK_RETRY_DELAYS_MS[0])
+    unknownCount = 0
+    await scheduler.runAttempt()
+    assert.equal(pending()[0]?.delayMs, PERIODIC_UPDATE_CHECK_MS)
+    scheduler.stop()
   })
 })

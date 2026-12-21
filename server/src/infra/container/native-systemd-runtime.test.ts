@@ -290,6 +290,7 @@ const CONSOLE_LOG = '/srv/bsp/runtime/console-logs/shard.log'
 describe('NativeSystemdRuntime serialization', () => {
   it('quotes launcher arguments and feeds stdin from a FIFO', () => {
     const script = buildNativeLauncherScript(buildSpec(), '/srv/bsp/runtime/stdin.fifo')
+    assert.match(script, /unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy/)
     assert.match(script, /mkfifo -m 600/)
     assert.match(script, /'Cluster 1'/)
     assert.match(script, /<&3/)

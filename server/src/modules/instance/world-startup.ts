@@ -44,6 +44,8 @@ export async function runWorldStartup(app: FastifyInstance, input: {
   previousReport?: InstanceStartupSnapshot | null
   pollIntervalMs?: number
   publicLobby?: boolean
+  lobbyRetryGraceSec?: number
+  masterLogPath?: string
 }): Promise<void> {
   const { task, runtime } = input
   const manifest = worldManifestSchema.parse({ version: 1, worlds: input.plans.map(plan => plan.world) })
@@ -166,6 +168,8 @@ export async function runWorldStartup(app: FastifyInstance, input: {
       waitSec: secondary?.waitSec ?? primary.waitSec, pollIntervalMs: input.pollIntervalMs,
       isCancelled: input.isCancelled, worldContext: { primaryId: primary.world.id, secondaryId: secondary?.world.id, complete: false },
       publicLobby: input.publicLobby,
+      lobbyRetryGraceSec: input.lobbyRetryGraceSec,
+      masterLogPath: input.masterLogPath,
       startupFailure: role => input.startupFailure(role === 'caves' && secondary ? secondary.world.id : primary.world.id),
       runtimeFatalFailure: input.runtimeFatalFailure
         ? role => input.runtimeFatalFailure!(role === 'caves' && secondary ? secondary.world.id : primary.world.id)

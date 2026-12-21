@@ -396,11 +396,11 @@ it('reports repeated public lobby failures for the active world and keeps them i
     yield { stream: 'stdout', text: lobbyCollision }
     yield { stream: 'stdout', text: lobbyCollision }
   })
-  await f.run({ publicLobby: true, probe: async (ref, id, remote) => remote === '3'
+  await f.run({ publicLobby: true, lobbyRetryGraceSec: 0, probe: async (ref, id, remote) => remote === '3'
     ? { worldReady: true, shardId: '1', remoteConnected: false }
     : f.probe(ref, id, remote) })
   assert.equal(f.task.snapshot.diagnosis?.code, 'shard_connect_timeout')
-  assert.match(f.task.snapshot.diagnosis?.message ?? '', /第二地上.*Klei.*E_ROWID_EXIST/)
+  assert.match(f.task.snapshot.diagnosis?.message ?? '', /第二地上.*Klei.*E_ROWID_EXIST.*令牌或端口/)
   assert.equal(f.task.snapshot.worlds!.master!.state, 'ready')
   assert.equal(f.units.size, 2)
 })

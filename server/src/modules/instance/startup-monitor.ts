@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { FastifyInstance } from 'fastify'
+import { readBrandEnv } from '../../../../shared/brand-env'
 import type { ContainerInspect, ContainerRef, ContainerRuntime, RuntimeResourceSnapshot } from '../../infra/container/types'
 import type { DstStartupProbe } from '../../infra/game-adapter/dst/startup-probe'
 import { readStartupLobbyRegistration } from '../../infra/game-adapter/dst/startup-lobby'
@@ -15,6 +16,16 @@ import { confirmedOom } from './memory-pressure'
 import { emitPanelEvent } from '../notify/events'
 
 type Shard = 'master' | 'caves'
+
+/** 公网大厅旧记录未过期（E_ROWID_EXIST）时，默认额外宽限 600 秒避免误杀健康的从世界。 */
+export const DEFAULT_LOBBY_RETRY_GRACE_SEC = 600
+
+export function resolveLobbyRetryGraceSec(): number {
+  const raw = readBrandEnv('BSP_LOBBY_RETRY_GRACE_SEC')?.trim()
+  if (!raw) return DEFAULT_LOBBY_RETRY_GRACE_SEC
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : DEFAULT_LOBBY_RETRY_GRACE_SEC
+}
 
 export async function runStartupMonitor(app: FastifyInstance, input: {
   task: StartupTask
@@ -34,6 +45,8 @@ export async function runStartupMonitor(app: FastifyInstance, input: {
   protectOom?: (shard: Shard) => Promise<void>
   pollIntervalMs?: number
   publicLobby?: boolean
+  lobbyRetryGraceSec?: number
+  masterLogPath?: string
   /** 顺序监控任意从世界，最后由集群协调器统一标记成功。 */
   worldContext?: { primaryId: string, secondaryId?: string, complete: boolean }
 }): Promise<void> {
@@ -151,12 +164,14 @@ export async function runStartupMonitor(app: FastifyInstance, input: {
 
   const failConnection = (lobbyRetrying: boolean) => {
     const world = label('caves')
-    const lobbyDetail = lobbyRetrying ? '。主世界的 Klei 大厅注册反复失败（E_ROWID_EXIST）' : ''
     if (stateFor('caves').masterConfirmation === 'unknown') {
+      const lobbyDetail = lobbyRetrying ? '。主世界的 Klei 大厅注册反复失败（E_ROWID_EXIST）' : ''
       return fail('probe_unavailable', `${world}已加载，但未能在等待期限内确认主世界的连接状态${lobbyDetail}，请查看控制台`)
     }
-    const detail = lobbyDetail || '，请检查分片配置'
-    return fail('shard_connect_timeout', `${world}未能在 ${input.waitSec} 秒内连接主世界${detail}`)
+    if (lobbyRetrying) {
+      return fail('shard_connect_timeout', `${world}未能在等待期限内连接主世界：主世界的 Klei 大厅注册持续失败（E_ROWID_EXIST），请检查是否有其他服务器占用同一集群令牌或端口，或稍后重试`)
+    }
+    return fail('shard_connect_timeout', `${world}未能在 ${input.waitSec} 秒内连接主世界，请检查分片配置`)
   }
 
   const captureResources = (shard: Shard, resources: RuntimeResourceSnapshot | null, inspect: ContainerInspect | null, baseline: RuntimeResourceSnapshot | null) => {
@@ -223,7 +238,13 @@ export async function runStartupMonitor(app: FastifyInstance, input: {
     const sameWorld = !context || restoredWorldId === idFor(shard)
     const resuming = context && stateFor(shard).deadlineAt != null || sameWorld && (restoredPhase === phase || (shard === 'caves' && restoredPhase === 'connecting'))
     const phaseDeadline = context ? stateFor(shard).deadlineAt : (task.snapshot.phase === phase || (shard === 'caves' && task.snapshot.phase === 'connecting')) ? task.snapshot.phaseDeadlineAt : null
-    const deadline = phaseDeadline ? Date.parse(phaseDeadline) : resuming && restoredDeadline ? Date.parse(restoredDeadline) : Date.now() + input.waitSec * 1000
+    const baseDeadline = phaseDeadline ? Date.parse(phaseDeadline) : resuming && restoredDeadline ? Date.parse(restoredDeadline) : Date.now() + input.waitSec * 1000
+    let deadline = baseDeadline
+    const lobbyRetryGraceSec = input.lobbyRetryGraceSec ?? resolveLobbyRetryGraceSec()
+    const phaseStartedMs = Date.parse(resuming ? restoredPhaseStartedAt : new Date().toISOString())
+    const maxLobbyDeadline = Number.isFinite(phaseStartedMs)
+      ? Math.max(baseDeadline, phaseStartedMs + (input.waitSec + lobbyRetryGraceSec) * 1000)
+      : baseDeadline + lobbyRetryGraceSec * 1000
     if (!resuming) task.snapshot.lastProgressAt = new Date().toISOString()
     if (context) task.snapshot.activeWorldId = idFor(shard)
     if (context) stateFor(shard).deadlineAt = new Date(deadline).toISOString()
@@ -240,12 +261,20 @@ export async function runStartupMonitor(app: FastifyInstance, input: {
     const lobbyStartedAt = stateFor('master').startedAt ?? input.startedAt
     let pendingLobbyRead: Promise<{ state: Awaited<ReturnType<typeof readStartupLobbyRegistration>> }> | undefined
     const readLobby = async () => {
-      pendingLobbyRead ??= readStartupLobbyRegistration(runtime, input.masterRef, lobbyStartedAt)
+      pendingLobbyRead ??= readStartupLobbyRegistration(runtime, input.masterRef, lobbyStartedAt, input.masterLogPath)
         .then(state => ({ state }), () => ({ state: null }))
       const read = await bounded(pendingLobbyRead, deadline)
       if (!read) return
       pendingLobbyRead = undefined
-      if (read.state) lobbyRetrying = read.state === 'retrying'
+      if (read.state === 'retrying') {
+        lobbyRetrying = true
+      }
+      else if (read.state === 'registered' || read.state === 'idle') {
+        lobbyRetrying = false
+        if (task.snapshot.diagnosis?.code === 'shard_lobby_registration_retry') {
+          task.snapshot.diagnosis = null
+        }
+      }
     }
     while (Date.now() < deadline && !cancelled()) {
       const tick = Date.now()
@@ -346,10 +375,16 @@ export async function runStartupMonitor(app: FastifyInstance, input: {
       diagnose(resources, baseline, host)
       if (awaitingConnection) {
         checkpoint.masterConfirmation = confirmation === false ? 'missing' : 'unknown'
+        let deadlineExtended = false
         if (lobbyRetrying) {
-          task.snapshot.diagnosis = { code: 'shard_lobby_registration_retry', message: `Klei 大厅注册反复失败（E_ROWID_EXIST），${label(shard)}连接尚未确认` }
+          if (lobbyRetryGraceSec > 0 && deadline < maxLobbyDeadline) {
+            deadline = maxLobbyDeadline
+            if (context) checkpoint.deadlineAt = new Date(deadline).toISOString()
+            deadlineExtended = true
+          }
+          task.snapshot.diagnosis = { code: 'shard_lobby_registration_retry', message: `主世界正在等待 Klei 大厅释放旧记录（E_ROWID_EXIST），${label(shard)}已就绪待连接，无需手动干预` }
         }
-        if (task.snapshot.phase !== 'connecting') {
+        if (task.snapshot.phase !== 'connecting' || deadlineExtended) {
           if (context) checkpoint.loadingPhase = 'connecting'
           await changeStartupPhase(task, 'connecting', new Date(deadline).toISOString())
         }

@@ -110,6 +110,8 @@ export async function stopInstanceContainer(instanceId: string, expectedEpoch?: 
           runtimePid: null,
           runtimeStartedAt: null,
           lastError: instance.runtimeFailureKind === 'memory_protection' ? instance.lastError : null,
+          runtimeWarning: null,
+          runtimeFailureKind: instance.runtimeFailureKind === 'memory_protection' ? 'memory_protection' : null,
         })
       }
       return true
@@ -120,6 +122,8 @@ export async function stopInstanceContainer(instanceId: string, expectedEpoch?: 
       runtimePid: null,
       runtimeStartedAt: null,
       lastError: instance?.runtimeFailureKind === 'memory_protection' ? instance.lastError : null,
+      runtimeWarning: null,
+      runtimeFailureKind: instance?.runtimeFailureKind === 'memory_protection' ? 'memory_protection' : null,
     })
   }
   catch (error) {

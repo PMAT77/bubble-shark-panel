@@ -367,6 +367,9 @@ export function buildNativeLauncherScript(spec: ShardContainerSpec, fifoPath: st
   return `#!/usr/bin/env bash
 set -Eeuo pipefail
 
+# DST 的 libcurl 会读取通用代理变量；仅保留面板/SteamCMD 下载链路使用代理，避免游戏登录走代理失败。
+unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+
 fifo_path=${shellQuote(fifoPath)}
 rm -f -- "\${fifo_path}"
 mkfifo -m 600 -- "\${fifo_path}"

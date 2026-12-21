@@ -1,12 +1,14 @@
 export const INITIAL_UPDATE_CHECK_DELAY_MS = 30_000
 export const RETRY_UPDATE_CHECK_DELAY_MS = 60_000
 export const PERIODIC_UPDATE_CHECK_MS = 6 * 60 * 60 * 1000
+export const UNKNOWN_UPDATE_CHECK_RETRY_DELAYS_MS = [5 * 60_000, 15 * 60_000] as const
 
 export type UpdateCheckReadiness = { ready: true } | { ready: false, message: string }
 
 export interface ScheduledUpdateCheckResult {
   checked: number
   updateAvailableCount: number
+  unknownCount?: number
 }
 
 export interface UpdateCheckSchedulerLogger {
@@ -29,6 +31,7 @@ export interface UpdateCheckSchedulerOptions {
   initialDelayMs?: number
   retryDelayMs?: number
   intervalMs?: number
+  unknownRetryDelaysMs?: readonly number[]
   timers?: UpdateCheckSchedulerTimers
 }
 
@@ -50,12 +53,14 @@ export function createInstanceUpdateCheckScheduler(
   const initialDelayMs = options.initialDelayMs ?? INITIAL_UPDATE_CHECK_DELAY_MS
   const retryDelayMs = options.retryDelayMs ?? RETRY_UPDATE_CHECK_DELAY_MS
   const intervalMs = options.intervalMs ?? PERIODIC_UPDATE_CHECK_MS
+  const unknownRetryDelaysMs = options.unknownRetryDelaysMs ?? UNKNOWN_UPDATE_CHECK_RETRY_DELAYS_MS
   const timers = options.timers ?? defaultTimers
   let timer: unknown
   let started = false
   let stopped = false
   let running = false
   let waitingLogged = false
+  let consecutiveUnknownRetries = 0
 
   const clearTimer = () => {
     if (timer === undefined) return
@@ -106,18 +111,35 @@ export function createInstanceUpdateCheckScheduler(
       }
 
       waitingLogged = false
+      let nextDelayMs = intervalMs
       try {
         const result = await dependencies.runCheck()
         if (stopped) return
-        dependencies.log.info({
-          checked: result.checked,
-          updateAvailableCount: result.updateAvailableCount,
-        }, '定时检查游戏服务端更新完成')
+        const unknownCount = result.unknownCount ?? 0
+        if (result.checked > 0 && unknownCount > 0 && consecutiveUnknownRetries < unknownRetryDelaysMs.length) {
+          nextDelayMs = unknownRetryDelaysMs[consecutiveUnknownRetries]!
+          consecutiveUnknownRetries += 1
+          dependencies.log.info({
+            checked: result.checked,
+            updateAvailableCount: result.updateAvailableCount,
+            unknownCount,
+            retryDelayMs: nextDelayMs,
+          }, '定时检查存在未能确认版本的实例，将按短退避重试')
+        }
+        else {
+          consecutiveUnknownRetries = 0
+          dependencies.log.info({
+            checked: result.checked,
+            updateAvailableCount: result.updateAvailableCount,
+            ...(unknownCount > 0 ? { unknownCount } : {}),
+          }, '定时检查游戏服务端更新完成')
+        }
       }
       catch (error) {
+        consecutiveUnknownRetries = 0
         dependencies.log.warn({ err: error }, '定时检查游戏服务端更新失败')
       }
-      if (!stopped) schedule(intervalMs)
+      if (!stopped) schedule(nextDelayMs)
     }
     finally {
       running = false

@@ -12,6 +12,7 @@ import {
   getSteamUpstreamStatus,
   getSteamWorkshopMetricsSnapshot,
 } from './steam-workshop.ts'
+import { resolveSteamWorkshopDiskCacheFile } from './steam-workshop-state.ts'
 import { parseWorkshopBrowsePage } from './workshop-browse-page.ts'
 
 const originalFetch = globalThis.fetch
@@ -813,6 +814,22 @@ describe('offline detail persistence and shared metadata requests', () => {
       if (previous === undefined) delete process.env.BSP_STEAM_WORKSHOP_DISABLE_POWERSHELL_FALLBACK
       else process.env.BSP_STEAM_WORKSHOP_DISABLE_POWERSHELL_FALLBACK = previous
     }
+  })
+
+  it('resolves disk cache path alongside dbPath instead of process.cwd()', () => {
+    const dbPath = path.join('/data/panel', 'bubblesharkpanel.sqlite')
+    assert.equal(
+      resolveSteamWorkshopDiskCacheFile({ disableDiskCache: false, envCacheFile: '', dbPath }),
+      path.join('/data/panel', 'cache', 'steam-workshop-mod-cache.json'),
+    )
+    assert.equal(
+      resolveSteamWorkshopDiskCacheFile({ disableDiskCache: false, envCacheFile: '/custom/cache.json', dbPath }),
+      '/custom/cache.json',
+    )
+    assert.equal(
+      resolveSteamWorkshopDiskCacheFile({ disableDiskCache: true, envCacheFile: '/custom/cache.json', dbPath }),
+      '',
+    )
   })
 
 })

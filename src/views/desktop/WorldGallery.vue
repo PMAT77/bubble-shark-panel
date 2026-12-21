@@ -7,6 +7,7 @@ import {
   NEmpty,
   NInput,
   NModal,
+  NSelect,
   NSpin,
   NTag,
   useMessage,
@@ -247,6 +248,9 @@ async function openImportLocalModal(targetId?: string) {
 }
 
 async function handleImportSave(candidate: LocalKleiSaveCandidate) {
+  if (importingId.value) {
+    return
+  }
   if (!hasPermission('backup:import')) {
     message.error('缺少导入权限')
     return
@@ -434,7 +438,7 @@ async function handleFixFirewall() {
             </p>
           </div>
         </NAlert>
-        <div v-else-if="item.lastError && !getCurrentStartupFailure(item)" class="mt-3 truncate text-xs text-red-400" :title="item.lastError">
+        <div v-else-if="item.status !== 'stopped' && item.lastError && !getCurrentStartupFailure(item)" class="mt-3 truncate text-xs text-red-400" :title="item.lastError">
           {{ item.lastError }}
         </div>
 
@@ -466,32 +470,55 @@ async function handleFixFirewall() {
     </div>
 
     <!-- 导入本机存档弹窗 -->
-    <NModal v-model:show="showImportModal" preset="card" title="导入本机客户端存档" style="width: 520px; max-width: 94vw;">
-      <div v-if="scanningSaves" class="flex justify-center py-8">
-        <NSpin />
-      </div>
-      <div v-else-if="localSaves.length === 0" class="py-4 text-sm text-[#A5988B]">
-        未在文档或 OneDrive 目录检测到本机 Klei 存档。
-      </div>
-      <div v-else class="max-h-80 space-y-2 overflow-y-auto">
-        <div v-for="save in localSaves" :key="save.id" class="flex items-center justify-between gap-3 rounded border border-[#322B24] p-2.5">
-          <div class="min-w-0">
-            <div class="truncate text-sm font-medium dst-emoji-text">
-              {{ save.clusterName || save.clusterDirName }}
-            </div>
-            <div class="truncate text-xs text-[#9E9184]">
-              {{ save.sourceLabel }} · {{ save.hasCaves ? '地面+洞穴' : '仅地面' }} · {{ save.modCount }} Mod
-            </div>
-          </div>
-          <NButton
-            v-if="hasPermission('backup:import')"
+    <NModal
+      v-model:show="showImportModal"
+      preset="card"
+      title="导入本机客户端存档"
+      style="width: 520px; max-width: 94vw;"
+      :mask-closable="!importingId"
+      :closable="!importingId"
+      :close-on-esc="!importingId"
+    >
+      <div class="space-y-3">
+        <p class="m-0 text-xs text-[#A99E93]">
+          导入将覆盖所选世界的存档，覆盖前会自动备份。
+        </p>
+        <div v-if="instances.length > 0" class="flex items-center gap-2 text-xs">
+          <span class="shrink-0 text-[#A99E93]">导入到世界：</span>
+          <NSelect
+            v-model:value="importTargetId"
             size="small"
-            type="primary"
-            :loading="importingId === save.id"
-            @click="handleImportSave(save)"
-          >
-            导入
-          </NButton>
+            :disabled="Boolean(importingId)"
+            :options="instances.map(i => ({ label: i.name, value: i.id }))"
+          />
+        </div>
+        <div v-if="scanningSaves" class="flex justify-center py-8">
+          <NSpin />
+        </div>
+        <div v-else-if="localSaves.length === 0" class="py-4 text-sm text-[#A5988B]">
+          未在文档或 OneDrive 目录检测到本机 Klei 存档。
+        </div>
+        <div v-else class="max-h-80 space-y-2 overflow-y-auto">
+          <div v-for="save in localSaves" :key="save.id" class="flex items-center justify-between gap-3 rounded border border-[#322B24] p-2.5">
+            <div class="min-w-0">
+              <div class="truncate text-sm font-medium dst-emoji-text">
+                {{ save.clusterName || save.clusterDirName }}
+              </div>
+              <div class="truncate text-xs text-[#9E9184]">
+                {{ save.sourceLabel }} · {{ save.hasCaves ? '地面+洞穴' : '仅地面' }} · {{ save.modCount }} Mod
+              </div>
+            </div>
+            <NButton
+              v-if="hasPermission('backup:import')"
+              size="small"
+              type="primary"
+              :loading="importingId === save.id"
+              :disabled="Boolean(importingId)"
+              @click="handleImportSave(save)"
+            >
+              导入
+            </NButton>
+          </div>
         </div>
       </div>
     </NModal>

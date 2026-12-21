@@ -7,6 +7,7 @@ import apiSystem from '@/api/modules/system'
 import { routeToConsoleMonitor } from '@/navigation/game-routes'
 import { blurFocusedElement } from '@/utils'
 import { tryNotifyHostMemoryPressure } from '@/utils/hostMemoryPressure'
+import { createRequestId } from '@/utils/requestId'
 import { NButton, NCollapse, NCollapseItem, NForm, NFormItem, NInput, NModal, NSelect, NSpace, useNotification } from 'naive-ui'
 import { useInstallDirectoryBrowser } from '../composables/useInstallDirectoryBrowser'
 
@@ -31,6 +32,7 @@ const router = useRouter()
 
 const createLoading = ref(false)
 const createFormRef = ref<FormInst | null>(null)
+const submitRequestId = ref('')
 
 const createForm = reactive<CreateInstancePayload>({
   nodeId: '',
@@ -83,6 +85,7 @@ watch(() => props.nodes, (list) => {
 watch(() => props.show, (visible) => {
   if (visible) {
     blurFocusedElement()
+    submitRequestId.value = createRequestId()
     if (!createForm.nodeId && props.nodes.length > 0) {
       createForm.nodeId = props.nodes[0]!.id
     }
@@ -103,6 +106,7 @@ function resetCreateForm() {
 }
 
 function closeCreateModal() {
+  if (createLoading.value) return
   emit('update:show', false)
   createFormRef.value?.restoreValidation()
 }
@@ -129,19 +133,23 @@ function openDirectoryBrowser() {
 }
 
 async function createInstance() {
-  try {
-    await createFormRef.value?.validate()
-  }
-  catch {
-    return
-  }
-
+  if (createLoading.value) return
   createLoading.value = true
   try {
+    try {
+      await createFormRef.value?.validate()
+    }
+    catch {
+      return
+    }
+    if (!submitRequestId.value) {
+      submitRequestId.value = createRequestId()
+    }
     const created = await apiInstance.createInstance({
       nodeId: createForm.nodeId,
       name: createForm.name.trim(),
       gameCode: createForm.gameCode,
+      requestId: submitRequestId.value,
       installPath: createForm.installPath?.trim() || undefined,
     })
     faToast.success('实例创建成功，正在安装')
@@ -166,7 +174,10 @@ async function createInstance() {
     preset="card"
     title="创建实例"
     :style="{ width: '640px' }"
-    @update:show="emit('update:show', $event)"
+    :mask-closable="!createLoading"
+    :closable="!createLoading"
+    :close-on-esc="!createLoading"
+    @update:show="(value: boolean) => { if (!createLoading || value) emit('update:show', value) }"
   >
     <NForm
       ref="createFormRef"
@@ -217,11 +228,11 @@ async function createInstance() {
 
     <template #footer>
       <NSpace justify="end">
-        <NButton @click="closeCreateModal">
+        <NButton :disabled="createLoading" @click="closeCreateModal">
           取消
         </NButton>
         <AppAuth value="instance:create">
-          <NButton type="primary" :loading="createLoading" @click="createInstance">
+          <NButton type="primary" :loading="createLoading" :disabled="createLoading" @click="createInstance">
             确定
           </NButton>
         </AppAuth>

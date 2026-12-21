@@ -109,3 +109,107 @@ export function validateInstallPath(rawPath: string, options: InstallPathValidat
     }
   }
 }
+
+export type InstallPathConflictRelation = 'same' | 'ancestor' | 'descendant'
+
+function isPosixAbsolutePath(rawPath: string): boolean {
+  return rawPath.startsWith('/')
+}
+
+/**
+ * 规范化用于冲突比对的安装路径：
+ * - Windows 盘符路径（或 win32 平台下的非 POSIX 路径）统一为反斜杠、去除非根目录尾斜杠并转小写；
+ * - POSIX 路径使用 posix 规范化并保留大小写敏感。
+ */
+export function normalizeComparableInstallPath(
+  rawPath: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const trimmed = rawPath.trim()
+  if (isWindowsDrivePath(trimmed) || (platform === 'win32' && !isPosixAbsolutePath(trimmed))) {
+    const resolved = path.win32.resolve(path.win32.normalize(trimmed))
+    const root = path.win32.parse(resolved).root
+    const trimmedSep = resolved.length > root.length ? resolved.replace(/[\\/]+$/, '') : resolved
+    return trimmedSep.toLowerCase()
+  }
+  const resolved = path.posix.resolve(path.posix.normalize(trimmed))
+  const trimmedSep = resolved.length > 1 ? resolved.replace(/\/+$/, '') : resolved
+  return trimmedSep
+}
+
+/**
+ * 判断 targetPath 与 existingPath 的空间关系：
+ * - `same`: 同一目录；
+ * - `ancestor`: targetPath 是 existingPath 的父目录（删除 targetPath 会连带删除 existingPath）；
+ * - `descendant`: targetPath 位于 existingPath 内部。
+ */
+export function classifyInstallPathConflict(
+  targetPath: string,
+  existingPath: string,
+  platform: NodeJS.Platform = process.platform,
+): InstallPathConflictRelation | null {
+  const targetIsWin = isWindowsDrivePath(targetPath.trim()) || (platform === 'win32' && !isPosixAbsolutePath(targetPath.trim()))
+  const existingIsWin = isWindowsDrivePath(existingPath.trim()) || (platform === 'win32' && !isPosixAbsolutePath(existingPath.trim()))
+  if (targetIsWin !== existingIsWin) {
+    return null
+  }
+  const sep = targetIsWin ? '\\' : '/'
+  const normTarget = normalizeComparableInstallPath(targetPath, platform)
+  const normExisting = normalizeComparableInstallPath(existingPath, platform)
+  if (normTarget === normExisting) {
+    return 'same'
+  }
+  const targetPrefix = normTarget.endsWith(sep) ? normTarget : `${normTarget}${sep}`
+  const existingPrefix = normExisting.endsWith(sep) ? normExisting : `${normExisting}${sep}`
+  if (normTarget.startsWith(existingPrefix)) {
+    return 'descendant'
+  }
+  if (normExisting.startsWith(targetPrefix)) {
+    return 'ancestor'
+  }
+  return null
+}
+
+/** 在同节点实例列表中查找与目标安装目录重叠（相同或父子嵌套）的首个实例 */
+export function findConflictingInstallPathInstance<T extends { id: string, name: string, installPath?: string | null }>(
+  targetPath: string,
+  instances: readonly T[],
+  options: { excludeInstanceId?: string, platform?: NodeJS.Platform } = {},
+): { instance: T, relation: InstallPathConflictRelation } | undefined {
+  for (const instance of instances) {
+    if (options.excludeInstanceId && instance.id === options.excludeInstanceId) {
+      continue
+    }
+    const existingPath = instance.installPath?.trim()
+    if (!existingPath) {
+      continue
+    }
+    const relation = classifyInstallPathConflict(targetPath, existingPath, options.platform)
+    if (relation) {
+      return { instance, relation }
+    }
+  }
+  return undefined
+}
+
+/** 删除实例前检查待删目录是否仍被其他实例共享或包裹其他实例，避免连带删盘 */
+export function hasProtectedInstallPathReference<T extends { id: string, installPath?: string | null }>(
+  targetPath: string,
+  instances: readonly T[],
+  options: { excludeInstanceId: string, platform?: NodeJS.Platform },
+): boolean {
+  for (const instance of instances) {
+    if (instance.id === options.excludeInstanceId) {
+      continue
+    }
+    const existingPath = instance.installPath?.trim()
+    if (!existingPath) {
+      continue
+    }
+    const relation = classifyInstallPathConflict(targetPath, existingPath, options.platform)
+    if (relation === 'same' || relation === 'ancestor') {
+      return true
+    }
+  }
+  return false
+}

@@ -13,14 +13,16 @@ import {
 } from 'naive-ui'
 import apiBackup from '@/api/modules/backup'
 import apiCluster from '@/api/modules/cluster'
-import apiInstance from '@/api/modules/instance'
+import apiInstance, { type InstanceItem } from '@/api/modules/instance'
 import apiNode from '@/api/modules/node'
 import DstEmojiPicker from '@/components/DstEmojiPicker.vue'
 import type { DstEmojiItem } from '@/constants/dstEmoji'
 import { getDesktopBridge } from '@/utils/desktop-bridge'
 import { createDstEmojiInserter } from '@/utils/dstEmojiInsert'
+import { createRequestId } from '@/utils/requestId'
 import {
   extractWindowsDriveLetter,
+  isSameOrNestedWindowsPath,
   isSameWindowsPath,
   joinWindowsPath,
   normalizeWindowsDirectoryPath,
@@ -43,12 +45,15 @@ const currentStep = ref(1)
 const drives = ref<DriveSpaceInfo[]>([])
 const dataRoot = ref('')
 const loadedDefaultWorldRoot = ref('')
+const existingInstances = ref<InstanceItem[]>([])
 const existingInstanceCount = ref<number | null>(null)
 const fallbackSuggestedFreeGb = ref<number | null>(null)
 const changingDataRoot = ref(false)
 const worldInstallRoot = ref('D:\\BubbleSharkData\\instances')
 const worldName = ref('MyDSTWorld')
 const worldNameInputRef = ref<InstanceType<typeof NInput> | null>(null)
+const sessionFallbackFolder = ref(`world-${Date.now().toString(36)}`)
+const createRequestIdRef = ref(createRequestId())
 const proxyEnabled = ref(false)
 const detectedProxy = ref<string | null>(null)
 const followSystemProxy = ref(true)
@@ -74,6 +79,7 @@ const installPhaseText = ref('')
 const installError = ref('')
 const createdInstanceId = ref('')
 const createdInstallPath = ref('')
+const createdWorldName = ref('')
 
 const clusterToken = ref('')
 const savingToken = ref(false)
@@ -107,10 +113,76 @@ const dataRootFreeGb = computed(() => resolveDriveFreeGb(dataRoot.value))
 
 const pathError = computed(() => validateDesktopAsciiDirectoryPath(worldInstallRoot.value) ?? '')
 
-function buildSafeFolderSegment(name: string): string {
-  const cleaned = name.trim().replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '')
-  return cleaned || `world-${Date.now().toString(36)}`
+function cleanAsciiFolderSegment(name: string): string {
+  return name.trim().replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '')
 }
+
+function buildSafeFolderSegment(name: string): string {
+  return cleanAsciiFolderSegment(name) || sessionFallbackFolder.value
+}
+
+function suggestUniqueWorldName(existingNames: string[], base = 'MyDSTWorld'): string {
+  const taken = new Set(existingNames.map(item => item.trim().toLowerCase()).filter(Boolean))
+  if (!taken.has(base.toLowerCase())) {
+    return base
+  }
+  let suffix = 2
+  while (taken.has(`${base}-${suffix}`.toLowerCase())) {
+    suffix += 1
+  }
+  return `${base}-${suffix}`
+}
+
+const resolvedTargetInstallPath = computed(() => {
+  if (pathError.value) {
+    return ''
+  }
+  const baseRoot = normalizeWindowsDirectoryPath(worldInstallRoot.value)
+  if (!baseRoot) {
+    return ''
+  }
+  return joinWindowsPath(baseRoot, buildSafeFolderSegment(worldName.value))
+})
+
+const nameConflictError = computed(() => {
+  const trimmed = worldName.value.trim().toLowerCase()
+  if (!trimmed) {
+    return ''
+  }
+  const conflict = existingInstances.value.find(
+    item => item.id !== createdInstanceId.value && item.name.trim().toLowerCase() === trimmed,
+  )
+  return conflict ? `已存在同名世界「${conflict.name}」，请更换名称` : ''
+})
+
+const installPathConflictError = computed(() => {
+  const target = resolvedTargetInstallPath.value
+  if (!target) {
+    return ''
+  }
+  const conflict = existingInstances.value.find(
+    item => item.id !== createdInstanceId.value
+      && Boolean(item.installPath)
+      && isSameOrNestedWindowsPath(target, item.installPath!),
+  )
+  if (!conflict) {
+    return ''
+  }
+  return isSameWindowsPath(target, conflict.installPath!)
+    ? `安装目录已被世界「${conflict.name}」占用，请更换名称或目录`
+    : `安装目录与世界「${conflict.name}」的目录存在包含关系，请更换独立目录`
+})
+
+watch(worldName, (next, prev) => {
+  if (
+    createdInstanceId.value
+    && next.trim() !== prev.trim()
+    && next.trim() !== createdWorldName.value
+    && !cleanAsciiFolderSegment(next)
+  ) {
+    sessionFallbackFolder.value = `world-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`
+  }
+})
 
 function formatSizeMb(bytes: number): string {
   if (bytes <= 0) return '< 1 MB'
@@ -146,7 +218,12 @@ onMounted(async () => {
       worldInstallRoot.value = joinWindowsPath(suggested.path, 'instances')
     }
     if (Array.isArray(instancesRes?.data)) {
-      existingInstanceCount.value = instancesRes.data.length
+      const list = instancesRes.data as InstanceItem[]
+      existingInstances.value = list
+      existingInstanceCount.value = list.length
+      if (worldName.value === 'MyDSTWorld' && list.length > 0) {
+        worldName.value = suggestUniqueWorldName(list.map(item => item.name), 'MyDSTWorld')
+      }
     }
     proxyEnabled.value = proxy.enabled
     detectedProxy.value = proxy.detectedProxy
@@ -278,6 +355,9 @@ async function pollUntilInstalled(instanceId: string) {
 }
 
 async function handleStartInstall() {
+  if (preparing.value) {
+    return
+  }
   if (!hasPermission('instance:create') || !hasPermission('instance:update')) {
     message.error('当前账号缺少创建或更新实例权限')
     return
@@ -288,6 +368,14 @@ async function handleStartInstall() {
   }
   if (!worldName.value.trim()) {
     installError.value = '请输入世界名称'
+    return
+  }
+  if (nameConflictError.value) {
+    installError.value = nameConflictError.value
+    return
+  }
+  if (installPathConflictError.value) {
+    installError.value = installPathConflictError.value
     return
   }
 
@@ -314,18 +402,23 @@ async function handleStartInstall() {
       await bridge.updateDesktopPreferences({ defaultWorldRoot: baseRoot })
       loadedDefaultWorldRoot.value = baseRoot
     }
-    const folderName = buildSafeFolderSegment(worldName.value)
+    const trimmedName = worldName.value.trim()
+    const folderName = buildSafeFolderSegment(trimmedName)
     const targetInstallPath = joinWindowsPath(baseRoot, folderName)
-    if (createdInstanceId.value && createdInstallPath.value === targetInstallPath) {
+    if (createdInstanceId.value && createdInstallPath.value && isSameWindowsPath(createdInstallPath.value, targetInstallPath)) {
       installPhaseText.value = '正在重试下载 SteamCMD 与饥荒服务端'
       await apiInstance.updateInstance(createdInstanceId.value, { force: true })
       await pollUntilInstalled(createdInstanceId.value)
     }
     else {
+      if (createdInstanceId.value) {
+        createRequestIdRef.value = createRequestId()
+      }
       const createRes = await apiInstance.createInstance({
         nodeId,
-        name: worldName.value.trim(),
+        name: trimmedName,
         gameCode: '343050',
+        requestId: createRequestIdRef.value,
         installPath: targetInstallPath,
       })
       const createdId = (createRes.data as { id?: string })?.id
@@ -334,6 +427,7 @@ async function handleStartInstall() {
       }
       createdInstanceId.value = createdId
       createdInstallPath.value = targetInstallPath
+      createdWorldName.value = trimmedName
       installPhaseText.value = '正在下载 SteamCMD 与饥荒服务端'
       await pollUntilInstalled(createdId)
     }
@@ -439,6 +533,9 @@ async function enterCreatedWorkbench() {
 }
 
 async function handleImportSave(candidate: LocalKleiSaveCandidate) {
+  if (importingSaveId.value) {
+    return
+  }
   if (!hasPermission('backup:import')) {
     message.error('当前账号缺少导入存档权限')
     return
@@ -516,6 +613,9 @@ async function handleSkipToGallery() {
                 @select="handleInsertWorldNameEmoji"
               />
             </div>
+            <p v-if="nameConflictError" class="mt-1 text-xs text-red-400">
+              {{ nameConflictError }}
+            </p>
           </div>
 
           <div v-if="isFirstTimeSetup && hasPermission('settings:write')" class="rounded-lg border border-[#302922] bg-[#171412] p-3">
@@ -549,8 +649,8 @@ async function handleSkipToGallery() {
                 选择目录
               </NButton>
             </div>
-            <p v-if="pathError" class="mt-1 text-xs text-red-400">
-              {{ pathError }}
+            <p v-if="pathError || installPathConflictError" class="mt-1 text-xs text-red-400">
+              {{ pathError || installPathConflictError }}
             </p>
           </div>
 
@@ -583,7 +683,7 @@ async function handleSkipToGallery() {
               v-if="hasPermission('instance:create') && hasPermission('instance:update')"
               type="primary"
               :loading="preparing"
-              :disabled="Boolean(pathError) || preparing || changingDataRoot"
+              :disabled="Boolean(pathError || nameConflictError || installPathConflictError) || preparing || changingDataRoot"
               @click="handleStartInstall"
             >
               {{ preparing ? '正在下载服务端...' : '创建并下载服务端' }}
@@ -641,7 +741,7 @@ async function handleSkipToGallery() {
         <div class="space-y-4">
           <div class="flex items-center justify-between">
             <span class="field-label">本机已有存档</span>
-            <NButton size="small" :loading="scanningSaves" @click="loadLocalSaves">
+            <NButton size="small" :loading="scanningSaves" :disabled="Boolean(importingSaveId)" @click="loadLocalSaves">
               重新扫描
             </NButton>
           </div>
@@ -677,7 +777,7 @@ async function handleSkipToGallery() {
           </div>
 
           <div class="flex justify-end pt-2">
-            <NButton type="primary" @click="enterCreatedWorkbench">
+            <NButton type="primary" :disabled="Boolean(importingSaveId)" @click="enterCreatedWorkbench">
               完成并进入工作台
             </NButton>
           </div>

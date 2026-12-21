@@ -51,6 +51,7 @@ export const createInstanceBodySchema = z.object({
   nodeId: z.string().trim().min(1).max(128),
   name: z.string().trim().min(1).max(128),
   gameCode: z.string().trim().min(1).max(64),
+  requestId: z.string().trim().min(1).max(128).optional(),
   installPath: optionalPathSchema,
   configPath: optionalPathSchema,
   queryPort: portSchema.optional(),

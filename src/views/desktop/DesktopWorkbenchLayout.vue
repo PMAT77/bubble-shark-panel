@@ -23,12 +23,7 @@ import { resolveRouterViewKey } from '@/router/view-key'
 import { copyTextToClipboard } from '@/utils/copyToClipboard'
 import { getDesktopBridge } from '@/utils/desktop-bridge'
 import { dstSeasonLabel } from '@/views/node/instance/instanceCommandShortcuts'
-import { getCurrentStartupFailure, getStartupFailureView, isInstanceWorldReady } from '@/views/node/instance/startupPresentation'
-import {
-  dismissStartupFailure,
-  getStartupFailureSignature,
-  isStartupFailureDismissed,
-} from '@/views/node/instance/startupFailureDismissal'
+import { getCurrentStartupFailure, isPrimaryWorldReady } from '@/views/node/instance/startupPresentation'
 import type { DesktopReleaseNotesState, LocalKleiSaveCandidate } from '../../../shared/contracts/desktop-ipc'
 import DesktopReleaseNotesModal from './DesktopReleaseNotesModal.vue'
 import {
@@ -140,34 +135,26 @@ const worldTabs = computed(() => {
 })
 
 const activeStartupFailure = computed(() => activeInstance.value ? getCurrentStartupFailure(activeInstance.value) : null)
-const activeStartupFailureSignature = computed(() =>
-  activeInstance.value ? getStartupFailureSignature(activeInstance.value) : null,
-)
-const startupFailureDismissed = ref(false)
-watch([activeInstanceId, activeStartupFailureSignature], () => {
-  startupFailureDismissed.value = activeInstance.value ? isStartupFailureDismissed(activeInstance.value) : false
-}, { immediate: true })
 
-function dismissActiveStartupFailure() {
-  const item = activeInstance.value
-  if (!item) return
-  dismissStartupFailure(item)
-  startupFailureDismissed.value = true
+function handleStatusBadgeClick() {
+  if (activeStartupFailure.value && activeWorldTab.value !== 'overview') {
+    void handleSelectTab('overview')
+  }
 }
 
 function getWorldStatusTone(item: InstanceItem): { label: string, dotClass: string, badgeClass: string } {
   const failure = getCurrentStartupFailure(item)
   if (failure) {
-    return failure.tone === 'error' || failure.kind === 'token_invalid'
+    return failure.scope === 'partial_world' || failure.tone === 'warning'
       ? {
-          label: failure.badge,
-          dotClass: 'bg-[#ef6b6b]',
-          badgeClass: 'bg-[#ef6b6b]/15 text-[#f59c9c]',
-        }
-      : {
           label: failure.badge,
           dotClass: 'bg-[#e8923a]',
           badgeClass: 'bg-[#e8923a]/18 text-[#f5b36b]',
+        }
+      : {
+          label: failure.badge,
+          dotClass: 'bg-[#ef6b6b]',
+          badgeClass: 'bg-[#ef6b6b]/15 text-[#f59c9c]',
         }
   }
   if (item.status === 'running') {
@@ -214,9 +201,10 @@ function formatSidebarRightTag(item: InstanceItem): string {
 }
 
 function formatSidebarSubLine(item: InstanceItem): string {
-  const failure = getStartupFailureView(item)
+  const failure = getCurrentStartupFailure(item)
   if (failure) {
-    return failure.kind === 'token_invalid' ? 'Klei 令牌被拒绝 · 点击处理' : `${failure.badge} · 点击查看`
+    if (failure.scope === 'partial_world') return `主世界运行中 · ${failure.badge}`
+    return failure.kind === 'token_invalid' ? 'Klei 令牌被拒绝' : failure.badge
   }
   const summary = roomSummaryMap.value[item.id]
   if (summary?.enabledWorldCount && summary.enabledWorldCount > 0) {
@@ -226,6 +214,14 @@ function formatSidebarSubLine(item: InstanceItem): string {
     return `${summary.cavesConfigured ? '地面 + 洞穴' : '仅地面'} · 端口 ${item.gamePort ?? 10999}`
   }
   return `端口 ${item.gamePort ?? 10999}`
+}
+
+function sidebarSubLineClass(item: InstanceItem): string {
+  const failure = getCurrentStartupFailure(item)
+  if (!failure) return 'text-[#8D8277]'
+  return failure.scope === 'partial_world' || failure.tone === 'warning'
+    ? 'text-[#F5B36B]'
+    : 'text-[#F59C9C]'
 }
 
 const activeHeaderMeta = computed(() => {
@@ -257,7 +253,7 @@ async function refreshActiveWorldState(target: InstanceItem | null) {
   if (
     !target
     || target.status !== 'running'
-    || !isInstanceWorldReady(target)
+    || !isPrimaryWorldReady(target)
     || !hasPermission('instance.console:read')
     || appAccountStore.isGuestRole
   ) {
@@ -545,6 +541,9 @@ async function openImportLocalModal() {
 }
 
 async function handleImportSave(candidate: LocalKleiSaveCandidate) {
+  if (importingId.value) {
+    return
+  }
   if (!hasPermission('backup:import')) {
     message.error('缺少导入权限')
     return
@@ -729,7 +728,7 @@ async function handleConfirmDeleteInstance() {
             </div>
             <div
               class="mt-1 truncate pl-4 text-[11px]"
-              :class="getStartupFailureView(item) ? 'text-[#F59C9C]' : 'text-[#8D8277]'"
+              :class="sidebarSubLineClass(item)"
             >
               {{ formatSidebarSubLine(item) }}
             </div>
@@ -776,7 +775,19 @@ async function handleConfirmDeleteInstance() {
               <h2 class="m-0 max-w-md truncate text-lg font-semibold text-[#FAF4EE] dst-emoji-text">
                 {{ activeInstance.name }}
               </h2>
+              <button
+                v-if="activeStartupFailure && activeWorldTab !== 'overview'"
+                type="button"
+                class="inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs transition-opacity hover:opacity-85"
+                :class="getWorldStatusTone(activeInstance).badgeClass"
+                title="点击查看概览详情"
+                @click="handleStatusBadgeClick"
+              >
+                <span class="h-1.5 w-1.5 rounded-full" :class="getWorldStatusTone(activeInstance).dotClass" />
+                {{ getWorldStatusTone(activeInstance).label }}
+              </button>
               <span
+                v-else
                 class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs"
                 :class="getWorldStatusTone(activeInstance).badgeClass"
               >
@@ -811,7 +822,7 @@ async function handleConfirmDeleteInstance() {
             </NButton>
 
             <NButton
-              v-if="activeStartupFailure && activeStartupFailure.kind !== 'token_invalid' && hasPermission('instance.console:read')"
+              v-if="activeStartupFailure?.scope === 'instance' && activeStartupFailure.kind !== 'token_invalid' && hasPermission('instance.console:read')"
               size="small"
               @click="handleSelectTab('console')"
             >
@@ -830,19 +841,6 @@ async function handleConfirmDeleteInstance() {
             </NDropdown>
           </div>
         </div>
-
-        <NAlert
-          v-if="activeStartupFailure && !startupFailureDismissed"
-          :type="activeStartupFailure.tone === 'error' ? 'error' : 'warning'"
-          class="mb-3"
-          closable
-          @close="dismissActiveStartupFailure"
-        >
-          <div class="space-y-1">
-            <div class="text-xs font-medium">{{ activeStartupFailure.title }}</div>
-            <p class="m-0 text-xs opacity-85">{{ activeStartupFailure.message }}</p>
-          </div>
-        </NAlert>
 
         <nav class="-mb-px flex items-center gap-1 overflow-x-auto whitespace-nowrap" aria-label="世界工作台页签">
           <button
@@ -878,13 +876,25 @@ async function handleConfirmDeleteInstance() {
     </main>
 
     <!-- 导入本机客户端存档弹窗 -->
-    <NModal v-model:show="showImportModal" preset="card" title="导入本机客户端存档" style="width: 540px; max-width: 94vw;">
+    <NModal
+      v-model:show="showImportModal"
+      preset="card"
+      title="导入本机客户端存档"
+      style="width: 540px; max-width: 94vw;"
+      :mask-closable="!importingId"
+      :closable="!importingId"
+      :close-on-esc="!importingId"
+    >
       <div class="space-y-3">
+        <p class="m-0 text-xs text-[#A99E93]">
+          导入将覆盖所选世界的存档，覆盖前会自动备份。
+        </p>
         <div v-if="instances.length > 0" class="flex items-center gap-2 text-xs">
           <span class="shrink-0 text-[#A99E93]">导入到世界：</span>
           <NSelect
             v-model:value="importTargetId"
             size="small"
+            :disabled="Boolean(importingId)"
             :options="instances.map(i => ({ label: i.name, value: i.id }))"
           />
         </div>
@@ -909,6 +919,7 @@ async function handleConfirmDeleteInstance() {
               size="small"
               type="primary"
               :loading="importingId === save.id"
+              :disabled="Boolean(importingId)"
               @click="handleImportSave(save)"
             >
               导入

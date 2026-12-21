@@ -97,4 +97,31 @@ describe('instance API contracts', () => {
       configPath: undefined,
     })
   })
+
+  it('accepts optional requestId on create payload for idempotency', () => {
+    const withId = createInstanceBodySchema.safeParse({
+      nodeId: 'local-node',
+      name: 'MyDSTWorld',
+      gameCode: '343050',
+      requestId: '  req-123  ',
+    })
+    assert.equal(withId.success, true)
+    assert.equal(withId.success ? withId.data.requestId : null, 'req-123')
+
+    const withoutId = createInstanceBodySchema.safeParse({
+      nodeId: 'local-node',
+      name: 'MyDSTWorld',
+      gameCode: '343050',
+    })
+    assert.equal(withoutId.success, true)
+    assert.equal(withoutId.success ? withoutId.data.requestId : 'missing', undefined)
+
+    const emptyId = createInstanceBodySchema.safeParse({
+      nodeId: 'local-node',
+      name: 'MyDSTWorld',
+      gameCode: '343050',
+      requestId: '   ',
+    })
+    assert.equal(emptyId.success, false)
+  })
 })

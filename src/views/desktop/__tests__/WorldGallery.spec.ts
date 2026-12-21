@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { NAlert } from 'naive-ui'
+import { NAlert, NModal, NSelect } from 'naive-ui'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import WorldGallery from '../WorldGallery.vue'
 import { DESKTOP_ROUTE_NAMES } from '../desktop-routes'
@@ -11,6 +11,7 @@ const {
   startInstanceMock,
   stopInstanceMock,
   getInstanceConnectInfoMock,
+  importLocalSaveDirectoryMock,
 } = vi.hoisted(() => ({
   pushMock: vi.fn(),
   replaceMock: vi.fn(),
@@ -18,6 +19,7 @@ const {
   startInstanceMock: vi.fn(),
   stopInstanceMock: vi.fn(),
   getInstanceConnectInfoMock: vi.fn(),
+  importLocalSaveDirectoryMock: vi.fn(),
 }))
 
 vi.mock('vue-router', () => ({
@@ -46,7 +48,7 @@ vi.mock('@/api/modules/cluster', () => ({
 
 vi.mock('@/api/modules/backup', () => ({
   default: {
-    importLocalSaveDirectory: vi.fn(),
+    importLocalSaveDirectory: importLocalSaveDirectoryMock,
   },
 }))
 
@@ -254,5 +256,122 @@ describe('WorldGallery.vue', () => {
     expect(wrapper.text()).toContain('令牌失效')
     expect(wrapper.text()).toContain('更新令牌')
     expect(wrapper.text()).not.toContain('旧错误原文')
+  })
+
+  it('shows warning badge for partial world failure and hides stale lastError when stopped', async () => {
+    getInstanceListMock.mockResolvedValue({
+      data: [
+        {
+          id: 'partial-1',
+          name: '洞穴异常服',
+          status: 'running',
+          gamePort: 10999,
+          runtimeReadyAt: '2026-01-01T00:01:00.000Z',
+          lastError: '洞穴启动失败：超时',
+          lastErrorPhase: 'runtime',
+          startup: {
+            taskId: 't-partial',
+            status: 'failed',
+            phase: 'failed',
+            master: { state: 'ready' },
+            caves: { state: 'failed' },
+            diagnosis: { code: 'shard_connect_timeout', message: '洞穴未连接主世界' },
+          },
+        },
+        {
+          id: 'stopped-1',
+          name: '已停历史服',
+          status: 'stopped',
+          gamePort: 11002,
+          lastError: '历史残留错误不应该展示',
+          lastErrorPhase: 'runtime',
+          startup: null,
+        },
+      ],
+    })
+    const wrapper = mount(WorldGallery, { global: { stubs: { FaIcon: true } } })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('洞穴异常')
+    expect(wrapper.text()).toContain('洞穴未连接主世界')
+    expect(wrapper.text()).not.toContain('历史残留错误不应该展示')
+  })
+
+  it('lets user choose target world and prevents duplicate clicks when importing local saves', async () => {
+    let resolveImport!: () => void
+    importLocalSaveDirectoryMock.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveImport = () => resolve({ data: { isSuccess: true } })
+    }))
+    getInstanceListMock.mockResolvedValue({
+      data: [
+        { id: 'inst-1', name: '世界一', status: 'stopped', gamePort: 10999 },
+        { id: 'inst-2', name: '世界二', status: 'stopped', gamePort: 11001 },
+      ],
+    })
+    window.bspDesktop!.scanLocalKleiSaves = vi.fn().mockResolvedValue([
+      {
+        id: 'save-1',
+        clusterDirName: 'Cluster_1',
+        clusterPath: 'C:\\Saves\\Cluster_1',
+        clusterName: '存档一',
+        sourceLabel: '文档目录',
+        hasMaster: true,
+        hasCaves: true,
+        hasTokenFile: true,
+        modCount: 1,
+        sizeBytes: 1024,
+        updatedAt: null,
+      },
+      {
+        id: 'save-2',
+        clusterDirName: 'Cluster_2',
+        clusterPath: 'C:\\Saves\\Cluster_2',
+        clusterName: '存档二',
+        sourceLabel: '文档目录',
+        hasMaster: true,
+        hasCaves: false,
+        hasTokenFile: false,
+        modCount: 0,
+        sizeBytes: 1024,
+        updatedAt: null,
+      },
+    ])
+
+    const wrapper = mount(WorldGallery, { global: { stubs: { FaIcon: true } } })
+    await flushPromises()
+
+    const openBtn = wrapper.findAll('button').find(b => b.text().includes('导入本机存档'))
+    expect(openBtn).toBeDefined()
+    await openBtn!.trigger('click')
+    await flushPromises()
+
+    const select = wrapper.findComponent(NSelect)
+    expect(select.exists()).toBe(true)
+    select.vm.$emit('update:value', 'inst-2')
+    await flushPromises()
+
+    const modalImportBtns = [...document.body.querySelectorAll('button')].filter(btn => btn.textContent?.trim() === '导入')
+    expect(modalImportBtns).toHaveLength(2)
+    modalImportBtns[0]!.click()
+    await flushPromises()
+    modalImportBtns[0]!.click()
+    modalImportBtns[1]!.click()
+    await flushPromises()
+
+    expect(importLocalSaveDirectoryMock).toHaveBeenCalledTimes(1)
+    expect(importLocalSaveDirectoryMock).toHaveBeenCalledWith({
+      instanceId: 'inst-2',
+      sourceClusterPath: 'C:\\Saves\\Cluster_1',
+      sourceLabel: '文档目录',
+    })
+    expect(modalImportBtns[0]!.disabled).toBe(true)
+    expect(modalImportBtns[1]!.disabled).toBe(true)
+    const importModal = wrapper.findAllComponents(NModal).find(m => m.props('title') === '导入本机客户端存档')
+    expect(importModal?.props('maskClosable')).toBe(false)
+    expect(importModal?.props('closable')).toBe(false)
+
+    resolveImport()
+    await flushPromises()
+    wrapper.unmount()
   })
 })

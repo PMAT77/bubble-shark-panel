@@ -24,6 +24,7 @@ import {
   getServerNodeById,
   getSystemBackupSettings,
   getSystemSteamcmdConfig,
+  listGameInstances,
   removePlayerProfilesByInstance,
   updateGameInstanceAutoStart,
   updateGameInstanceRuntime,
@@ -39,7 +40,11 @@ import { authorizeInstance, resolveAuthorizedContext, resolveInstanceScope } fro
 import { ensureContainerRuntimeReady, removeInstanceContainer, stopInstanceContainer } from './container-lifecycle'
 import { allocateDstGamePort, collectReservedDstPortsOnNode, isDstPortBlockAvailable } from './dst-port-service'
 import { applyDstPortAutoAllocate } from './dst-port-sync'
-import { validateInstallPath } from './install-path-validation'
+import {
+  findConflictingInstallPathInstance,
+  hasProtectedInstallPathReference,
+  validateInstallPath,
+} from './install-path-validation'
 import {
   cancelInstallJob,
   clearInstallJobTracking,
@@ -68,6 +73,26 @@ import {
   resolveSteamcmdCommandForUpdateCheck,
 } from './update-check'
 
+const CREATE_REQUEST_TTL_MS = 10 * 60 * 1000
+const recentCreateRequests = new Map<string, { instanceId: string, expiresAt: number }>()
+
+function normalizeComparableInstanceName(name: string): string {
+  return name.trim().toLowerCase()
+}
+
+function pruneExpiredCreateRequests(now: number): void {
+  for (const [key, entry] of recentCreateRequests.entries()) {
+    if (entry.expiresAt <= now) {
+      recentCreateRequests.delete(key)
+    }
+  }
+}
+
+/** 仅用于单元测试清理创建幂等缓存 */
+export function clearCreateInstanceIdempotencyCacheForTest(): void {
+  recentCreateRequests.clear()
+}
+
 /** 实例创建、更新检查、手动更新、自动分配端口与删除路由 */
 export function registerInstanceCrudRoutes(app: FastifyInstance) {
   app.post('/app/instance/create', async (request): Promise<ApiSuccessResponse<Awaited<ReturnType<typeof createGameInstance>>> | ApiErrorResponse> => {
@@ -84,6 +109,7 @@ export function registerInstanceCrudRoutes(app: FastifyInstance) {
     const nodeId = body.nodeId
     const name = body.name
     const gameCode = body.gameCode
+    const requestId = body.requestId?.trim() || ''
     const manualInstallPath = normalizeInstallPath(body.installPath)
     if (!nodeId) return businessError('请选择节点', request)
     if (nodeId !== LOCAL_NODE_ID) return businessError('当前仅支持在本地节点创建实例', request)
@@ -107,64 +133,118 @@ export function registerInstanceCrudRoutes(app: FastifyInstance) {
     if (!manualInstallPath) {
       app.log.info({ nodeId, gameCode: selectedGame.appId, installPath }, '创建实例未填写安装目录，已回退到默认实例数据目录')
     }
-    const create = async () => {
-      let gamePort = normalizePort(body.gamePort)
-      if (gameCode === DST_APP_ID) {
-        if (gamePort === null) {
-          gamePort = await allocateDstGamePort(nodeId)
-        }
-        else {
-          const reserved = await collectReservedDstPortsOnNode(nodeId)
-          if (!isDstPortBlockAvailable(gamePort, reserved)) throw new Error('游戏端口对应的端口组无效或已被预留')
-          const conflicts = await findHostUdpPortConflicts(collectDstPortBlock(gamePort))
-          if (conflicts.length) throw new Error(`端口 ${conflicts.join('、')} 已被占用`)
-        }
-      }
-      return createGameInstance({
-        id: instanceId,
-        nodeId,
-        name,
-        gameCode,
-        status: 'pending_install',
-        installPath,
-        configPath: body.configPath?.trim() || null,
-        queryPort: normalizePort(body.queryPort),
-        gamePort,
-        rconPort: normalizePort(body.rconPort),
-        lastExitCode: null,
-        lastCommand: '等待安装任务启动',
-        lastError: null,
-        autoStart: body.autoStart === true,
-      })
-    }
-    let instance
+
+    type CreateOutcome =
+      | { kind: 'ok', instance: Awaited<ReturnType<typeof createGameInstance>>, reused: boolean }
+      | { kind: 'error', message: string }
+      | { kind: 'memory_pressure', pressure: NonNullable<ReturnType<typeof getInstallHostMemoryPressure>> }
+
+    const dedupeKey = requestId ? `${nodeId}:${creatorUserId}:${requestId}` : ''
+    let outcome: CreateOutcome
     try {
-      instance = await (gameCode === DST_APP_ID ? withDstPortOperation(nodeId, create) : create())
+      outcome = await withDstPortOperation(nodeId, async (): Promise<CreateOutcome> => {
+        if (dedupeKey) {
+          pruneExpiredCreateRequests(Date.now())
+          const cached = recentCreateRequests.get(dedupeKey)
+          if (cached) {
+            const existing = await getGameInstanceById(cached.instanceId)
+            if (existing) {
+              return { kind: 'ok', instance: existing, reused: true }
+            }
+            recentCreateRequests.delete(dedupeKey)
+          }
+        }
+
+        const existingOnNode = await listGameInstances({ nodeId })
+        const comparableName = normalizeComparableInstanceName(name)
+        const duplicateName = existingOnNode.find(item => normalizeComparableInstanceName(item.name) === comparableName)
+        if (duplicateName) {
+          return { kind: 'error', message: `实例名称「${name}」已存在，请更换名称` }
+        }
+        const pathConflict = findConflictingInstallPathInstance(installPath, existingOnNode)
+        if (pathConflict) {
+          return {
+            kind: 'error',
+            message: pathConflict.relation === 'same'
+              ? `安装目录已被实例「${pathConflict.instance.name}」占用，请更换目录`
+              : `安装目录与实例「${pathConflict.instance.name}」的目录存在包含关系，请更换独立目录`,
+          }
+        }
+
+        let gamePort = normalizePort(body.gamePort)
+        if (gameCode === DST_APP_ID) {
+          if (gamePort === null) {
+            gamePort = await allocateDstGamePort(nodeId)
+          }
+          else {
+            const reserved = await collectReservedDstPortsOnNode(nodeId)
+            if (!isDstPortBlockAvailable(gamePort, reserved)) throw new Error('游戏端口对应的端口组无效或已被预留')
+            const conflicts = await findHostUdpPortConflicts(collectDstPortBlock(gamePort))
+            if (conflicts.length) throw new Error(`端口 ${conflicts.join('、')} 已被占用`)
+          }
+        }
+        const created = await createGameInstance({
+          id: instanceId,
+          nodeId,
+          name,
+          gameCode,
+          status: 'pending_install',
+          installPath,
+          configPath: body.configPath?.trim() || null,
+          queryPort: normalizePort(body.queryPort),
+          gamePort,
+          rconPort: normalizePort(body.rconPort),
+          lastExitCode: null,
+          lastCommand: '等待安装任务启动',
+          lastError: null,
+          autoStart: body.autoStart === true,
+        })
+        app.log.info({ instanceId, gameCode, installPath, gamePort: created.gamePort, steamcmdCommand }, '实例已创建，后台开始执行 SteamCMD 安装')
+        try {
+          await addUserInstanceGrants(creatorUserId, [created.id], creatorUserId)
+        }
+        catch (error) {
+          await deleteGameInstanceById(created.id)
+          throw error
+        }
+        const started = startInstallJob(app, {
+          instanceId,
+          appId: gameCode,
+          instanceName: name,
+          gamePort: created.gamePort,
+          installPath,
+          steamcmdCommand,
+          steamcmdCredentials,
+        })
+        if (started !== 'started') {
+          await deleteGameInstanceById(instanceId)
+          if (started === 'busy') return { kind: 'error', message: '该实例已有安装任务进行中' }
+          const blockedPressure = getInstallHostMemoryPressure()
+          if (blockedPressure) return { kind: 'memory_pressure', pressure: blockedPressure }
+          return { kind: 'error', message: '宿主机内存不足，无法启动安装' }
+        }
+        if (dedupeKey) {
+          recentCreateRequests.set(dedupeKey, {
+            instanceId: created.id,
+            expiresAt: Date.now() + CREATE_REQUEST_TTL_MS,
+          })
+        }
+        return { kind: 'ok', instance: created, reused: false }
+      })
     }
     catch (error) {
       return businessError(error instanceof Error ? error.message : '无法分配游戏端口', request)
     }
-    const { gamePort } = instance
-    app.log.info({ instanceId, gameCode, installPath, gamePort, steamcmdCommand }, '实例已创建，后台开始执行 SteamCMD 安装')
-    try { await addUserInstanceGrants(creatorUserId, [instance.id], creatorUserId) }
-    catch (error) { await deleteGameInstanceById(instance.id); throw error }
-    const started = startInstallJob(app, {
-      instanceId,
-      appId: gameCode,
-      instanceName: name,
-      gamePort,
-      installPath,
-      steamcmdCommand,
-      steamcmdCredentials,
-    })
-    if (started !== 'started') {
-      await deleteGameInstanceById(instanceId)
-      if (started === 'busy') return businessError('该实例已有安装任务进行中', request)
-      const blockedPressure = getInstallHostMemoryPressure()
-      if (blockedPressure) return hostMemoryPressureError(blockedPressure, request)
-      return businessError('宿主机内存不足，无法启动安装', request)
+
+    if (outcome.kind === 'memory_pressure') {
+      return hostMemoryPressureError(outcome.pressure, request)
     }
-    return success({ ...instance, installTaskId: getInstallTaskId(instance.id), taskId: getInstallTaskId(instance.id) }, request)
+    if (outcome.kind === 'error') {
+      return businessError(outcome.message, request)
+    }
+    const { instance } = outcome
+    const taskId = getInstallTaskId(instance.id)
+    return success({ ...instance, installTaskId: taskId, taskId }, request)
   })
 
   app.post('/app/instance/check-updates', async (request): Promise<ApiSuccessResponse<InstanceUpdateCheckJobStatus> | ApiErrorResponse> => {
@@ -366,7 +446,11 @@ export function registerInstanceCrudRoutes(app: FastifyInstance) {
     }
     const deleted = await deleteGameInstanceById(id)
     if (!deleted) return businessError('实例不存在', request)
-    if (fs.existsSync(installPath)) {
+    const remainingOnNode = await listGameInstances({ nodeId: current.nodeId })
+    if (hasProtectedInstallPathReference(installPath, remainingOnNode, { excludeInstanceId: id })) {
+      app.log.warn({ instanceId: id, installPath }, '检测到其他实例仍共享该安装目录，已跳过物理目录删除以保护现有存档')
+    }
+    else if (fs.existsSync(installPath)) {
       try {
         fs.rmSync(installPath, { recursive: true, force: true, maxRetries: 2, retryDelay: 200 })
       }

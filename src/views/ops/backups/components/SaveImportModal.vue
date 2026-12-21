@@ -45,6 +45,7 @@ const uploading = ref(false)
 const uploadPercent = ref(0)
 const uploadError = ref<string | null>(null)
 const submitting = ref(false)
+const confirmDialogOpen = ref(false)
 const probeResult = ref<SaveImportProbeResult | null>(null)
 const selectedPath = ref<string | null>(null)
 const clusterToken = ref('')
@@ -74,7 +75,7 @@ const tokenSourceLabels: Record<SaveImportTokenSource, string> = {
   none: '未配置',
 }
 
-const canSubmit = computed(() => Boolean(props.instanceId) && Boolean(selectedCandidate.value) && !submitting.value)
+const canSubmit = computed(() => Boolean(props.instanceId) && Boolean(selectedCandidate.value) && !submitting.value && !confirmDialogOpen.value)
 
 function resetForm() {
   selectedFile.value = null
@@ -82,6 +83,7 @@ function resetForm() {
   uploadPercent.value = 0
   uploadError.value = null
   submitting.value = false
+  confirmDialogOpen.value = false
   probeResult.value = null
   selectedPath.value = null
   clusterToken.value = ''
@@ -157,6 +159,9 @@ async function uploadArchive(file: File) {
 }
 
 function confirmImport() {
+  if (submitting.value || confirmDialogOpen.value) {
+    return
+  }
   const candidate = selectedCandidate.value
   if (!candidate || !props.instanceId || !probeResult.value) {
     return
@@ -165,12 +170,31 @@ function confirmImport() {
     + candidate.dirName + '）。已有存档会先自动备份为「导入前」，可在备份列表恢复。'
     + (candidate.migration ? '迁移包中的 Mod 列表与文件也会替换目标内容；缺文件项保留为待下载，不自动联网。' : '')
     + '导入前请先停止实例，并确认游戏已安装。'
+  confirmDialogOpen.value = true
   dialog.warning({
     title: '确认导入存档',
     content,
     positiveText: '开始导入',
     negativeText: '取消',
+    onNegativeClick: () => {
+      confirmDialogOpen.value = false
+    },
+    onClose: () => {
+      confirmDialogOpen.value = false
+    },
+    onMaskClick: () => {
+      confirmDialogOpen.value = false
+    },
+    onEsc: () => {
+      confirmDialogOpen.value = false
+    },
+    onAfterLeave: () => {
+      confirmDialogOpen.value = false
+    },
     onPositiveClick: async () => {
+      if (submitting.value) {
+        return
+      }
       submitting.value = true
       try {
         const response = await apiBackup.importSave({
@@ -188,6 +212,7 @@ function confirmImport() {
       }
       finally {
         submitting.value = false
+        confirmDialogOpen.value = false
       }
     },
   })
@@ -206,7 +231,10 @@ watch(() => props.show, (visible) => {
     preset="card"
     title="导入外部存档"
     style="width: min(720px, 94vw)"
-    @update:show="(value: boolean) => emit('update:show', value)"
+    :mask-closable="!submitting"
+    :closable="!submitting"
+    :close-on-esc="!submitting"
+    @update:show="(value: boolean) => { if (!submitting || value) emit('update:show', value) }"
   >
     <div class="importer">
       <template v-if="!importResult">
@@ -227,7 +255,7 @@ watch(() => props.show, (visible) => {
               class="importer-file-input"
               @change="onFileChange"
             >
-            <NButton size="small" :disabled="uploading" @click="pickFile">
+            <NButton size="small" :disabled="uploading || submitting" @click="pickFile">
               {{ selectedFile ? '重新选择文件' : '选择文件…' }}
             </NButton>
             <span v-if="selectedFile" class="importer-file-name">
@@ -407,7 +435,7 @@ watch(() => props.show, (visible) => {
 
     <template #footer>
       <div class="importer-footer">
-        <NButton size="small" @click="emit('update:show', false)">
+        <NButton size="small" :disabled="submitting" @click="emit('update:show', false)">
           {{ importResult ? '关闭' : '取消' }}
         </NButton>
         <NButton

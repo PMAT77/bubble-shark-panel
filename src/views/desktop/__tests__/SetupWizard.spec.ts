@@ -501,4 +501,150 @@ describe('SetupWizard.vue', () => {
     expect((inputs[1]!.element as HTMLInputElement).value).toBe('G:\\BubbleSharkData\\instances')
     expect(wrapper.text()).toContain('G:\\BubbleSharkData')
   })
+
+  it('prevents duplicate createInstance calls on rapid double-click and sends requestId', async () => {
+    let resolveNodes!: () => void
+    const apiNode = (await import('@/api/modules/node')).default
+    vi.mocked(apiNode.getNodeList).mockImplementationOnce(() => new Promise((resolve) => {
+      resolveNodes = () => resolve({ data: [{ id: 'local-node' }] } as never)
+    }))
+    createInstanceMock.mockResolvedValue({ data: { id: 'inst-once' } })
+    getInstanceListMock
+      .mockResolvedValueOnce({ data: [] })
+      .mockResolvedValue({
+        data: [{ id: 'inst-once', status: 'stopped', installPercent: 100, installLogStatus: 'success', lastError: null }],
+      })
+    getInstallLogMock.mockResolvedValue({
+      data: { progress: { phase: '完成', overallPercent: 100 } },
+    })
+
+    const wrapper = mount(SetupWizard, { global: { stubs: { FaIcon: true } } })
+    await flushPromises()
+
+    const startBtn = wrapper.findAll('button').find(b => b.text().includes('创建并下载服务端'))!
+    await startBtn.trigger('click')
+    await startBtn.trigger('click')
+    resolveNodes()
+    await flushPromises()
+
+    expect(createInstanceMock).toHaveBeenCalledTimes(1)
+    expect(createInstanceMock).toHaveBeenCalledWith(expect.objectContaining({
+      requestId: expect.any(String),
+    }))
+  })
+
+  it('reuses createdInstanceId when retrying install for a Chinese-only world name', async () => {
+    createInstanceMock.mockResolvedValue({ data: { id: 'inst-cn' } })
+    updateInstanceMock.mockResolvedValue({ data: {} })
+    getInstanceListMock
+      .mockResolvedValueOnce({ data: [] })
+      .mockResolvedValueOnce({
+        data: [{ id: 'inst-cn', status: 'error', installPercent: 10, installLogStatus: 'failed', lastError: '下载失败' }],
+      })
+      .mockResolvedValueOnce({
+        data: [{ id: 'inst-cn', status: 'stopped', installPercent: 100, installLogStatus: 'success', lastError: null }],
+      })
+    getInstallLogMock.mockResolvedValue({
+      data: { progress: { phase: '完成', overallPercent: 100 } },
+    })
+
+    const wrapper = mount(SetupWizard, { global: { stubs: { FaIcon: true } } })
+    await flushPromises()
+
+    const nameInput = wrapper.findAll('input')[0]!
+    await nameInput.setValue('纯中文测试世界')
+    await flushPromises()
+
+    const getStartBtn = () => wrapper.findAll('button').find(b => b.text().includes('创建并下载服务端'))!
+    await getStartBtn().trigger('click')
+    await flushPromises()
+    expect(createInstanceMock).toHaveBeenCalledTimes(1)
+    const firstPath = createInstanceMock.mock.calls[0]![0].installPath
+
+    // 推进时间戳模拟用户等待后重试
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000)
+    await getStartBtn().trigger('click')
+    await flushPromises()
+    nowSpy.mockRestore()
+
+    expect(createInstanceMock).toHaveBeenCalledTimes(1)
+    expect(updateInstanceMock).toHaveBeenCalledTimes(1)
+    expect(updateInstanceMock).toHaveBeenCalledWith('inst-cn', { force: true })
+    expect(firstPath).toMatch(/^F:\\CustomWorlds\\world-/)
+  })
+
+  it('auto-increments default world name when MyDSTWorld exists and blocks duplicate manual names', async () => {
+    getInstanceListMock.mockResolvedValue({
+      data: [
+        { id: 'exist-1', name: 'MyDSTWorld', installPath: 'F:\\CustomWorlds\\MyDSTWorld', status: 'stopped' },
+      ],
+    })
+
+    const wrapper = mount(SetupWizard, { global: { stubs: { FaIcon: true } } })
+    await flushPromises()
+
+    const nameInput = wrapper.findAll('input')[0]!
+    expect((nameInput.element as HTMLInputElement).value).toBe('MyDSTWorld-2')
+
+    await nameInput.setValue('mydstworld')
+    await flushPromises()
+    expect(wrapper.text()).toContain('已存在同名世界「MyDSTWorld」')
+    const startBtn = wrapper.findAll('button').find(b => b.text().includes('创建并下载服务端'))!
+    expect(startBtn.attributes('disabled')).toBeDefined()
+    await startBtn.trigger('click')
+    await flushPromises()
+    expect(createInstanceMock).not.toHaveBeenCalled()
+  })
+
+  it('guards step 3 save import against concurrent clicks and disables navigation while importing', async () => {
+    let resolveImport!: () => void
+    importLocalSaveMock.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveImport = () => resolve({ data: { isSuccess: true } })
+    }))
+    window.bspDesktop!.scanLocalKleiSaves = vi.fn().mockResolvedValue([
+      {
+        id: 's1',
+        clusterDirName: 'Cluster_1',
+        clusterPath: 'C:\\Saves\\Cluster_1',
+        clusterName: '存档一',
+        sourceLabel: '文档目录',
+        hasMaster: true,
+        hasCaves: true,
+        hasTokenFile: true,
+        modCount: 1,
+        sizeBytes: 1024,
+        updatedAt: null,
+      },
+      {
+        id: 's2',
+        clusterDirName: 'Cluster_2',
+        clusterPath: 'C:\\Saves\\Cluster_2',
+        clusterName: '存档二',
+        sourceLabel: '文档目录',
+        hasMaster: true,
+        hasCaves: false,
+        hasTokenFile: false,
+        modCount: 0,
+        sizeBytes: 1024,
+        updatedAt: null,
+      },
+    ])
+
+    const wrapper = await mountAtTokenStep('inst-import-guard')
+    await wrapper.findAll('button').find(b => b.text().includes('暂不配置，保持离线'))!.trigger('click')
+    await flushPromises()
+
+    const importButtons = () => wrapper.findAll('button').filter(b => b.text().trim() === '导入')
+    expect(importButtons()).toHaveLength(2)
+    await importButtons()[0]!.trigger('click')
+    await importButtons()[1]!.trigger('click')
+    await flushPromises()
+
+    expect(importLocalSaveMock).toHaveBeenCalledTimes(1)
+    expect(wrapper.findAll('button').find(b => b.text().includes('重新扫描'))!.attributes('disabled')).toBeDefined()
+    expect(wrapper.findAll('button').find(b => b.text().includes('完成并进入工作台'))!.attributes('disabled')).toBeDefined()
+
+    resolveImport()
+    await flushPromises()
+  })
 })

@@ -32,6 +32,7 @@ import type {
   InstanceUpdateCheckJobPayload,
   InstanceWorldStateDto,
   InstallableGameItem,
+  OfflinePackageInspectResult,
 } from '../../../shared/contracts/instance'
 import type {
   InstanceMaintenanceAnnounceStateDto,
@@ -64,6 +65,7 @@ export type {
   InstanceSummaryItem,
   InstanceUpdateCheckJobPayload,
   InstallableGameItem,
+  OfflinePackageInspectResult,
 }
 
 export type InstanceConnectInfo = InstanceConnectInfoDto
@@ -96,7 +98,12 @@ export default {
     responseType: 'blob',
   }) as Promise<{ data: Blob }>,
   createInstance: (data: CreateInstancePayload) => api.post('app/instance/create', data),
-  updateInstance: (id: string, options?: { force?: boolean }) => api.post('app/instance/update', { id, force: options?.force }),
+  inspectOfflinePackage: (packagePath: string) => api.post('app/instance/offline-package/inspect', { packagePath }, { suppressErrorToast: true }) as Promise<{ data: OfflinePackageInspectResult }>,
+  updateInstance: (id: string, options?: { force?: boolean, offlinePackagePath?: string }) => api.post('app/instance/update', {
+    id,
+    force: options?.force,
+    ...(options?.offlinePackagePath ? { offlinePackagePath: options.offlinePackagePath } : {}),
+  }),
   checkInstanceUpdates: (ids?: string[], options?: { signal?: AbortSignal }) => api.post('app/instance/check-updates', ids?.length ? { ids } : {}, { ...options, suppressErrorToast: true }) as Promise<{ data: InstanceUpdateCheckJobPayload }>,
   getInstanceUpdateCheckStatus: (options?: { signal?: AbortSignal }) => api.get('app/instance/check-updates/status', { ...options, suppressErrorToast: true }) as Promise<{ data: InstanceUpdateCheckJobPayload }>,
   allocateInstancePorts: (id: string) => api.post('app/instance/allocate-ports', { id }) as Promise<{ data: InstanceAllocatePortsPayload }>,

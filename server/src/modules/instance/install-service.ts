@@ -55,6 +55,7 @@ import { ensureGameRuntimeImageReady } from '../../infra/game-adapter/runtime-im
 import { refreshInstanceUpdateStatusAfterInstall, resolveSteamcmdCommandForUpdateCheck } from './update-check'
 import { checkGameUpdateAvailable, readLocalBuildId } from '../../shared/steam-update/build-id'
 import { tryInstallGameDepotFromSeed } from './install-seed'
+import { installDstFromOfflinePackage } from './offline-package-service'
 
 export interface InstanceInstallJobInput {
   taskId?: string
@@ -69,6 +70,8 @@ export interface InstanceInstallJobInput {
   steamcmdCredentials?: { username: string, password: string }
   /** 已受理的更新必须实际校验文件，不能按清单跳过或改用供体复制。 */
   forceSteamcmd?: boolean
+  /** 桌面端离线安装包（.zip）本地路径；设置后跳过 SteamCMD 下载与联网更新检查。 */
+  offlinePackagePath?: string
   /** 定时更新由外层统一管理三次尝试，单次安装不再叠加重试。 */
   maxAttempts?: number
 }
@@ -337,7 +340,7 @@ export function mapDbInstallLogStatusToResponse(
 async function finalizeSuccessfulInstall(
   input: InstanceInstallJobInput,
   logWriter: InstanceInstallLogWriter,
-  mode: 'anonymous' | 'account' | 'seed',
+  mode: 'anonymous' | 'account' | 'seed' | 'offline',
 ) {
   assertNotCancelled(input.instanceId)
   logWriter.completeWork('connect')
@@ -394,13 +397,16 @@ async function finalizeSuccessfulInstall(
   if (startScriptResult.ok && completed?.status === 'stopped') {
     // 已落库的成功不能被随后的日志异常改成失败。
     try {
-      logWriter.appendLine(`安装完成（${mode === 'seed' ? '本地复制' : mode}）`)
+      const modeLabel = mode === 'offline' ? '离线包导入' : mode === 'seed' ? '本地复制' : mode
+      logWriter.appendLine(`安装完成（${modeLabel}）`)
       logWriter.finish('success', '安装完成')
     }
     catch { /* 数据库终态优先。 */ }
-    // 安装终态已经落库；网络查询失败只影响版本状态，不影响安装结果。
-    void refreshInstanceUpdateStatusAfterInstall(input.instanceId, input.installPath, input.appId, input.steamcmdCommand)
-      .catch(() => {})
+    // 离线包安装跳过立即联网查询版本，避免无代理环境产生检查失败状态。
+    if (mode !== 'offline') {
+      void refreshInstanceUpdateStatusAfterInstall(input.instanceId, input.installPath, input.appId, input.steamcmdCommand)
+        .catch(() => {})
+    }
   }
 }
 
@@ -431,6 +437,57 @@ async function runInstallPipeline(
     throw new Error(pathError)
   }
   const runtimeMode = getServerContainerConfig().runtimeMode
+  const offlinePackagePath = input.offlinePackagePath?.trim()
+  if (offlinePackagePath) {
+    if (runtimeMode !== 'desktop') {
+      throw new Error('仅桌面模式支持本地离线包安装')
+    }
+    const ready = await abortable(ensureContainerRuntimeReady({
+      signal: installSignal(input.instanceId),
+      requireSteamcmd: false,
+      onLogLine: updateProgress,
+    }), installSignal(input.instanceId))
+    if (!ready.ok) throw new Error(ready.message ?? '安装运行环境不可用')
+    assertNotCancelled(input.instanceId)
+    logWriter.completeWork('prepare')
+    logWriter.appendLine('安装任务启动（桌面端本地离线包导入）')
+    await writeInstallLogMeta(input.instanceId, 'running', null)
+    await updateGameInstanceRuntime(input.instanceId, {
+      status: 'installing',
+      lastCommand: '正在校验离线安装包...',
+      lastError: null,
+      installPercent: null,
+    })
+    logWriter.setPhase('source')
+    logWriter.completeWork('source')
+    logWriter.completeWork('connect')
+    logWriter.setPhase('extract')
+    await updateGameInstanceRuntime(input.instanceId, {
+      status: 'installing',
+      lastCommand: '正在解压离线安装包...',
+      lastError: null,
+      whereStatus: 'installing',
+    })
+    const extractResult = await installDstFromOfflinePackage({
+      packagePath: offlinePackagePath,
+      installPath: input.installPath,
+      appId: input.appId,
+      steamcmdRoot: getServerContainerConfig().steamcmdRoot,
+      signal: installSignal(input.instanceId),
+      onLogLine: line => void updateProgress(line),
+      onProgress: (extracted, total) => {
+        logWriter.setMeasuredPercent(total > 0 ? (extracted / total) * 100 : null)
+        logWriter.recordBytes(extracted, total)
+      },
+    })
+    assertNotCancelled(input.instanceId)
+    if (!extractResult.ok) {
+      throw new Error(extractResult.error ?? '离线安装包解压失败')
+    }
+    await finalizeSuccessfulInstall(input, logWriter, 'offline')
+    return
+  }
+
   if (runtimeMode === 'docker') { logWriter.completeWork('prepare'); logWriter.setPhase('steamcmd_image') }
   const ready = await abortable(ensureContainerRuntimeReady({
     signal: installSignal(input.instanceId),

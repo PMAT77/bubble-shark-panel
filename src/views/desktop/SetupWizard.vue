@@ -13,7 +13,7 @@ import {
 } from 'naive-ui'
 import apiBackup from '@/api/modules/backup'
 import apiCluster from '@/api/modules/cluster'
-import apiInstance, { type InstanceItem } from '@/api/modules/instance'
+import apiInstance, { type InstanceItem, type OfflinePackageInspectResult } from '@/api/modules/instance'
 import apiNode from '@/api/modules/node'
 import DstEmojiPicker from '@/components/DstEmojiPicker.vue'
 import type { DstEmojiItem } from '@/constants/dstEmoji'
@@ -57,6 +57,15 @@ const createRequestIdRef = ref(createRequestId())
 const proxyEnabled = ref(false)
 const detectedProxy = ref<string | null>(null)
 const followSystemProxy = ref(true)
+const offlinePackagePath = ref('')
+const inspectingPackage = ref(false)
+const offlinePackageInfo = ref<OfflinePackageInspectResult | null>(null)
+const offlinePackageError = ref('')
+let inspectSeq = 0
+
+const OFFLINE_DISK_HEADROOM_BYTES = 512 * 1024 * 1024
+
+const isOfflineMode = computed(() => Boolean(offlinePackageInfo.value))
 
 const preparing = ref(false)
 
@@ -110,6 +119,34 @@ function resolveDriveFreeGb(targetPath: string): number | null {
 
 const freeGb = computed(() => resolveDriveFreeGb(worldInstallRoot.value))
 const dataRootFreeGb = computed(() => resolveDriveFreeGb(dataRoot.value))
+
+const offlineSpaceError = computed(() => {
+  if (!offlinePackageInfo.value || freeGb.value === null) {
+    return ''
+  }
+  const requiredGb = (offlinePackageInfo.value.uncompressedSizeBytes + OFFLINE_DISK_HEADROOM_BYTES) / (1024 ** 3)
+  if (freeGb.value < requiredGb) {
+    return `目标磁盘可用空间不足（需约 ${requiredGb.toFixed(1)} GB，当前可用 ${freeGb.value} GB）`
+  }
+  return ''
+})
+
+const canSubmitStep1 = computed(() => {
+  if (preparing.value || changingDataRoot.value || inspectingPackage.value) {
+    return false
+  }
+  if (pathError.value || nameConflictError.value || installPathConflictError.value) {
+    return false
+  }
+  if (isOfflineMode.value && offlineSpaceError.value) {
+    return false
+  }
+  return true
+})
+
+function formatBytesToGb(bytes: number): string {
+  return (Math.max(0, bytes) / (1024 ** 3)).toFixed(1)
+}
 
 const pathError = computed(() => validateDesktopAsciiDirectoryPath(worldInstallRoot.value) ?? '')
 
@@ -307,6 +344,62 @@ async function handleToggleProxy(next: boolean) {
   detectedProxy.value = proxy.detectedProxy
 }
 
+async function runInspectOfflinePackage(rawPath: string) {
+  const trimmed = rawPath.trim()
+  const seq = ++inspectSeq
+  if (!trimmed) {
+    offlinePackageInfo.value = null
+    offlinePackageError.value = ''
+    inspectingPackage.value = false
+    return
+  }
+  inspectingPackage.value = true
+  offlinePackageError.value = ''
+  offlinePackageInfo.value = null
+  try {
+    const res = await apiInstance.inspectOfflinePackage(trimmed)
+    if (seq !== inspectSeq) return
+    offlinePackageInfo.value = res.data
+    offlinePackagePath.value = res.data.packagePath
+    installError.value = ''
+  }
+  catch (err) {
+    if (seq !== inspectSeq) return
+    offlinePackageInfo.value = null
+    offlinePackageError.value = err instanceof Error ? err.message : '离线安装包预检失败'
+  }
+  finally {
+    if (seq === inspectSeq) {
+      inspectingPackage.value = false
+    }
+  }
+}
+
+async function handlePickOfflinePackage() {
+  if (!bridge || preparing.value) return
+  const picked = await bridge.pickOfflinePackage(offlinePackagePath.value || undefined)
+  if (!picked.ok) {
+    if (picked.error && picked.error !== '已取消选择') {
+      offlinePackageError.value = picked.error
+      message.warning(picked.error)
+    }
+    return
+  }
+  if (picked.path) {
+    offlinePackagePath.value = picked.path
+    await runInspectOfflinePackage(picked.path)
+  }
+}
+
+function handleClearOfflinePackage() {
+  inspectSeq += 1
+  inspectingPackage.value = false
+  offlinePackagePath.value = ''
+  offlinePackageInfo.value = null
+  offlinePackageError.value = ''
+  installError.value = ''
+}
+
 async function pollUntilInstalled(instanceId: string) {
   await new Promise<void>((resolve, reject) => {
     const checkOnce = async () => {
@@ -332,7 +425,7 @@ async function pollUntilInstalled(instanceId: string) {
             return
           }
           if (current.status === 'error' || current.installLogStatus === 'failed') {
-            reject(new Error(current.lastError || progress?.failure?.message || '服务端下载失败'))
+            reject(new Error(current.lastError || progress?.failure?.message || (isOfflineMode.value ? '离线包导入失败' : '服务端下载失败')))
             return
           }
         }
@@ -378,11 +471,23 @@ async function handleStartInstall() {
     installError.value = installPathConflictError.value
     return
   }
+  const isOffline = isOfflineMode.value
+  const selectedOfflinePackagePath = isOffline ? offlinePackageInfo.value?.packagePath : undefined
+  if (isOffline) {
+    if (!selectedOfflinePackagePath || offlinePackageError.value) {
+      installError.value = offlinePackageError.value || '请先选择有效的离线安装包'
+      return
+    }
+    if (offlineSpaceError.value) {
+      installError.value = offlineSpaceError.value
+      return
+    }
+  }
 
   preparing.value = true
   installError.value = ''
   installPercent.value = 5
-  installPhaseText.value = '正在准备本地环境'
+  installPhaseText.value = isOffline ? '正在校验离线安装包' : '正在准备本地环境'
 
   try {
     let nodeId = 'local-node'
@@ -406,8 +511,11 @@ async function handleStartInstall() {
     const folderName = buildSafeFolderSegment(trimmedName)
     const targetInstallPath = joinWindowsPath(baseRoot, folderName)
     if (createdInstanceId.value && createdInstallPath.value && isSameWindowsPath(createdInstallPath.value, targetInstallPath)) {
-      installPhaseText.value = '正在重试下载 SteamCMD 与饥荒服务端'
-      await apiInstance.updateInstance(createdInstanceId.value, { force: true })
+      installPhaseText.value = isOffline ? '正在从离线包导入服务端' : '正在重试下载 SteamCMD 与饥荒服务端'
+      await apiInstance.updateInstance(createdInstanceId.value, {
+        force: true,
+        ...(selectedOfflinePackagePath ? { offlinePackagePath: selectedOfflinePackagePath } : {}),
+      })
       await pollUntilInstalled(createdInstanceId.value)
     }
     else {
@@ -420,6 +528,7 @@ async function handleStartInstall() {
         gameCode: '343050',
         requestId: createRequestIdRef.value,
         installPath: targetInstallPath,
+        ...(selectedOfflinePackagePath ? { offlinePackagePath: selectedOfflinePackagePath } : {}),
       })
       const createdId = (createRes.data as { id?: string })?.id
       if (!createdId) {
@@ -428,7 +537,7 @@ async function handleStartInstall() {
       createdInstanceId.value = createdId
       createdInstallPath.value = targetInstallPath
       createdWorldName.value = trimmedName
-      installPhaseText.value = '正在下载 SteamCMD 与饥荒服务端'
+      installPhaseText.value = isOffline ? '正在从离线包导入服务端' : '正在下载 SteamCMD 与饥荒服务端'
       await pollUntilInstalled(createdId)
     }
 
@@ -654,7 +763,7 @@ async function handleSkipToGallery() {
             </p>
           </div>
 
-          <div class="proxy-row">
+          <div v-if="!isOfflineMode" class="proxy-row">
             <div class="flex items-center gap-2 text-sm text-[#D6CBC0]">
               <span>跟随系统代理</span>
               <NTag v-if="detectedProxy" size="small" type="warning">
@@ -667,6 +776,44 @@ async function handleSkipToGallery() {
             <NSwitch :value="followSystemProxy" :disabled="preparing" @update:value="handleToggleProxy" />
           </div>
 
+          <div v-else class="offline-pkg-card">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex min-w-0 items-center gap-2">
+                <FaIcon name="i-lucide:package" class="shrink-0 text-sm text-[#E8923A]" />
+                <span class="truncate text-sm text-[#F3EDE6]" :title="offlinePackageInfo!.packagePath">
+                  {{ offlinePackageInfo!.fileName }}
+                </span>
+              </div>
+              <NButton
+                size="tiny"
+                quaternary
+                :loading="inspectingPackage"
+                :disabled="preparing || changingDataRoot"
+                @click="handlePickOfflinePackage"
+              >
+                更换
+              </NButton>
+            </div>
+            <div class="mt-2 flex flex-wrap items-center gap-1.5">
+              <NTag v-if="offlinePackageInfo!.gameVersion" size="small">
+                版本 {{ offlinePackageInfo!.gameVersion }}
+              </NTag>
+              <NTag v-if="offlinePackageInfo!.buildId" size="small">
+                Build {{ offlinePackageInfo!.buildId }}
+              </NTag>
+              <NTag size="small">
+                需 {{ formatBytesToGb(offlinePackageInfo!.uncompressedSizeBytes) }} GB
+              </NTag>
+              <NTag v-if="offlinePackageInfo!.includesSteamcmd" size="small" type="warning">
+                含 SteamCMD
+              </NTag>
+            </div>
+          </div>
+
+          <p v-if="offlinePackageError || offlineSpaceError" class="m-0 text-xs text-red-400">
+            {{ offlinePackageError || offlineSpaceError }}
+          </p>
+
           <div v-if="preparing" class="space-y-2 pt-2">
             <NProgress type="line" :percentage="installPercent" color="#E8923A" />
             <div class="text-xs text-[#CBBFB3]">
@@ -678,15 +825,33 @@ async function handleSkipToGallery() {
             {{ installError }}
           </NAlert>
 
-          <div class="flex justify-end gap-2 pt-2">
+          <div v-if="hasPermission('instance:create') && hasPermission('instance:update')" class="flex items-center justify-between gap-2 pt-2">
             <NButton
-              v-if="hasPermission('instance:create') && hasPermission('instance:update')"
+              v-if="!isOfflineMode"
+              :loading="inspectingPackage"
+              :disabled="preparing || changingDataRoot"
+              @click="handlePickOfflinePackage"
+            >
+              导入离线包
+            </NButton>
+            <NButton
+              v-else
+              :disabled="preparing || changingDataRoot || inspectingPackage"
+              @click="handleClearOfflinePackage"
+            >
+              改用在线下载
+            </NButton>
+            <NButton
               type="primary"
               :loading="preparing"
-              :disabled="Boolean(pathError || nameConflictError || installPathConflictError) || preparing || changingDataRoot"
+              :disabled="!canSubmitStep1"
               @click="handleStartInstall"
             >
-              {{ preparing ? '正在下载服务端...' : '创建并下载服务端' }}
+              {{
+                preparing
+                  ? (isOfflineMode ? '正在导入离线包...' : '正在下载服务端...')
+                  : (isOfflineMode ? '创建并导入离线包' : '创建并下载服务端')
+              }}
             </NButton>
           </div>
         </div>
@@ -840,6 +1005,13 @@ async function handleSkipToGallery() {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  padding: 10px 12px;
+  border: 1px solid #302922;
+  border-radius: 8px;
+  background: #171412;
+}
+
+.offline-pkg-card {
   padding: 10px 12px;
   border: 1px solid #302922;
   border-radius: 8px;

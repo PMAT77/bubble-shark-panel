@@ -14,6 +14,8 @@ it('preserves stage percentages and distinguishes actual SteamCMD stages', () =>
   assert.equal(parseInstallLogPhase('Loading Steam API...OK'), 'connect')
   assert.equal(parseInstallLogPhase("Success! App '343050' fully installed."), 'finalize')
   assert.equal(parseInstallLogPhase('正在准备游戏运行环境镜像'), 'runtime')
+  assert.equal(parseInstallLogPhase('正在解压离线安装包（dst.zip）...'), 'extract')
+  assert.equal(parseInstallLogPhase('离线包解压并提交完成'), 'extract')
   for (const text of ['progress: 90', 'Unloading Steam API...OK', '[SteamCMD 诊断] Update state (0x61) downloading, progress: 20', '[资源快照] progress: 50', 'Unknown update message']) {
     assert.equal(parseInstallLogPhase(text), null)
   }
@@ -37,4 +39,10 @@ it('uses evidence-based failure advice and removes technical output from the sum
   assert.equal(denied.code, 'manifest_denied')
   assert.match(denied.message, /Depot 内容清单/)
   assert.match(denied.advice, /清单恢复/)
+  const offlineDisk = summarizeInstallFailure('目标磁盘可用空间不足（需要约 5.0 GB，当前可用 2.0 GB）')
+  assert.equal(offlineDisk.code, 'disk')
+  assert.match(offlineDisk.advice, /磁盘/)
+  const offlineBad = summarizeInstallFailure('离线安装包不完整（缺少 dst-server/data 资源目录）')
+  assert.equal(offlineBad.code, 'offline_package_invalid')
+  assert.match(offlineBad.advice, /离线包/)
 })

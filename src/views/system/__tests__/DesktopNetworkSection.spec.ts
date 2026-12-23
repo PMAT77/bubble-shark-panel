@@ -44,6 +44,7 @@ describe('DesktopNetworkSection.vue', () => {
       isPortable: false,
       consumeBootstrapSession: vi.fn(),
       pickAsciiDirectory: vi.fn(),
+      pickOfflinePackage: vi.fn(),
       suggestDefaultDataRoot: vi.fn(),
       scanLocalKleiSaves: vi.fn(),
       openPathInExplorer: vi.fn(),

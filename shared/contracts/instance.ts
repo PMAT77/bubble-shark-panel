@@ -58,6 +58,7 @@ export const createInstanceBodySchema = z.object({
   gamePort: portSchema.optional(),
   rconPort: portSchema.optional(),
   autoStart: z.boolean().optional(),
+  offlinePackagePath: optionalPathSchema,
 })
 export type CreateInstancePayload = z.infer<typeof createInstanceBodySchema>
 
@@ -71,6 +72,7 @@ export const instanceActionBodySchema = z.object({
   id: instanceIdSchema,
   force: z.boolean().optional(),
   autoAllocatePorts: z.boolean().optional(),
+  offlinePackagePath: optionalPathSchema,
 })
 export type InstanceActionBody = z.infer<typeof instanceActionBodySchema>
 
@@ -135,8 +137,31 @@ export type InstallableGameItem = z.infer<typeof installableGameItemSchema>
 export const instanceInstallLogSourceSchema = z.enum(['install_log', 'status_summary', 'empty'])
 export type InstanceInstallLogSource = z.infer<typeof instanceInstallLogSourceSchema>
 
+export const offlinePackageInspectBodySchema = z.object({
+  packagePath: z.string().trim().min(1).max(1024),
+})
+export type OfflinePackageInspectBody = z.infer<typeof offlinePackageInspectBodySchema>
+
+export const offlinePackageInspectResultSchema = z.object({
+  packagePath: z.string(),
+  fileName: z.string(),
+  archiveSizeBytes: z.number().int().nonnegative(),
+  schemaVersion: z.number().int().positive().nullable(),
+  appId: z.string(),
+  buildId: z.string().nullable(),
+  gameVersion: z.string().nullable(),
+  binaryPath: z.string(),
+  packedAt: z.string().nullable(),
+  includesSteamcmd: z.boolean(),
+  includesRedist: z.boolean(),
+  fileCount: z.number().int().nonnegative(),
+  uncompressedSizeBytes: z.number().int().nonnegative(),
+  hasManifest: z.boolean(),
+})
+export type OfflinePackageInspectResult = z.infer<typeof offlinePackageInspectResultSchema>
+
 export const instanceInstallProgressSchema = z.object({
-  phaseCode: z.enum(['prepare', 'steamcmd_image', 'source', 'backup', 'queue', 'connect', 'download', 'verify', 'stage', 'commit', 'finalize', 'runtime', 'copy', 'retry', 'cancelling', 'complete']),
+  phaseCode: z.enum(['prepare', 'steamcmd_image', 'source', 'backup', 'queue', 'connect', 'download', 'verify', 'stage', 'commit', 'finalize', 'runtime', 'copy', 'extract', 'retry', 'cancelling', 'complete']),
   taskId: z.string().optional(),
   kind: z.enum(['install', 'update']).optional(),
   runtimeMode: runtimeModeSchema.optional(),

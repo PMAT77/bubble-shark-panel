@@ -44,6 +44,7 @@ const READ_ONLY_POST_PATHS = new Set([
   '/app/instance/player-summaries',
   '/app/instance/options',
   '/app/instance/metrics',
+  '/app/instance/offline-package/inspect',
   '/app/instance/backup/list',
   '/app/instance/migration/report',
   '/app/instance/worlds/adopt/preview',

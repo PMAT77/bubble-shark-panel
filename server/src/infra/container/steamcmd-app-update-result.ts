@@ -5,7 +5,7 @@ import { diagnoseDstInstallReadiness } from '../game-adapter/dst/install-readine
 
 /** SteamCMD 有时在中止更新后仍输出 Success 并以 0 退出。 */
 export function validateSteamcmdAppUpdateResult<T extends { ok: boolean, output: string }>(
-  result: T, installPath: string, appId: string,
+  result: T, installPath: string, appId: string, options?: { platform?: NodeJS.Platform },
 ): T {
   if (!result.ok) return result
   if (/Timed out waiting for update to start|Waiting for user info.*ERROR|ERROR!|Update state.*(?:timed? out|bailing|failed)/i.test(result.output)) {
@@ -25,7 +25,7 @@ export function validateSteamcmdAppUpdateResult<T extends { ok: boolean, output:
         const gid = typeof depot === 'string' ? null : readKeyValues(depot, 'manifest')
         return typeof gid !== 'string' || !/^[1-9]\d*$/.test(gid)
       })) error = '本地安装清单缺失或不完整'
-    else if (appId === '343050' && !diagnoseDstInstallReadiness(installPath).ready) error = '游戏文件尚未就绪'
+    else if (appId === '343050' && !diagnoseDstInstallReadiness(installPath, options?.platform).ready) error = '游戏文件尚未就绪'
   }
   catch { error = '无法读取本地安装清单' }
   return error ? { ...result, ok: false, output: `${result.output}\nMissing configuration: ${error}` } : result

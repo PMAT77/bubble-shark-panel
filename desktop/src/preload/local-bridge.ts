@@ -14,6 +14,7 @@ const desktopBridge: BspDesktopBridge = {
   isPortable: meta.isPortable,
   consumeBootstrapSession: () => ipcRenderer.invoke('bsp-desktop:consume-bootstrap-session'),
   pickAsciiDirectory: (defaultPath?: string) => ipcRenderer.invoke('bsp-desktop:pick-ascii-directory', defaultPath),
+  pickOfflinePackage: (defaultPath?: string) => ipcRenderer.invoke('bsp-desktop:pick-offline-package', defaultPath),
   suggestDefaultDataRoot: () => ipcRenderer.invoke('bsp-desktop:suggest-default-data-root'),
   scanLocalKleiSaves: () => ipcRenderer.invoke('bsp-desktop:scan-local-klei-saves'),
   openPathInExplorer: (targetPath: string) => ipcRenderer.invoke('bsp-desktop:open-path', targetPath),

@@ -146,6 +146,7 @@ describe('DesktopSettings.vue', () => {
       isPortable: false,
       consumeBootstrapSession: vi.fn(),
       pickAsciiDirectory: pickAsciiDirectoryMock,
+      pickOfflinePackage: vi.fn(),
       suggestDefaultDataRoot: vi.fn(),
       scanLocalKleiSaves: vi.fn(),
       openPathInExplorer: openPathInExplorerMock,

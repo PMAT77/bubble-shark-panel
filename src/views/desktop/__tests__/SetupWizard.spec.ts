@@ -5,11 +5,13 @@ import SetupWizard from '../SetupWizard.vue'
 const {
   replaceMock,
   createInstanceMock,
+  inspectOfflinePackageMock,
   updateInstanceMock,
   getInstanceListMock,
   getInstallLogMock,
   importLocalSaveMock,
   pickAsciiDirectoryMock,
+  pickOfflinePackageMock,
   openPathInExplorerMock,
   getDesktopPreferencesMock,
   updateDesktopPreferencesMock,
@@ -19,11 +21,13 @@ const {
 } = vi.hoisted(() => ({
   replaceMock: vi.fn(),
   createInstanceMock: vi.fn(),
+  inspectOfflinePackageMock: vi.fn(),
   updateInstanceMock: vi.fn(),
   getInstanceListMock: vi.fn(),
   getInstallLogMock: vi.fn(),
   importLocalSaveMock: vi.fn(),
   pickAsciiDirectoryMock: vi.fn(),
+  pickOfflinePackageMock: vi.fn(),
   openPathInExplorerMock: vi.fn(),
   getDesktopPreferencesMock: vi.fn(),
   updateDesktopPreferencesMock: vi.fn(),
@@ -50,6 +54,7 @@ vi.mock('@/api/modules/node', () => ({
 vi.mock('@/api/modules/instance', () => ({
   default: {
     createInstance: createInstanceMock,
+    inspectOfflinePackage: inspectOfflinePackageMock,
     updateInstance: updateInstanceMock,
     getInstanceList: getInstanceListMock,
     getInstanceInstallLog: getInstallLogMock,
@@ -132,6 +137,7 @@ describe('SetupWizard.vue', () => {
       isPortable: false,
       consumeBootstrapSession: vi.fn(),
       pickAsciiDirectory: pickAsciiDirectoryMock,
+      pickOfflinePackage: pickOfflinePackageMock,
       suggestDefaultDataRoot: vi.fn().mockResolvedValue({
         path: 'E:\\BubbleSharkData',
         freeGb: 420,
@@ -646,5 +652,178 @@ describe('SetupWizard.vue', () => {
 
     resolveImport()
     await flushPromises()
+  })
+
+  it('picks offline package from bottom-left button, replaces proxy row with summary card, allows switching back, and advances to token step', async () => {
+    const pkgPath = 'D:\\下载\\dst-server-offline-20261223.zip'
+    pickOfflinePackageMock.mockResolvedValue({ ok: true, path: pkgPath })
+    inspectOfflinePackageMock.mockResolvedValue({
+      data: {
+        packagePath: pkgPath,
+        fileName: 'dst-server-offline-20261223.zip',
+        archiveSizeBytes: 3434419637,
+        schemaVersion: 1,
+        appId: '343050',
+        buildId: '27519558',
+        gameVersion: '768736',
+        binaryPath: 'bin64/dontstarve_dedicated_server_nullrenderer_x64.exe',
+        packedAt: '2026-12-23T12:35:46+08:00',
+        includesSteamcmd: true,
+        includesRedist: true,
+        fileCount: 11660,
+        uncompressedSizeBytes: 4820656001,
+        hasManifest: true,
+      },
+    })
+    createInstanceMock.mockResolvedValue({ data: { id: 'inst-offline-1' } })
+    getInstanceListMock
+      .mockResolvedValueOnce({ data: [] })
+      .mockResolvedValue({
+        data: [{ id: 'inst-offline-1', status: 'stopped', installPercent: 100, installLogStatus: 'success', lastError: null }],
+      })
+    getInstallLogMock.mockResolvedValue({
+      data: { progress: { phase: '安装完成', overallPercent: 100 } },
+    })
+
+    const wrapper = mount(SetupWizard, { global: { stubs: { FaIcon: true } } })
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('安装方式')
+    expect(wrapper.find('input[type="radio"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('跟随系统代理')
+    expect(wrapper.findAll('button').find(b => b.text().trim() === '导入离线包')).toBeDefined()
+    expect(wrapper.findAll('button').find(b => b.text().trim() === '创建并下载服务端')).toBeDefined()
+
+    await wrapper.findAll('button').find(b => b.text().trim() === '导入离线包')!.trigger('click')
+    await flushPromises()
+
+    expect(pickOfflinePackageMock).toHaveBeenCalledTimes(1)
+    expect(inspectOfflinePackageMock).toHaveBeenCalledWith(pkgPath)
+    expect(wrapper.text()).not.toContain('跟随系统代理')
+    expect(wrapper.text()).toContain('dst-server-offline-20261223.zip')
+    expect(wrapper.text()).toContain('版本 768736')
+    expect(wrapper.text()).toContain('Build 27519558')
+    expect(wrapper.text()).toContain('含 SteamCMD')
+    expect(wrapper.findAll('button').find(b => b.text().trim() === '更换')).toBeDefined()
+
+    // 支持一键切回在线下载
+    await wrapper.findAll('button').find(b => b.text().trim() === '改用在线下载')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('跟随系统代理')
+    expect(wrapper.findAll('button').find(b => b.text().trim() === '导入离线包')).toBeDefined()
+
+    // 再次选择离线包并提交
+    await wrapper.findAll('button').find(b => b.text().trim() === '导入离线包')!.trigger('click')
+    await flushPromises()
+    const submitBtn = wrapper.findAll('button').find(b => b.text().trim() === '创建并导入离线包')!
+    expect(submitBtn.attributes('disabled')).toBeUndefined()
+    await submitBtn.trigger('click')
+    await flushPromises()
+
+    expect(createInstanceMock).toHaveBeenCalledWith(expect.objectContaining({
+      nodeId: 'local-node',
+      gameCode: '343050',
+      installPath: 'F:\\CustomWorlds\\MyDSTWorld',
+      offlinePackagePath: pkgPath,
+    }))
+    expect(wrapper.text()).toContain('Klei 服务器令牌')
+  })
+
+  it('stays in online layout when inspect fails and blocks offline submit when disk space is insufficient', async () => {
+    const pkgPath = 'D:\\bad.zip'
+    pickOfflinePackageMock.mockResolvedValue({ ok: true, path: pkgPath })
+    inspectOfflinePackageMock.mockRejectedValueOnce(new Error('离线安装包不完整（缺少 dst-server/data 资源目录）'))
+
+    const wrapper = mount(SetupWizard, { global: { stubs: { FaIcon: true } } })
+    await flushPromises()
+
+    await wrapper.findAll('button').find(b => b.text().trim() === '导入离线包')!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('离线安装包不完整')
+    expect(wrapper.text()).toContain('跟随系统代理')
+    expect(wrapper.findAll('button').find(b => b.text().trim() === '创建并下载服务端')).toBeDefined()
+
+    inspectOfflinePackageMock.mockResolvedValueOnce({
+      data: {
+        packagePath: 'D:\\huge.zip',
+        fileName: 'huge.zip',
+        archiveSizeBytes: 500 * 1024 ** 3,
+        schemaVersion: 1,
+        appId: '343050',
+        buildId: '27519558',
+        gameVersion: '768736',
+        binaryPath: 'bin64/dontstarve_dedicated_server_nullrenderer_x64.exe',
+        packedAt: null,
+        includesSteamcmd: false,
+        includesRedist: false,
+        fileCount: 10,
+        uncompressedSizeBytes: 500 * 1024 ** 3,
+        hasManifest: true,
+      },
+    })
+    pickOfflinePackageMock.mockResolvedValueOnce({ ok: true, path: 'D:\\huge.zip' })
+    await wrapper.findAll('button').find(b => b.text().trim() === '导入离线包')!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('目标磁盘可用空间不足')
+    const submitBtn = wrapper.findAll('button').find(b => b.text().trim() === '创建并导入离线包')!
+    expect(submitBtn.attributes('disabled')).toBeDefined()
+  })
+
+  it('reuses existing instance via updateInstance when switching from failed online download to offline import', async () => {
+    const pkgPath = 'D:\\dst-offline.zip'
+    createInstanceMock.mockResolvedValue({ data: { id: 'inst-takeover' } })
+    updateInstanceMock.mockResolvedValue({ data: { isSuccess: true } })
+    pickOfflinePackageMock.mockResolvedValue({ ok: true, path: pkgPath })
+    inspectOfflinePackageMock.mockResolvedValue({
+      data: {
+        packagePath: pkgPath,
+        fileName: 'dst-offline.zip',
+        archiveSizeBytes: 1024,
+        schemaVersion: 1,
+        appId: '343050',
+        buildId: '27519558',
+        gameVersion: '768736',
+        binaryPath: 'bin64/dontstarve_dedicated_server_nullrenderer_x64.exe',
+        packedAt: null,
+        includesSteamcmd: true,
+        includesRedist: true,
+        fileCount: 100,
+        uncompressedSizeBytes: 1024,
+        hasManifest: true,
+      },
+    })
+    getInstanceListMock
+      .mockResolvedValueOnce({ data: [] })
+      .mockResolvedValueOnce({
+        data: [{ id: 'inst-takeover', status: 'error', installPercent: 5, installLogStatus: 'failed', lastError: '下载失败' }],
+      })
+      .mockResolvedValueOnce({
+        data: [{ id: 'inst-takeover', status: 'stopped', installPercent: 100, installLogStatus: 'success', lastError: null }],
+      })
+    getInstallLogMock.mockResolvedValue({
+      data: { progress: { phase: '安装完成', overallPercent: 100 } },
+    })
+
+    const wrapper = mount(SetupWizard, { global: { stubs: { FaIcon: true } } })
+    await flushPromises()
+
+    await wrapper.findAll('button').find(b => b.text().includes('创建并下载服务端'))!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('下载失败')
+    expect(createInstanceMock).toHaveBeenCalledTimes(1)
+
+    await wrapper.findAll('button').find(b => b.text().trim() === '导入离线包')!.trigger('click')
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text().trim() === '创建并导入离线包')!.trigger('click')
+    await flushPromises()
+
+    expect(createInstanceMock).toHaveBeenCalledTimes(1)
+    expect(updateInstanceMock).toHaveBeenCalledWith('inst-takeover', {
+      force: true,
+      offlinePackagePath: pkgPath,
+    })
+    expect(wrapper.text()).toContain('Klei 服务器令牌')
   })
 })

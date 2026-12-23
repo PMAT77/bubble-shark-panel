@@ -255,6 +255,57 @@ async function bootstrapApplication(): Promise<void> {
     return { ok: true, path: path.win32.normalize(chosen) }
   })
 
+  ipcMain.handle('bsp-desktop:pick-offline-package', async (event, defaultPath?: string) => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    const win = workspaceManager.getWindow()
+    let initialDir: string | undefined
+    const trimmedDefault = typeof defaultPath === 'string' ? defaultPath.trim() : ''
+    if (trimmedDefault) {
+      try {
+        if (fs.existsSync(trimmedDefault)) {
+          initialDir = fs.statSync(trimmedDefault).isDirectory() ? trimmedDefault : path.dirname(trimmedDefault)
+        }
+        else if (fs.existsSync(path.dirname(trimmedDefault))) {
+          initialDir = path.dirname(trimmedDefault)
+        }
+      }
+      catch {
+        initialDir = undefined
+      }
+    }
+    if (!initialDir) {
+      try {
+        initialDir = app.getPath('downloads')
+      }
+      catch {
+        initialDir = configStore.get().dataRoot
+      }
+    }
+    const picked = await dialog.showOpenDialog(win ?? undefined as never, {
+      title: '选择饥荒服务端离线安装包',
+      defaultPath: initialDir,
+      properties: ['openFile'],
+      filters: [{ name: '离线安装包 (ZIP)', extensions: ['zip'] }],
+    })
+    if (picked.canceled || picked.filePaths.length === 0) {
+      return { ok: false, error: '已取消选择' }
+    }
+    const chosen = picked.filePaths[0]!
+    if (path.extname(chosen).toLowerCase() !== '.zip') {
+      return { ok: false, error: '请选择 .zip 格式的离线安装包' }
+    }
+    try {
+      const stat = fs.lstatSync(chosen)
+      if (!stat.isFile()) {
+        return { ok: false, error: '请选择有效的离线安装包文件（不支持目录或符号链接）' }
+      }
+    }
+    catch {
+      return { ok: false, error: '离线安装包不存在或无法读取' }
+    }
+    return { ok: true, path: path.win32.normalize(chosen) }
+  })
+
   ipcMain.handle('bsp-desktop:suggest-default-data-root', async (event) => {
     assertLocalSender(event, workspaceManager.getLocalPort())
     const drives = await detectLocalDrives()

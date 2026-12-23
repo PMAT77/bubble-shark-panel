@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { strToU8, zipSync } from 'fflate'
 import Fastify, { type FastifyInstance } from 'fastify'
 import { registerAuthModule } from '../auth/index'
 import {
@@ -17,7 +18,7 @@ import {
   saveServerNode,
 } from '../../shared/db/index'
 import { registerInstanceCrudRoutes, clearCreateInstanceIdempotencyCacheForTest } from './instance-crud-routes'
-import { cancelInstallJob } from './install-service'
+import { cancelInstallJob, waitForInstallJob } from './install-service'
 
 function resolveSafeTestRoot(): string {
   const tmp = os.tmpdir()
@@ -209,5 +210,102 @@ describe('instance CRUD duplicate guards and shared directory delete protection'
     })
     assert.equal((delBRes.json() as { error: string }).error, '')
     assert.equal(fs.existsSync(sharedDir), false, '删除最后一个引用后应正常清理物理目录')
+  })
+
+  it('supports offline package inspect/create in desktop mode and rejects non-desktop modes', async () => {
+    const offlineZipPath = path.join(workDir, 'test-offline.zip')
+    const acf = `"AppState"\n{\n\t"appid"\t\t"343050"\n\t"StateFlags"\t\t"4"\n\t"buildid"\t\t"27519558"\n\t"InstalledDepots"\n\t{\n\t\t"343051"\n\t\t{\n\t\t\t"manifest"\t\t"9200430313907092761"\n\t\t\t"size"\t\t"1024"\n\t\t}\n\t}\n}\n`
+    const manifest = JSON.stringify({
+      schemaVersion: 1,
+      appId: '343050',
+      buildId: '27519558',
+      gameVersion: '768736',
+      binaryPath: process.platform === 'win32'
+        ? 'bin64/dontstarve_dedicated_server_nullrenderer_x64.exe'
+        : 'bin64/dontstarve_dedicated_server_nullrenderer_x64',
+      includesSteamcmd: false,
+      includesRedist: false,
+    })
+    const binKey = process.platform === 'win32'
+      ? 'dst-server/bin64/dontstarve_dedicated_server_nullrenderer_x64.exe'
+      : 'dst-server/bin64/dontstarve_dedicated_server_nullrenderer_x64'
+    fs.writeFileSync(offlineZipPath, Buffer.from(zipSync({
+      'offline-manifest.json': strToU8(manifest),
+      [binKey]: strToU8('stub-binary'),
+      'dst-server/data/scripts_readme.txt': strToU8('stub-data'),
+      'dst-server/version.txt': strToU8('768736\n'),
+      'dst-server/steamapps/appmanifest_343050.acf': strToU8(acf),
+    })))
+
+    // 非 desktop 模式全部拒绝
+    const prevMode = process.env.BSP_RUNTIME_MODE
+    process.env.BSP_RUNTIME_MODE = 'docker'
+    try {
+      const inspectBlocked = await app.inject({
+        method: 'POST',
+        url: '/app/instance/offline-package/inspect',
+        headers: { token },
+        payload: { packagePath: offlineZipPath },
+      })
+      assert.match((inspectBlocked.json() as { error: string }).error, /仅桌面模式/)
+
+      const createBlocked = await app.inject({
+        method: 'POST',
+        url: '/app/instance/create',
+        headers: { token },
+        payload: {
+          nodeId: 'local-node',
+          name: 'OfflineBlocked',
+          gameCode: '343050',
+          installPath: path.join(instancesRoot, 'offline-blocked'),
+          offlinePackagePath: offlineZipPath,
+        },
+      })
+      assert.match((createBlocked.json() as { error: string }).error, /仅桌面模式/)
+    }
+    finally {
+      process.env.BSP_RUNTIME_MODE = prevMode
+    }
+
+    // 预检正常返回
+    const inspectRes = await app.inject({
+      method: 'POST',
+      url: '/app/instance/offline-package/inspect',
+      headers: { token },
+      payload: { packagePath: offlineZipPath },
+    })
+    const inspectBody = inspectRes.json() as { error: string, data?: { appId: string, buildId: string, gameVersion: string } }
+    assert.equal(inspectBody.error, '')
+    assert.equal(inspectBody.data?.appId, '343050')
+    assert.equal(inspectBody.data?.buildId, '27519558')
+    assert.equal(inspectBody.data?.gameVersion, '768736')
+
+    // 并行存在的其他实例目录不得受影响
+    const neighborDir = path.join(instancesRoot, 'neighbor-world')
+    fs.mkdirSync(neighborDir, { recursive: true })
+    fs.writeFileSync(path.join(neighborDir, 'keep.txt'), 'neighbor-ok', 'utf8')
+
+    // desktop 模式下创建并等待离线安装完成
+    const offlineInstallDir = path.join(instancesRoot, 'offline-world')
+    const createRes = await app.inject({
+      method: 'POST',
+      url: '/app/instance/create',
+      headers: { token },
+      payload: {
+        nodeId: 'local-node',
+        name: 'OfflineWorld',
+        gameCode: '343050',
+        requestId: 'req-offline-1',
+        installPath: offlineInstallDir,
+        offlinePackagePath: offlineZipPath,
+      },
+    })
+    const createBody = createRes.json() as { error: string, data?: { id: string, taskId?: string } }
+    assert.equal(createBody.error, '')
+    assert.ok(createBody.data?.id && createBody.data?.taskId)
+    const outcome = await waitForInstallJob(createBody.data.id, createBody.data.taskId)
+    assert.equal(outcome.ok, true, outcome.message)
+    assert.equal(fs.readFileSync(path.join(neighborDir, 'keep.txt'), 'utf8'), 'neighbor-ok')
+    assert.equal(fs.existsSync(path.join(offlineInstallDir, 'klei-storage/DoNotStarveTogether/Cluster_1/cluster.ini')), true)
   })
 })

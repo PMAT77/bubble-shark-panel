@@ -10,6 +10,8 @@ import {
   instanceActionBodySchema,
   instanceAutoStartBodySchema,
   instanceIdsBodySchema,
+  offlinePackageInspectBodySchema,
+  type OfflinePackageInspectResult,
 } from '../../../../shared/contracts/instance'
 import { DST_APP_ID } from '../../infra/game-adapter/dst/constants'
 import { collectDstPortBlock } from '../../infra/game-adapter/dst/port-allocation'
@@ -66,6 +68,7 @@ import {
   resolveInstallableGameByAppId,
 } from './instance-query-routes'
 import { isScheduledUpdateActive } from './scheduled-update'
+import { checkOfflinePackageDiskSpace, inspectOfflinePackage } from './offline-package-service'
 import type { InstanceUpdateCheckJobStatus } from './update-check'
 import {
   enqueueInstanceUpdateCheck,
@@ -96,6 +99,25 @@ export function clearCreateInstanceIdempotencyCacheForTest(): void {
 
 /** 实例创建、更新检查、手动更新、自动分配端口与删除路由 */
 export function registerInstanceCrudRoutes(app: FastifyInstance) {
+  app.post('/app/instance/offline-package/inspect', async (request): Promise<ApiSuccessResponse<OfflinePackageInspectResult> | ApiErrorResponse> => {
+    const auth = await resolveAuthorizedContext(request, { permissions: 'instance:create' })
+    if (auth.error || !auth.context) {
+      return auth.error ?? unauthorized(request)
+    }
+    if (loadServerConfig().runtimeMode !== 'desktop') {
+      return businessError('仅桌面模式支持本地离线包导入', request)
+    }
+    const parsed = offlinePackageInspectBodySchema.safeParse(request.body ?? {})
+    if (!parsed.success) {
+      return businessError('请求参数无效', request)
+    }
+    const inspected = await inspectOfflinePackage(parsed.data.packagePath, { appId: DST_APP_ID })
+    if (!inspected.ok) {
+      return businessError(inspected.error, request)
+    }
+    return success(inspected.info, request)
+  })
+
   app.post('/app/instance/create', async (request): Promise<ApiSuccessResponse<Awaited<ReturnType<typeof createGameInstance>>> | ApiErrorResponse> => {
     const createAuth = await resolveAuthorizedContext(request, { permissions: 'instance:create' })
     if (createAuth.error || !createAuth.context) {
@@ -111,6 +133,7 @@ export function registerInstanceCrudRoutes(app: FastifyInstance) {
     const name = body.name
     const gameCode = body.gameCode
     const requestId = body.requestId?.trim() || ''
+    const offlinePackagePath = body.offlinePackagePath?.trim() || undefined
     const manualInstallPath = normalizeInstallPath(body.installPath)
     if (!nodeId) return businessError('请选择节点', request)
     if (nodeId !== LOCAL_NODE_ID) return businessError('当前仅支持在本地节点创建实例', request)
@@ -131,6 +154,19 @@ export function registerInstanceCrudRoutes(app: FastifyInstance) {
     if (installPathError) return businessError(installPathError, request)
     const node = await getServerNodeById(nodeId)
     if (!node) return businessError('节点不存在', request)
+    if (offlinePackagePath) {
+      if (pathPolicy.runtimeMode !== 'desktop') {
+        return businessError('仅桌面模式支持本地离线包安装', request)
+      }
+      const inspected = await inspectOfflinePackage(offlinePackagePath, { appId: gameCode })
+      if (!inspected.ok) {
+        return businessError(inspected.error, request)
+      }
+      const diskCheck = checkOfflinePackageDiskSpace(installPath, inspected.info.uncompressedSizeBytes)
+      if (!diskCheck.ok) {
+        return businessError(diskCheck.error ?? '目标磁盘可用空间不足', request)
+      }
+    }
     if (!manualInstallPath) {
       app.log.info({ nodeId, gameCode: selectedGame.appId, installPath }, '创建实例未填写安装目录，已回退到默认实例数据目录')
     }
@@ -216,6 +252,7 @@ export function registerInstanceCrudRoutes(app: FastifyInstance) {
           installPath,
           steamcmdCommand,
           steamcmdCredentials,
+          offlinePackagePath,
         })
         if (started !== 'started') {
           await deleteGameInstanceById(instanceId)
@@ -312,6 +349,49 @@ export function registerInstanceCrudRoutes(app: FastifyInstance) {
       || await getDefaultSteamInstallPath(current.gameCode, current.id)
     const installPathError = validateInstallPath(installPath)
     if (installPathError) return businessError(installPathError, request)
+    const offlinePackagePath = body.data.offlinePackagePath?.trim() || undefined
+    if (offlinePackagePath) {
+      if (loadServerConfig().runtimeMode !== 'desktop') {
+        return businessError('仅桌面模式支持本地离线包安装', request)
+      }
+      const inspected = await inspectOfflinePackage(offlinePackagePath, { appId: current.gameCode })
+      if (!inspected.ok) {
+        return businessError(inspected.error, request)
+      }
+      const diskCheck = checkOfflinePackageDiskSpace(installPath, inspected.info.uncompressedSizeBytes)
+      if (!diskCheck.ok) {
+        return businessError(diskCheck.error ?? '目标磁盘可用空间不足', request)
+      }
+      await updateGameInstanceRuntime(id, {
+        status: 'installing',
+        lastCommand: '正在准备导入离线安装包...',
+        lastError: null,
+        installPercent: null,
+        installLogStatus: 'running',
+      })
+      const started = startInstallJob(app, {
+        instanceId: id,
+        kind: 'install',
+        backupBeforeUpdate: false,
+        appId: current.gameCode,
+        instanceName: current.name,
+        gamePort: current.gamePort,
+        installPath,
+        steamcmdCommand: '',
+        offlinePackagePath,
+      })
+      if (started === 'busy' || started === 'blocked') {
+        await updateGameInstanceRuntime(id, { status: current.status, installLogStatus: null, installPercent: null })
+      }
+      if (started === 'busy') return businessError('该实例已有安装任务进行中', request)
+      if (started === 'blocked') {
+        const blockedPressure = getInstallHostMemoryPressure()
+        if (blockedPressure) return hostMemoryPressureError(blockedPressure, request)
+        return businessError('宿主机内存不足，无法启动安装', request)
+      }
+      app.log.info({ instanceId: id, gameCode: current.gameCode, installPath }, '实例开始从本地离线包导入安装')
+      return success({ isSuccess: true, taskId: getInstallTaskId(id) }, request)
+    }
     const steamcmdCredentials = getSteamcmdLoginCredentials()
     const steamcmdConfig = await getSystemSteamcmdConfig()
     const steamcmdCommand = steamcmdConfig?.steamcmdPath?.trim() || (process.platform === 'win32' ? 'steamcmd.exe' : 'steamcmd')

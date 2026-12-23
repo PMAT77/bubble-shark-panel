@@ -42,6 +42,7 @@ it('bounds unknown work, gives copies a verification reserve and isolates bootst
   progress.beginAttempt()
   assert.ok(progress.observe('prepare', 100) <= 20)
   assert.equal(progress.observe('copy', 100), 83)
+  assert.equal(progress.observe('extract', 100), 83)
   progress.complete('files')
   assert.equal(progress.value(), 90)
   assert.equal(new OverallInstallProgress('native', false).value(), 1)

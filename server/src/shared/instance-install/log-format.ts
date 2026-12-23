@@ -6,6 +6,7 @@ export const INSTALL_PHASE_LABELS: Record<InstanceInstallProgress['phaseCode'], 
   steamcmd_image: '准备安装镜像', source: '检查安装来源', backup: '创建更新前备份', cancelling: '正在取消安装',
   download: '下载游戏文件', verify: '校验游戏文件', stage: '整理游戏文件', commit: '提交游戏文件',
   finalize: '准备启动文件', runtime: '准备运行环境', copy: '复制本地游戏文件',
+  extract: '解压离线安装包',
   retry: '等待重试', complete: '安装完成',
 }
 
@@ -27,6 +28,7 @@ export function parseInstallLogPhase(line: string): InstanceInstallProgress['pha
   if (/秒后进行第|等待重试/.test(line)) return 'retry'
   if (/正在准备游戏运行环境镜像/.test(line)) return 'runtime'
   if (/正在复制本地游戏文件|已从实例.*复制游戏文件/.test(line)) return 'copy'
+  if (/正在解压离线安装包|离线包解压/.test(line)) return 'extract'
   if (/fully installed|app_update 已完成|正在准备启动文件/i.test(line)) return 'finalize'
   if (/Connecting|Waiting for (?:client config|user info)|(?<!Un)Loading Steam API|登录安装|账号登录重试/i.test(line)) return 'connect'
   if (/安装任务启动|正在启动 SteamCMD|容器已启动|Checking for available updates|Verifying installation|^\[\s*(?:\d{1,3}%|----)\]/i.test(line)) return 'prepare'
@@ -57,6 +59,8 @@ export function summarizeInstallFailure(message: string): NonNullable<InstanceIn
     [/备份.*失败/, 'backup_failed', '更新前备份失败，已停止更新。', '检查备份目录空间和权限后重试，或在系统设置中关闭更新前自动备份。'],
     [/镜像.*(?:失败|未就绪)|镜像准备超过/, 'image_pull_failed', '安装所需镜像未准备完成，安装已停止。', '检查镜像源、标签、网络和仓库访问权限后重试。'],
     [/复制.*失败|复制后.*不一致|符号链接/, 'copy_failed', '本地游戏文件复制或校验失败，安装已停止。', '检查复制源、安装路径、磁盘空间和权限后重试。'],
+    [/目标磁盘可用空间不足/, 'disk', '目标磁盘可用空间不足，无法解压离线安装包。', '请清理目标磁盘空间或更换安装目录后重试。'],
+    [/离线(?:安装)?包[^\n]*(?:无效|损坏|缺失|缺少|格式|不支持|校验失败|不适用|不完整|不匹配|不能|超过|无法|非法|冲突|重复|超出)/, 'offline_package_invalid', '离线安装包校验未通过，安装已停止。', '请确认选择的是有效的饥荒服务端 Windows 离线包（.zip）后重试。'],
     [/启动文件.*失败|启动脚本生成失败/, 'layout_failed', '游戏启动文件准备失败。', '检查游戏文件完整性和配置目录权限后重试。'],
     [/服务重启导致安装中断/, 'interrupted', '服务重启导致安装中断。', '点击“更新服务端”重新校验并继续安装，已下载文件会保留。'],
   ]

@@ -74,6 +74,7 @@ describe('WorldGallery.vue', () => {
       isPortable: false,
       consumeBootstrapSession: vi.fn(),
       pickAsciiDirectory: vi.fn(),
+      pickOfflinePackage: vi.fn(),
       suggestDefaultDataRoot: vi.fn(),
       scanLocalKleiSaves: vi.fn().mockResolvedValue([]),
       openPathInExplorer: vi.fn(),

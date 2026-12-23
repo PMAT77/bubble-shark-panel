@@ -164,6 +164,7 @@ export interface BspDesktopBridge {
   readonly isPortable: boolean
   consumeBootstrapSession: () => Promise<DesktopBootstrapSession | null>
   pickAsciiDirectory: (defaultPath?: string) => Promise<{ ok: boolean, path?: string, error?: string }>
+  pickOfflinePackage: (defaultPath?: string) => Promise<{ ok: boolean, path?: string, error?: string }>
   suggestDefaultDataRoot: () => Promise<{ path: string, freeGb: number, drives: DriveSpaceInfo[] }>
   scanLocalKleiSaves: () => Promise<LocalKleiSaveCandidate[]>
   openPathInExplorer: (targetPath: string) => Promise<void>

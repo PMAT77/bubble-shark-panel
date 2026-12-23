@@ -6,7 +6,7 @@ export type InstallWork = 'prepare' | 'steamcmd_image' | 'source' | 'connect' | 
 const STEAM_WEIGHTS = { download: 0.75, verify: 0.18, stage: 0.04, commit: 0.03 }
 const EXPECTED_SECONDS: Partial<Record<Phase, number>> = {
   prepare: 10, steamcmd_image: 90, source: 15, connect: 30, backup: 60,
-  download: 300, verify: 90, stage: 20, commit: 20, copy: 300, finalize: 5, runtime: 90,
+  download: 300, verify: 90, stage: 20, commit: 20, copy: 300, extract: 120, finalize: 5, runtime: 90,
 }
 
 /** 工作量估算，不是剩余时间预测；阶段乱序和自动重试均不能让整体倒退。 */
@@ -49,7 +49,7 @@ export class OverallInstallProgress {
   private work(): InstallWork | null {
     if (this.phase === 'prepare') return this.steamAttempt ? 'connect' : 'prepare'
     if (this.phase === 'finalize') return this.fractions.files === 1 ? 'layout' : null
-    if (this.phase === 'copy' || this.phase in STEAM_WEIGHTS) return 'files'
+    if (this.phase === 'copy' || this.phase === 'extract' || this.phase in STEAM_WEIGHTS) return 'files'
     return this.phase in this.fractions ? this.phase as InstallWork : null
   }
 
@@ -65,7 +65,7 @@ export class OverallInstallProgress {
         this.steam[phase] = Math.max(this.steam[phase], fraction)
         fraction = Object.entries(STEAM_WEIGHTS).reduce((sum, [key, weight]) => sum + weight * this.steam[key as keyof typeof this.steam], 0)
       }
-      else if (this.phase === 'copy') fraction *= 0.9
+      else if (this.phase === 'copy' || this.phase === 'extract') fraction *= 0.9
       // 镜像下载完成还需解压/落位，测得字节占比最多贡献本阶段的 90%。
       else if (work === 'steamcmd_image' || work === 'runtime') fraction *= 0.9
       this.fractions[work] = Math.max(this.fractions[work], fraction)

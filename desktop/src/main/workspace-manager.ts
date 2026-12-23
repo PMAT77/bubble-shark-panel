@@ -1,11 +1,62 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { BrowserWindow, session, shell, WebContentsView } from 'electron'
+import { app, BrowserWindow, powerMonitor, screen, session, shell, WebContentsView } from 'electron'
 import type { DesktopConfigStore } from './config-store'
 import type { PendingCertificatePrompt, RemoteWorkspaceEntry } from './types'
 
 const HEADER_HEIGHT = 40
 const RAIL_WIDTH = 0
+const SAVE_BOUNDS_DEBOUNCE_MS = 250
+const MIN_PERSIST_WIDTH = 400
+const MIN_PERSIST_HEIGHT = 300
+const LONG_BACKGROUND_THRESHOLD_MS = 30_000
+const GPU_BOUNCE_DELAY_MS = 200
+const GPU_BOUNCE_COOLDOWN_MS = 5_000
+const RENDERER_RECOVERY_WINDOW_MS = 60_000
+const RENDERER_RECOVERY_MAX_ATTEMPTS = 3
+
+export function ensureDisabledChromiumFeatures(
+  commandLine: Pick<Electron.CommandLine, 'getSwitchValue' | 'appendSwitch'>,
+  featuresToDisable: readonly string[],
+): boolean {
+  const existingRaw = commandLine.getSwitchValue('disable-features')
+  const merged = existingRaw
+    ? existingRaw.split(',').map(item => item.trim()).filter(Boolean)
+    : []
+  let changed = false
+  for (const rawFeature of featuresToDisable) {
+    const feature = rawFeature.trim()
+    if (!feature || merged.includes(feature)) {
+      continue
+    }
+    merged.push(feature)
+    changed = true
+  }
+  if (changed) {
+    commandLine.appendSwitch('disable-features', merged.join(','))
+  }
+  return changed
+}
+
+export function computeActiveViewBounds(
+  contentWidth: number,
+  contentHeight: number,
+): { x: number, y: number, width: number, height: number } | null {
+  if (
+    !Number.isFinite(contentWidth)
+    || !Number.isFinite(contentHeight)
+    || contentWidth <= 0
+    || contentHeight <= HEADER_HEIGHT
+  ) {
+    return null
+  }
+  return {
+    x: RAIL_WIDTH,
+    y: HEADER_HEIGHT,
+    width: Math.max(0, contentWidth - RAIL_WIDTH),
+    height: Math.max(0, contentHeight - HEADER_HEIGHT),
+  }
+}
 
 export function resolveLocalReloadUrl(currentUrl: string, nextPort: number, portChanged: boolean): string | null {
   const baseOrigin = `http://127.0.0.1:${nextPort}`
@@ -31,6 +82,7 @@ export function resolveLocalReloadUrl(currentUrl: string, nextPort: number, port
 export interface WorkspaceManagerCallbacks {
   onCertificatePrompt: (prompt: PendingCertificatePrompt) => void
   onMinimizeToTray: () => void
+  onShellReloaded?: () => void
 }
 
 function getCertFingerprint(cert: Electron.Certificate): string {
@@ -47,6 +99,15 @@ export class WorkspaceManager {
   private localPort: number | null = null
   private overlayOpen = false
   private forceCloseRequested = false
+  private saveBoundsTimer: NodeJS.Timeout | null = null
+  private refreshTimers = new Set<NodeJS.Timeout>()
+  private gpuBounceTimer: NodeJS.Timeout | null = null
+  private hiddenSinceMs: number | null = null
+  private surfaceNeedsRecovery = false
+  private isBouncingWindow = false
+  private lastGpuBounceAt = 0
+  private rendererCrashTimestamps = new Map<string, number[]>()
+  private systemListenersCleanup: Array<() => void> = []
   private pendingCertResolvers = new Map<string, {
     workspaceId: string
     host: string
@@ -85,30 +146,79 @@ export class WorkspaceManager {
       win.maximize()
     }
 
-    const saveBounds = () => {
-      if (win.isDestroyed()) return
+    const saveBoundsNow = () => {
+      if (win.isDestroyed() || win.isMinimized()) return
       const maximized = win.isMaximized()
       const rect = maximized ? win.getNormalBounds() : win.getBounds()
-      this.configStore.update({
-        windowBounds: {
-          x: rect.x,
-          y: rect.y,
-          width: rect.width,
-          height: rect.height,
-          maximized,
-        },
-      })
+      if (rect.width < MIN_PERSIST_WIDTH || rect.height < MIN_PERSIST_HEIGHT) return
+      try {
+        this.configStore.update({
+          windowBounds: {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+            maximized,
+          },
+        })
+      }
+      catch (error) {
+        console.warn('[desktop] 保存窗口位置失败:', error)
+      }
+    }
+
+    const scheduleSaveBounds = () => {
+      if (this.saveBoundsTimer) {
+        clearTimeout(this.saveBoundsTimer)
+      }
+      this.saveBoundsTimer = setTimeout(() => {
+        this.saveBoundsTimer = null
+        saveBoundsNow()
+      }, SAVE_BOUNDS_DEBOUNCE_MS)
+    }
+
+    const flushSaveBounds = () => {
+      if (this.saveBoundsTimer) {
+        clearTimeout(this.saveBoundsTimer)
+        this.saveBoundsTimer = null
+        saveBoundsNow()
+      }
     }
 
     win.on('resize', () => {
+      if (win.isMinimized()) return
       this.layoutActiveView()
-      saveBounds()
+      scheduleSaveBounds()
     })
-    win.on('move', saveBounds)
-    win.on('maximize', () => this.layoutActiveView())
-    win.on('unmaximize', () => this.layoutActiveView())
+    win.on('move', () => {
+      if (win.isMinimized()) return
+      scheduleSaveBounds()
+    })
+    win.on('maximize', () => {
+      this.scheduleVisualRefresh('window-maximize', { forceRelayout: false })
+      scheduleSaveBounds()
+    })
+    win.on('unmaximize', () => {
+      this.scheduleVisualRefresh('window-unmaximize', { forceRelayout: false })
+      scheduleSaveBounds()
+    })
+    win.on('hide', () => {
+      if (this.isBouncingWindow) return
+      this.markWindowHidden()
+    })
+    win.on('minimize', () => {
+      this.markWindowHidden()
+    })
+    win.on('show', () => {
+      if (this.isBouncingWindow) return
+      this.handleWindowRevealed('window-show')
+    })
+    win.on('restore', () => {
+      this.handleWindowRevealed('window-restore')
+    })
 
     win.on('close', (event) => {
+      flushSaveBounds()
       if (this.forceCloseRequested) {
         return
       }
@@ -119,20 +229,48 @@ export class WorkspaceManager {
       }
     })
 
-    win.once('ready-to-show', () => {
-      win.show()
-      this.layoutActiveView()
+    win.on('closed', () => {
+      this.clearLifecycleTimers()
+      this.cleanupSystemListeners()
+      if (this.window === win) {
+        this.window = null
+      }
     })
 
+    win.once('ready-to-show', () => {
+      win.show()
+      this.scheduleVisualRefresh('ready-to-show', { forceRelayout: false })
+    })
+
+    win.webContents.on('render-process-gone', (_event, details) => {
+      if (details.reason === 'clean-exit') return
+      if (!this.canAutoRecoverRenderer('shell')) {
+        console.error(`[desktop] Shell 渲染进程连续崩溃超限，已停止自动重载 (reason=${details.reason}, exitCode=${details.exitCode})`)
+        return
+      }
+      if (win.isDestroyed()) return
+      console.warn(`[desktop] Shell 渲染进程异常退出 (reason=${details.reason}, exitCode=${details.exitCode})，正在自动重载`)
+      win.webContents.once('did-finish-load', () => {
+        this.scheduleVisualRefresh('shell-recovered', { forceRelayout: true })
+        this.callbacks.onShellReloaded?.()
+      })
+      this.loadShellDocument(win)
+    })
+
+    this.loadShellDocument(win)
+
+    this.window = win
+    this.registerSystemListeners()
+    return win
+  }
+
+  private loadShellDocument(win: BrowserWindow): void {
     if (process.env.ELECTRON_RENDERER_URL) {
       void win.loadURL(process.env.ELECTRON_RENDERER_URL)
     }
     else {
       void win.loadFile(path.join(__dirname, '../renderer/index.html'))
     }
-
-    this.window = win
-    return win
   }
 
   getWindow(): BrowserWindow | null {
@@ -150,10 +288,14 @@ export class WorkspaceManager {
   showWindow(): void {
     const win = this.getWindow()
     if (!win) return
+    const wasHiddenOrMinimized = !win.isVisible() || win.isMinimized()
+    const deepRecovery = this.shouldUseDeepRecovery(wasHiddenOrMinimized)
     if (win.isMinimized()) win.restore()
     if (!win.isVisible()) win.show()
     win.focus()
-    this.layoutActiveView()
+    this.hiddenSinceMs = null
+    this.surfaceNeedsRecovery = false
+    this.scheduleVisualRefresh('show-window', { forceRelayout: true, deepRecovery })
   }
 
   setOverlayOpen(open: boolean): void {
@@ -186,6 +328,12 @@ export class WorkspaceManager {
           void shell.openExternal(url)
         }
         return { action: 'deny' }
+      })
+      this.attachViewCrashRecovery(view, 'local', () => {
+        if (this.localPort === null) {
+          return null
+        }
+        return resolveLocalReloadUrl(view.webContents.getURL(), this.localPort, true) ?? `http://127.0.0.1:${this.localPort}/`
       })
       this.localView = view
       this.window.contentView.addChildView(view)
@@ -224,9 +372,12 @@ export class WorkspaceManager {
       catch {
         // ignore
       }
-      view.webContents.close()
+      if (!view.webContents.isDestroyed()) {
+        view.webContents.close()
+      }
       this.remoteViews.delete(workspaceId)
     }
+    this.rendererCrashTimestamps.delete(`remote:${workspaceId}`)
     if (this.activeWorkspaceId === workspaceId) {
       this.selectWorkspace('local')
     }
@@ -280,6 +431,7 @@ export class WorkspaceManager {
       }
       return { action: 'deny' }
     })
+    this.attachViewCrashRecovery(view, `remote:${workspace.id}`, () => workspace.url)
 
     this.remoteViews.set(workspace.id, view)
     this.window?.contentView.addChildView(view)
@@ -352,30 +504,268 @@ export class WorkspaceManager {
     }
   }
 
-  private layoutActiveView(): void {
+  private markWindowHidden(): void {
+    this.hiddenSinceMs = Date.now()
+    this.surfaceNeedsRecovery = true
+    this.clearRefreshTimers()
+  }
+
+  private shouldUseDeepRecovery(_wasHiddenOrMinimized: boolean): boolean {
+    if (this.surfaceNeedsRecovery) {
+      return true
+    }
+    return this.hiddenSinceMs !== null && Date.now() - this.hiddenSinceMs >= LONG_BACKGROUND_THRESHOLD_MS
+  }
+
+  private handleWindowRevealed(reason: string): void {
+    const deepRecovery = this.shouldUseDeepRecovery(true)
+    this.hiddenSinceMs = null
+    this.surfaceNeedsRecovery = false
+    this.scheduleVisualRefresh(reason, { forceRelayout: true, deepRecovery })
+  }
+
+  private handleSystemVisualResume(reason: string): void {
+    this.surfaceNeedsRecovery = true
     const win = this.getWindow()
-    if (!win) return
+    if (!win || !win.isVisible() || win.isMinimized()) {
+      return
+    }
+    this.surfaceNeedsRecovery = false
+    this.scheduleVisualRefresh(reason, {
+      forceRelayout: true,
+      deepRecovery: true,
+      delaysMs: [180, 600],
+    })
+  }
+
+  private handleGpuProcessGone(details: { reason: string, exitCode: number }): void {
+    console.warn(`[desktop] GPU 进程异常退出 (reason=${details.reason}, exitCode=${details.exitCode})，将恢复窗口渲染表面`)
+    this.surfaceNeedsRecovery = true
+    const win = this.getWindow()
+    if (!win || !win.isVisible() || win.isMinimized()) {
+      return
+    }
+    if (Date.now() - this.lastGpuBounceAt < GPU_BOUNCE_COOLDOWN_MS) {
+      this.scheduleVisualRefresh('gpu-recovery-cooldown', {
+        forceRelayout: true,
+        deepRecovery: true,
+        delaysMs: [200, 600],
+      })
+      return
+    }
+    if (this.gpuBounceTimer) {
+      clearTimeout(this.gpuBounceTimer)
+    }
+    this.gpuBounceTimer = setTimeout(() => {
+      this.gpuBounceTimer = null
+      const currentWin = this.getWindow()
+      if (!currentWin || !currentWin.isVisible() || currentWin.isMinimized()) {
+        return
+      }
+      if (Date.now() - this.lastGpuBounceAt < GPU_BOUNCE_COOLDOWN_MS) {
+        this.scheduleVisualRefresh('gpu-recovery-cooldown', {
+          forceRelayout: true,
+          deepRecovery: true,
+          delaysMs: [200, 600],
+        })
+        return
+      }
+      this.lastGpuBounceAt = Date.now()
+      const wasFocused = typeof currentWin.isFocused === 'function' ? currentWin.isFocused() : false
+      this.isBouncingWindow = true
+      try {
+        currentWin.hide()
+        if (wasFocused || typeof currentWin.showInactive !== 'function') {
+          currentWin.show()
+          if (wasFocused) {
+            currentWin.focus()
+          }
+        }
+        else {
+          currentWin.showInactive()
+        }
+      }
+      finally {
+        this.isBouncingWindow = false
+      }
+      this.surfaceNeedsRecovery = false
+      this.scheduleVisualRefresh('gpu-recovery', {
+        forceRelayout: true,
+        deepRecovery: true,
+        delaysMs: [150, 500],
+      })
+    }, GPU_BOUNCE_DELAY_MS)
+  }
+
+  private registerSystemListeners(): void {
+    this.cleanupSystemListeners()
+
+    const bind = (
+      target: { on?: (...args: any[]) => unknown, removeListener?: (...args: any[]) => unknown } | undefined,
+      event: string,
+      handler: (...args: any[]) => void,
+    ) => {
+      if (!target || typeof target.on !== 'function') return
+      target.on(event, handler)
+      if (typeof target.removeListener === 'function') {
+        this.systemListenersCleanup.push(() => {
+          target.removeListener?.(event, handler)
+        })
+      }
+    }
+
+    const markSurfaceDirty = () => {
+      this.surfaceNeedsRecovery = true
+    }
+
+    bind(powerMonitor, 'suspend', markSurfaceDirty)
+    bind(powerMonitor, 'lock-screen', markSurfaceDirty)
+    bind(powerMonitor, 'resume', () => this.handleSystemVisualResume('power-resume'))
+    bind(powerMonitor, 'unlock-screen', () => this.handleSystemVisualResume('unlock-screen'))
+
+    bind(screen, 'display-metrics-changed', () => this.handleSystemVisualResume('display-metrics-changed'))
+    bind(screen, 'display-added', () => this.handleSystemVisualResume('display-added'))
+    bind(screen, 'display-removed', () => this.handleSystemVisualResume('display-removed'))
+
+    bind(app, 'child-process-gone', (_event: unknown, details: Electron.Details) => {
+      if (details?.type === 'GPU' && details.reason !== 'clean-exit') {
+        this.handleGpuProcessGone(details)
+      }
+    })
+  }
+
+  private cleanupSystemListeners(): void {
+    const cleanups = this.systemListenersCleanup.splice(0)
+    for (const cleanup of cleanups) {
+      cleanup()
+    }
+  }
+
+  private clearRefreshTimers(): void {
+    for (const timer of this.refreshTimers) {
+      clearTimeout(timer)
+    }
+    this.refreshTimers.clear()
+  }
+
+  private clearLifecycleTimers(): void {
+    if (this.saveBoundsTimer) {
+      clearTimeout(this.saveBoundsTimer)
+      this.saveBoundsTimer = null
+    }
+    this.clearRefreshTimers()
+    if (this.gpuBounceTimer) {
+      clearTimeout(this.gpuBounceTimer)
+      this.gpuBounceTimer = null
+    }
+  }
+
+  private canAutoRecoverRenderer(recoveryKey: string): boolean {
+    const now = Date.now()
+    const recent = (this.rendererCrashTimestamps.get(recoveryKey) ?? [])
+      .filter(ts => now - ts < RENDERER_RECOVERY_WINDOW_MS)
+    if (recent.length >= RENDERER_RECOVERY_MAX_ATTEMPTS) {
+      this.rendererCrashTimestamps.set(recoveryKey, recent)
+      return false
+    }
+    recent.push(now)
+    this.rendererCrashTimestamps.set(recoveryKey, recent)
+    return true
+  }
+
+  private attachViewCrashRecovery(
+    view: WebContentsView,
+    recoveryKey: string,
+    resolveReloadUrl: () => string | null,
+  ): void {
+    view.webContents.on('render-process-gone', (_event, details) => {
+      if (details.reason === 'clean-exit') return
+      if (!this.canAutoRecoverRenderer(recoveryKey)) {
+        console.error(`[desktop] 视图 ${recoveryKey} 渲染进程连续崩溃超限，已停止自动重载 (reason=${details.reason}, exitCode=${details.exitCode})`)
+        return
+      }
+      if (view.webContents.isDestroyed()) return
+      console.warn(`[desktop] 视图 ${recoveryKey} 渲染进程异常退出 (reason=${details.reason}, exitCode=${details.exitCode})，正在自动重载`)
+      view.webContents.once('did-finish-load', () => {
+        this.scheduleVisualRefresh('view-recovered', { forceRelayout: false })
+      })
+      const targetUrl = resolveReloadUrl()
+      if (targetUrl) {
+        void view.webContents.loadURL(targetUrl)
+      }
+      else {
+        view.webContents.reload()
+      }
+    })
+  }
+
+  private scheduleVisualRefresh(
+    _reason: string,
+    options: { forceRelayout: boolean, deepRecovery?: boolean, delaysMs?: number[] },
+  ): void {
+    this.clearRefreshTimers()
+    this.performVisualRefresh(options.forceRelayout)
+    const delays = options.delaysMs ?? (options.deepRecovery ? [150, 500] : [150])
+    for (const delayMs of delays) {
+      const timer = setTimeout(() => {
+        this.refreshTimers.delete(timer)
+        this.performVisualRefresh(options.forceRelayout)
+      }, delayMs)
+      this.refreshTimers.add(timer)
+    }
+  }
+
+  private performVisualRefresh(forceRelayout: boolean): void {
+    const win = this.getWindow()
+    if (!win || !win.isVisible() || win.isMinimized()) return
+    this.updateViewVisibility()
+    this.layoutActiveView({ forceRelayout })
+    if (!win.webContents.isDestroyed() && typeof win.webContents.invalidate === 'function') {
+      win.webContents.invalidate()
+    }
+    const activeView = this.getActiveView()
+    if (activeView && !activeView.webContents.isDestroyed() && typeof activeView.webContents.invalidate === 'function') {
+      activeView.webContents.invalidate()
+    }
+  }
+
+  private layoutActiveView(options: { forceRelayout?: boolean } = {}): void {
+    const win = this.getWindow()
+    if (!win || win.isMinimized()) return
     const [width, height] = win.getContentSize()
-    const viewBounds = {
-      x: RAIL_WIDTH,
-      y: HEADER_HEIGHT,
-      width: Math.max(0, width - RAIL_WIDTH),
-      height: Math.max(0, height - HEADER_HEIGHT),
+    const viewBounds = computeActiveViewBounds(width, height)
+    if (!viewBounds) return
+    const activeView = this.getActiveView()
+    const applyBounds = (view: WebContentsView) => {
+      if (view.webContents.isDestroyed()) return
+      if (options.forceRelayout && !this.overlayOpen && view === activeView && viewBounds.height > 1) {
+        view.setBounds({ ...viewBounds, height: viewBounds.height - 1 })
+        view.setBounds(viewBounds)
+        return
+      }
+      view.setBounds(viewBounds)
     }
     if (this.localView) {
-      this.localView.setBounds(viewBounds)
+      applyBounds(this.localView)
     }
     for (const view of this.remoteViews.values()) {
-      view.setBounds(viewBounds)
+      applyBounds(view)
     }
   }
 
   dispose(): void {
+    this.clearLifecycleTimers()
+    this.cleanupSystemListeners()
+    this.rendererCrashTimestamps.clear()
     for (const view of this.remoteViews.values()) {
-      view.webContents.close()
+      if (!view.webContents.isDestroyed()) {
+        view.webContents.close()
+      }
     }
     this.remoteViews.clear()
-    this.localView?.webContents.close()
+    if (this.localView && !this.localView.webContents.isDestroyed()) {
+      this.localView.webContents.close()
+    }
     this.localView = null
   }
 }

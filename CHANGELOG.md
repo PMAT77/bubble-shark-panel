@@ -2,6 +2,12 @@
 
 本文件记录面向用户的版本变更，格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Fixed
+
+- 修复 Windows 桌面端后台长期运行、最小化、锁屏、休眠或显示器状态变化后重新打开时，整窗显示纯底色黑屏（含标题栏未绘制）的问题：禁用 Windows 原生窗口遮挡追踪（`CalculateNativeWinOcclusion`），补齐窗口/电源/显示器/GPU 与渲染进程恢复重绘机制，并过滤最小化期间的无效尺寸布局与高频窗口位置写入。
+
 ## [1.3.7] - 2026-12-21
 
 ### Changed

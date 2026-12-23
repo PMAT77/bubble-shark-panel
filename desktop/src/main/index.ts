@@ -31,7 +31,7 @@ import {
 import { DesktopReleaseNotesService } from './release-notes-service'
 import type { PendingCertificatePrompt, ShellStateSnapshot } from './types'
 import { DesktopUpdater } from './updater'
-import { WorkspaceManager } from './workspace-manager'
+import { ensureDisabledChromiumFeatures, WorkspaceManager } from './workspace-manager'
 import { isTrustedLocalSenderUrl } from './sender-guard'
 
 export { isTrustedLocalSenderUrl }
@@ -55,6 +55,10 @@ async function bootstrapApplication(): Promise<void> {
   if (!gotLock) {
     app.quit()
     return
+  }
+
+  if (process.platform === 'win32') {
+    ensureDisabledChromiumFeatures(app.commandLine, ['CalculateNativeWinOcclusion'])
   }
 
   await app.whenReady()
@@ -104,6 +108,9 @@ async function bootstrapApplication(): Promise<void> {
     },
     onMinimizeToTray: () => {
       trayController.notifyMinimizedToTrayIfNeeded()
+    },
+    onShellReloaded: () => {
+      broadcastShellState()
     },
   })
 

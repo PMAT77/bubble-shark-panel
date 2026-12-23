@@ -70,11 +70,11 @@ Open the [Live Demo](http://111.170.172.120:50155) to inspect instances, world c
   </tr>
   <tr>
     <td colspan="2" align="center" valign="top">
-      <img src="docs/assets/feature-dst-emoji.gif" alt="DST Official Vector Emoji Picker Demo" width="100%" />
+      <img src="docs/assets/feature-ai-diagnose.gif" alt="AI Log Diagnosis with Read-Only Tool Calling and Mod Analysis Demo" width="100%" />
       <br />
-      <strong>DST Official Emoji Picker (48 Vector Glyphs)</strong>
+      <strong>AI Log Diagnosis (Offline Rule Engine + BYOK Multi-Protocol LLMs)</strong>
       <br />
-      <sub>Search, filter, and insert PUA icons directly into room names, notices, and console commands</sub>
+      <sub>Inspects live shard states, logs, and mod health via read-only tool calls with credential redaction and direct navigation links</sub>
     </td>
   </tr>
   <tr>
@@ -86,9 +86,9 @@ Open the [Live Demo](http://111.170.172.120:50155) to inspect instances, world c
       <sub>Available memory + swap headroom guard, shard states, and auto-start controls</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="docs/assets/feature-mods-rbac.webp" alt="Workshop Mod Blacklist and 53-Permission RBAC" width="100%" />
+      <img src="docs/assets/feature-mods-rbac.webp" alt="Workshop Mod Blacklist and 54-Permission RBAC" width="100%" />
       <br />
-      <strong>Mod Blacklist & 53-Permission RBAC</strong>
+      <strong>Mod Blacklist & 54-Permission RBAC</strong>
       <br />
       <sub>Chunked Steam CDN downloader, global mod blacklist, role permissions, and operation audit logs</sub>
     </td>
@@ -98,12 +98,13 @@ Open the [Live Demo](http://111.170.172.120:50155) to inspect instances, world c
 ## Core Capabilities
 
 - **Multi-Instance Lifecycle**: Run multiple isolated DST instances on Linux, NAS, or Windows with SteamCMD install/update and local installation reuse.
+- **AI Log Diagnosis**: Combines a zero-config local offline rule engine with native OpenAI-compatible, Anthropic Claude, and Google Gemini BYOK models; inspects shard state, crash logs, and mod health via read-only tool calling with optional web search and pre-send credential redaction, without executing write actions.
 - **Room & Multi-World Management**: Structured editors for `cluster.ini` (`cluster_language` supported), world rules, worldgen presets, multi-surface / multi-cave management, two-way portal pairing, and automatic pre-rollback / pre-reset safety backups.
 - **Terrain Map & Landmarks**: Exports world terrain from live shards and renders a native-style map overlay with 19 landmark types, numbered world portals, and linked wormholes.
 - **Workshop Mod Downloader & Blacklist**: Search, subscribe, toggle, drag-reorder, and configure mod options; built-in chunked Steam CDN downloader with shared local cache, multi-mod ZIP import, and cross-instance global mod blacklist enforcement.
 - **Players & Real-Time Console**: Manage admin, whitelist, and blacklist entries, inspect online players across worlds with instant kick/ban, stream SSE logs, download disk-rotated logs, send commands, and push server announcements.
 - **Backups & SQLite Snapshots**: Scheduled, manual, and pre-mutation hot backups plus independent panel database snapshots (`VACUUM INTO`) with one-click restore.
-- **Role-Based Access & Audit**: 53 granular permissions with per-instance scoping and redacted audit records for mutations and denied attempts.
+- **Role-Based Access & Audit**: 54 granular permissions with per-instance scoping and redacted audit records for mutations and denied attempts.
 - **Memory Guard & Self-Check**: Pre-flight memory estimation based on shard count and active mods alongside 9 environment and upstream health checks.
 
 ## Save Import

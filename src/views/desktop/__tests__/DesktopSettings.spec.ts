@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { NSwitch } from 'naive-ui'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import DesktopSettings from '../DesktopSettings.vue'
 
@@ -11,6 +12,7 @@ const {
   pickAsciiDirectoryMock,
   openPathInExplorerMock,
   changeDataRootMock,
+  messageWarningMock,
 } = vi.hoisted(() => ({
   getDesktopNetworkMock: vi.fn(),
   saveDesktopNetworkMock: vi.fn(),
@@ -20,6 +22,7 @@ const {
   pickAsciiDirectoryMock: vi.fn(),
   openPathInExplorerMock: vi.fn(),
   changeDataRootMock: vi.fn(),
+  messageWarningMock: vi.fn(),
 }))
 
 let grantedPermissions = new Set<string>([
@@ -56,11 +59,37 @@ vi.mock('naive-ui', async (importOriginal) => {
     useMessage: () => ({
       success: vi.fn(),
       error: vi.fn(),
+      warning: messageWarningMock,
+      info: vi.fn(),
+      loading: () => ({ destroy: vi.fn() }),
+    }),
+    useDialog: () => ({
       warning: vi.fn(),
       info: vi.fn(),
+      error: vi.fn(),
     }),
   }
 })
+
+vi.mock('@/api/modules/ai', () => ({
+  default: {
+    getPresets: vi.fn().mockResolvedValue({ data: { runtimeMode: 'desktop', presets: [] } }),
+    listProfiles: vi.fn().mockResolvedValue({ data: { profiles: [] } }),
+    getSearchConfig: vi.fn().mockResolvedValue({
+      data: {
+        config: {
+          provider: 'none',
+          baseUrl: '',
+          hasApiKey: false,
+          apiKeyMasked: '',
+          allowLocalAddress: false,
+          useSystemProxy: true,
+          enabled: false,
+        },
+      },
+    }),
+  },
+}))
 
 describe('DesktopSettings.vue', () => {
   beforeEach(() => {
@@ -287,5 +316,134 @@ describe('DesktopSettings.vue', () => {
     const migrateBtn = wrapper.findAll('button').find(b => b.text().includes('迁移数据目录'))
     expect(migrateBtn).toBeDefined()
     expect(migrateBtn!.attributes('disabled')).toBeDefined()
+  })
+
+  it('splits desktop settings into general and AI model sections', async () => {
+    const wrapper = mount(DesktopSettings, {
+      global: {
+        stubs: {
+          FaIcon: true,
+          MembersSection: { template: '<div data-testid="members-section-stub" />' },
+          RolesSection: { template: '<div data-testid="roles-section-stub" />' },
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('通用设置')
+    expect(wrapper.text()).toContain('AI 模型')
+    expect(wrapper.text()).toContain('局域网共享与访问控制')
+    expect(wrapper.text()).not.toContain('本地离线规则诊断')
+
+    const modelNavBtn = wrapper.findAll('nav button').find(b => b.text().includes('AI 模型'))
+    expect(modelNavBtn).toBeDefined()
+    await modelNavBtn!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('本地离线规则诊断')
+    expect(wrapper.text()).not.toContain('局域网共享与访问控制')
+  })
+
+  it('highlights password field instead of rendering an error banner on weak or empty LAN password', async () => {
+    const wrapper = mount(DesktopSettings, {
+      global: {
+        stubs: {
+          FaIcon: true,
+          MembersSection: { template: '<div data-testid="members-section-stub" />' },
+          RolesSection: { template: '<div data-testid="roles-section-stub" />' },
+        },
+      },
+    })
+    await flushPromises()
+
+    const lanSwitch = wrapper.findAllComponents(NSwitch).find(sw => sw.attributes('aria-label') === '允许局域网设备访问管理页面')
+    expect(lanSwitch).toBeDefined()
+    lanSwitch!.vm.$emit('update:value', true)
+    await flushPromises()
+
+    const saveBtn = wrapper.findAll('button').find(b => b.text().includes('保存局域网设置'))
+    expect(saveBtn).toBeDefined()
+
+    // 空密码点击保存
+    await saveBtn!.trigger('click')
+    await flushPromises()
+    expect(saveDesktopNetworkMock).not.toHaveBeenCalled()
+    expect(wrapper.text()).not.toContain('保存局域网设置失败')
+    expect(messageWarningMock).toHaveBeenLastCalledWith('首次开启局域网必须设置管理员密码')
+
+    const pwdInput = wrapper.find('input[type="password"]')
+    expect(pwdInput.exists()).toBe(true)
+    expect(pwdInput.element.closest('.n-input')?.classList.contains('n-input--error-status')).toBe(true)
+
+    // 输入弱密码再次点击保存
+    await pwdInput.setValue('4455tt')
+    await flushPromises()
+    expect(pwdInput.element.closest('.n-input')?.classList.contains('n-input--error-status')).toBe(false)
+
+    await saveBtn!.trigger('click')
+    await flushPromises()
+    expect(saveDesktopNetworkMock).not.toHaveBeenCalled()
+    expect(pwdInput.element.closest('.n-input')?.classList.contains('n-input--error-status')).toBe(true)
+    expect(messageWarningMock).toHaveBeenLastCalledWith(expect.stringContaining('密码必须为 8-64 位'))
+
+    // 输入强密码后高亮清除
+    await pwdInput.setValue('Bsp@2026Strong!')
+    await flushPromises()
+    expect(pwdInput.element.closest('.n-input')?.classList.contains('n-input--error-status')).toBe(false)
+  })
+
+  it('clears residual password when disabling LAN and hides LAN addresses after saving', async () => {
+    getDesktopNetworkMock.mockResolvedValue({
+      data: {
+        lanAccessEnabled: true,
+        port: 8888,
+        host: '0.0.0.0',
+        lanAddresses: ['192.168.1.24'],
+        hasCustomPassword: true,
+      },
+    })
+    saveDesktopNetworkMock.mockResolvedValue({
+      data: {
+        lanAccessEnabled: false,
+        port: 8888,
+        host: '127.0.0.1',
+        lanAddresses: ['192.168.1.24'],
+        hasCustomPassword: true,
+        restartRequired: true,
+      },
+    })
+
+    const wrapper = mount(DesktopSettings, {
+      global: {
+        stubs: {
+          FaIcon: true,
+          MembersSection: { template: '<div data-testid="members-section-stub" />' },
+          RolesSection: { template: '<div data-testid="roles-section-stub" />' },
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('http://192.168.1.24:8888')
+    const pwdInput = wrapper.find('input[type="password"]')
+    await pwdInput.setValue('4455tt')
+    await flushPromises()
+
+    const lanSwitch = wrapper.findAllComponents(NSwitch).find(sw => sw.attributes('aria-label') === '允许局域网设备访问管理页面')
+    expect(lanSwitch).toBeDefined()
+    lanSwitch!.vm.$emit('update:value', false)
+    await flushPromises()
+
+    const saveBtn = wrapper.findAll('button').find(b => b.text().includes('保存局域网设置'))
+    expect(saveBtn).toBeDefined()
+    await saveBtn!.trigger('click')
+    await flushPromises()
+
+    expect(saveDesktopNetworkMock).toHaveBeenCalledWith({
+      lanAccessEnabled: false,
+      port: 8888,
+    })
+    expect(wrapper.text()).not.toContain('http://192.168.1.24:8888')
+    expect(wrapper.text()).toContain('立即重启本地服务')
   })
 })

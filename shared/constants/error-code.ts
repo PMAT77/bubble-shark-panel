@@ -35,6 +35,10 @@ export const ErrorCode = {
   DST_CLUSTER_TOKEN_INVALID: 'DST_CLUSTER_TOKEN_INVALID',
   /** 目标 Mod 已被加入全局禁用黑名单 */
   MOD_BLACKLISTED: 'MOD_BLACKLISTED',
+  /** AI 诊断请求过于频繁或并发已满 */
+  AI_RATE_LIMITED: 'AI_RATE_LIMITED',
+  /** AI 上游模型或搜索服务调用失败 */
+  AI_UPSTREAM_ERROR: 'AI_UPSTREAM_ERROR',
 } as const
 
 export type ErrorCodeValue = (typeof ErrorCode)[keyof typeof ErrorCode]

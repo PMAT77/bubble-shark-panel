@@ -17,6 +17,7 @@ import { useGuestModeNotice } from '@/composables/useGuestModeNotice'
 import { usePanelUpdateNotifier } from '@/composables/usePanelUpdateNotifier'
 import { usePanelVersionGuard } from '@/composables/usePanelVersionGuard'
 import { useScheduleRunNotifier } from '@/composables/useScheduleRunNotifier'
+import AiFloatingWidget from '@/components/ai/AiFloatingWidget.vue'
 
 defineOptions({
   name: 'Layout',
@@ -260,6 +261,7 @@ const enableAppSetting = import.meta.env.VITE_APP_SETTING
       <AppSetting />
     </template>
     <Component :is="useSlots('free-position')" />
+    <AiFloatingWidget variant="web" />
   </div>
 </template>
 

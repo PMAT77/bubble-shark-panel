@@ -35,10 +35,14 @@ const {
 
 const reactiveRoute = reactive(mockRoute)
 
-vi.mock('vue-router', () => ({
-  useRoute: () => reactiveRoute,
-  useRouter: () => ({ push: pushMock, replace: replaceMock }),
-}))
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-router')>()
+  return {
+    ...actual,
+    useRoute: () => reactiveRoute,
+    useRouter: () => ({ push: pushMock, replace: replaceMock }),
+  }
+})
 
 vi.mock('@/composables/app/auth', () => ({
   useAppAuth: () => ({ auth: () => true }),

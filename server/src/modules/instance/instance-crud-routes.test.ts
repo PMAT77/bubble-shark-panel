@@ -39,10 +39,13 @@ let token = ''
 let adminUserId = ''
 
 before(async () => {
-  for (const key of ['DB_PATH', 'BSP_INSTANCES_ROOT', 'BSP_BACKUPS_ROOT', 'BSP_RUNTIME_MODE', 'BSP_INSTALL_PATH_POLICY', 'BSP_UNIT_TEST']) {
+  for (const key of ['DB_PATH', 'BSP_DATA_ROOT', 'BSP_STEAMCMD_ROOT', 'BSP_NATIVE_STEAMCMD_PATH', 'BSP_INSTANCES_ROOT', 'BSP_BACKUPS_ROOT', 'BSP_RUNTIME_MODE', 'BSP_INSTALL_PATH_POLICY', 'BSP_UNIT_TEST']) {
     savedEnv[key] = process.env[key]
   }
   process.env.DB_PATH = dbFilePath
+  process.env.BSP_DATA_ROOT = workDir
+  process.env.BSP_STEAMCMD_ROOT = path.join(workDir, 'steamcmd')
+  process.env.BSP_NATIVE_STEAMCMD_PATH = path.join(workDir, 'steamcmd', 'runtime', process.platform === 'win32' ? 'steamcmd.exe' : 'steamcmd.sh')
   process.env.BSP_INSTANCES_ROOT = instancesRoot
   process.env.BSP_BACKUPS_ROOT = backupsRoot
   process.env.BSP_RUNTIME_MODE = 'desktop'

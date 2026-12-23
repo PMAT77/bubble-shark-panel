@@ -197,6 +197,14 @@ export const PERMISSION_SPECS = [
     scope: 'instance',
     summary: '编辑并推送维护公告',
   },
+  {
+    key: 'ai:diagnose',
+    label: 'AI 诊断',
+    group: '控制台',
+    action: 'write',
+    scope: 'instance',
+    summary: '使用 AI 诊断助手分析实例状态、日志报错与 Mod 冲突',
+  },
 
   // ── 房间 ────────────────────────────────────────────────────────────────
   {

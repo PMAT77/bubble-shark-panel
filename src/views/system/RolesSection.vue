@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { NButton, NDataTable, NDrawer, NDrawerContent, NEmpty, NForm, NFormItem, NInput, NPopconfirm, NSpace, NTag, useDialog, useMessage } from 'naive-ui'
+import { type DataTableColumns, NButton, NDataTable, NDrawer, NDrawerContent, NEmpty, NForm, NFormItem, NInput, NPopconfirm, NSpace, NTag, useDialog, useMessage } from 'naive-ui'
 import { computed, h, onMounted, reactive, ref } from 'vue'
 import apiRbac from '@/api/modules/rbac'
 import type { RoleListItem } from '@/api/modules/rbac'
@@ -160,25 +160,25 @@ async function removeRole(role: RoleListItem) {
   }
 }
 
-const columns = [
-  { title: '角色', key: 'name', minWidth: 140 },
-  { title: '备注', key: 'description', minWidth: 160 },
+const columns: DataTableColumns<RoleListItem> = [
+  { title: '角色', key: 'name', minWidth: 120, ellipsis: { tooltip: true } },
+  { title: '备注', key: 'description', minWidth: 180, ellipsis: { tooltip: true } },
   {
     title: '权限点',
     key: 'permissions',
-    width: 110,
+    width: 84,
     render: (row: RoleListItem) => `${row.permissions.length} 项`,
   },
   {
     title: '成员',
     key: 'memberCount',
-    width: 90,
+    width: 76,
     render: (row: RoleListItem) => `${row.memberCount} 人`,
   },
   {
     title: '类型',
     key: 'kind',
-    width: 110,
+    width: 100,
     render: (row: RoleListItem) => (row.isBuiltin
       ? h(NTag, { size: 'small', type: 'warning', bordered: false }, { default: () => '内置·只读' })
       : h(NTag, { size: 'small', bordered: false }, { default: () => '自建' })),
@@ -186,11 +186,12 @@ const columns = [
   {
     title: '操作',
     key: 'actions',
-    width: 150,
-    render: (row: RoleListItem) => h(NSpace, { size: 8, wrap: false }, {
+    width: 124,
+    align: 'right',
+    render: (row: RoleListItem) => h(NSpace, { size: 6, justify: 'end', wrap: false }, {
       default: () => [
         h(NButton, {
-          size: 'small',
+          size: 'tiny',
           secondary: true,
           // 内置角色的名称、备注与权限点由代码固化
           disabled: row.isBuiltin,
@@ -200,7 +201,7 @@ const columns = [
           onPositiveClick: () => removeRole(row),
         }, {
           trigger: () => h(NButton, {
-            size: 'small',
+            size: 'tiny',
             secondary: true,
             type: 'error',
             disabled: row.isBuiltin || row.memberCount > 0,
@@ -219,25 +220,30 @@ onMounted(loadRoles)
 </script>
 
 <template>
-  <div class="flex flex-wrap items-center justify-start gap-3">
-    <NButton type="primary" @click="openCreate">
-      新建角色
-    </NButton>
-  </div>
+  <div class="flex flex-col gap-3">
+    <div class="flex flex-wrap items-center justify-start gap-2">
+      <NButton type="primary" size="small" @click="openCreate">
+        <template #icon>
+          <FaIcon name="ri:add-line" class="size-3.5" />
+        </template>
+        新建角色
+      </NButton>
+    </div>
 
-  <NDataTable
-    :columns="columns"
-    :data="roles"
-    :loading="loading"
-    :scroll-x="isMobileMode ? 900 : undefined"
-    :pagination="false"
-    :row-key="(row: RoleListItem) => row.id"
-    size="small"
-  >
-    <template #empty>
-      <NEmpty size="large" description="暂无角色" />
-    </template>
-  </NDataTable>
+    <NDataTable
+      :columns="columns"
+      :data="roles"
+      :loading="loading"
+      :scroll-x="isMobileMode ? 760 : 660"
+      :pagination="false"
+      :row-key="(row: RoleListItem) => row.id"
+      size="small"
+    >
+      <template #empty>
+        <NEmpty size="large" description="暂无角色" />
+      </template>
+    </NDataTable>
+  </div>
 
   <NDrawer
     v-model:show="editorVisible"

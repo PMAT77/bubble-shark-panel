@@ -18,6 +18,7 @@ import { loadServerConfig } from '../../shared/config'
 import {
   addUserInstanceGrants,
   createGameInstance,
+  deleteAiSessionsByInstanceId,
   deleteGameInstanceById,
   deleteInstanceGrantsByInstanceId,
   getGameInstanceById,
@@ -465,6 +466,9 @@ export function registerInstanceCrudRoutes(app: FastifyInstance) {
     })
     await deleteInstanceGrantsByInstanceId(id).catch((error) => {
       app.log.warn({ instanceId: id, error }, '清理实例授权失败')
+    })
+    await deleteAiSessionsByInstanceId(id).catch((error) => {
+      app.log.warn({ instanceId: id, error }, '清理实例 AI 诊断会话失败')
     })
     return success({ isSuccess: true }, request)
   })

@@ -18,6 +18,7 @@ import { consoleLogStreamClass, consoleLogWorldLabel, filterConsoleLines, format
 import { formatDateTime } from './utils'
 import { getInstanceState, resolveRuntimeReadinessView } from './instanceDisplay'
 import { useInstanceStartup } from './composables/useInstanceStartup'
+import { useAiAssistant } from '@/composables/useAiAssistant'
 import {
   NButton,
   NInput,
@@ -39,6 +40,16 @@ type ConsoleTab = 'console' | 'maintenance'
 
 /** 当前账号的权限判定；按钮级隐藏用，后端仍是唯一的安全边界 */
 const { auth: hasPermission } = useAppAuth()
+const aiAssistant = useAiAssistant()
+
+function openConsoleAiDiagnose() {
+  if (!instanceId.value) return
+  aiAssistant.openAiDiagnose({
+    instanceId: instanceId.value,
+    prompt: '请结合实时日志与实例状态分析当前是否存在异常或 Mod 冲突',
+    autoSubmit: true,
+  })
+}
 
 const route = useRoute()
 const router = useRouter()
@@ -460,9 +471,23 @@ onBeforeUnmount(deactivate)
           </NTag>
           <span v-if="startupReadiness" class="text-xs text-muted-foreground">{{ startupReadiness.label }}</span>
         </NSpace>
-        <NButton v-if="!isDesktopEmbedded" size="small" @click="goBack">
-          返回实例列表
-        </NButton>
+        <NSpace size="small">
+          <NButton
+            v-if="hasPermission('ai:diagnose')"
+            size="small"
+            secondary
+            type="warning"
+            @click="openConsoleAiDiagnose"
+          >
+            <template #icon>
+              <FaIcon name="ri:sparkling-2-line" class="size-3.5" />
+            </template>
+            AI 诊断
+          </NButton>
+          <NButton v-if="!isDesktopEmbedded" size="small" @click="goBack">
+            返回实例列表
+          </NButton>
+        </NSpace>
       </div>
 
       <ConsoleConnectCard :connect-info="connectInfo" :loading="connectInfoLoading" />

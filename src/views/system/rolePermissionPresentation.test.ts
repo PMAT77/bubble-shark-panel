@@ -71,7 +71,7 @@ describe('角色权限选择器的展示逻辑', () => {
 
   it('计数以权限点清单为准，未知权限点被忽略', () => {
     assert.equal(countSelection([]).total, PERMISSION_SPECS.length)
-    assert.equal(countSelection([]).total, 53)
+    assert.equal(countSelection([]).total, 54)
     assert.equal(countSelection([]).selected, 0)
     assert.equal(countSelection(['room:read', 'bogus:permission']).selected, 1)
     assert.deepEqual([...normalizedSelection(['bogus:permission', 'room:read'])], ['room:read'])

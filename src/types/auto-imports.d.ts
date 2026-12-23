@@ -92,6 +92,7 @@ declare global {
   const triggerRef: typeof import('vue').triggerRef
   const unref: typeof import('vue').unref
   const useAdminPageState: typeof import('../composables/useAdminPageState').useAdminPageState
+  const useAiAssistant: typeof import('../composables/useAiAssistant').useAiAssistant
   const useAppAccountStore: typeof import('../store/modules/app/account').useAppAccountStore
   const useAppAuth: typeof import('../composables/app/auth').useAppAuth
   const useAppKeepAliveStore: typeof import('../store/modules/app/keepAlive').useAppKeepAliveStore
@@ -158,6 +159,9 @@ declare global {
   // @ts-ignore
   export type { PanelVersionMismatch } from '../composables/panelVersionGuard'
   import('../composables/panelVersionGuard')
+  // @ts-ignore
+  export type { AiPendingTrigger } from '../composables/useAiAssistant'
+  import('../composables/useAiAssistant')
   // @ts-ignore
   export type { ModInstallHandlers } from '../composables/useInstanceModState'
   import('../composables/useInstanceModState')

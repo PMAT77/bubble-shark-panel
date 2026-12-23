@@ -17,7 +17,7 @@
 
 import type { PermissionKey } from '../../../shared/constants/permissions'
 
-export type SystemSettingsTabName = 'settings' | 'notify' | 'mod-blacklist' | 'audit'
+export type SystemSettingsTabName = 'settings' | 'notify' | 'mod-blacklist' | 'ai' | 'audit'
 
 export interface SystemSettingsTab {
   /** 对应 `settings.vue` 里同名插槽 */
@@ -39,6 +39,11 @@ export const SYSTEM_SETTINGS_TABS: SystemSettingsTab[] = [
     name: 'settings',
     label: '面板设置',
     // 这一屏的内容全来自 /app/system/settings 与面板更新状态，两者都是 settings:read
+    auth: ['settings:read'],
+  },
+  {
+    name: 'ai',
+    label: 'AI 模型',
     auth: ['settings:read'],
   },
   {

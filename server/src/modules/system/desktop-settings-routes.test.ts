@@ -145,5 +145,30 @@ describe('desktop network settings routes', () => {
     const reloginJson = relogin.json() as { status: number, code: string, error: string }
     assert.equal(reloginJson.status, 1, reloginJson.error)
     assert.equal(reloginJson.code, 'OK', reloginJson.error)
+
+    // 关闭局域网共享时即使携带残留弱密码也应成功保存并更新运行时文件
+    const disableRes = await app.inject({
+      method: 'POST',
+      url: '/app/system/desktop/network',
+      headers: { token },
+      payload: { lanAccessEnabled: false, port: 9600, newPassword: '4455tt' },
+    })
+    const disableJson = disableRes.json() as {
+      status: number
+      code: string
+      error: string
+      data: { lanAccessEnabled: boolean, port: number, host: string, restartRequired: boolean }
+    }
+    assert.equal(disableJson.status, 1, disableJson.error)
+    assert.equal(disableJson.code, 'OK', disableJson.error)
+    assert.equal(disableJson.data.lanAccessEnabled, false)
+    assert.equal(disableJson.data.host, '127.0.0.1')
+    assert.equal(disableJson.data.restartRequired, true)
+
+    const disabledDiskJson = JSON.parse(fs.readFileSync(resolveDesktopNetworkFilePath(workDir), 'utf8')) as {
+      lanAccessEnabled: boolean
+      port: number
+    }
+    assert.deepEqual(disabledDiskJson, { lanAccessEnabled: false, port: 9600 })
   })
 })

@@ -14,7 +14,8 @@ import {
   NTag,
   useMessage,
 } from 'naive-ui'
-import { computed, inject, onMounted, ref } from 'vue'
+import { computed, inject, onMounted, reactive, ref, watch } from 'vue'
+import { routeLocationKey } from 'vue-router'
 import apiInstance, { type InstanceItem } from '@/api/modules/instance'
 import apiSystem, { type DesktopNetworkSettings } from '@/api/modules/system'
 import { copyTextToClipboard } from '@/utils/copyToClipboard'
@@ -22,12 +23,14 @@ import { getDesktopBridge, isDesktopShell } from '@/utils/desktop-bridge'
 import { keyboardTabProps } from '@/utils/keyboardTab'
 import MembersSection from '@/views/system/MembersSection.vue'
 import RolesSection from '@/views/system/RolesSection.vue'
+import AiModelSettingsSection from '@/views/system/AiModelSettingsSection.vue'
 import type {
   DesktopPreferencesSnapshot,
   DesktopReleaseNotesState,
   DesktopUpdateStatus,
   ReleaseNoteVersionEntry,
 } from '../../../shared/contracts/desktop-ipc'
+import { PASSWORD_POLICY_MESSAGE, isStrongPassword } from '../../../shared/constants/password'
 import { isSameWindowsPath, joinWindowsPath } from '../../../shared/desktop-path'
 import DesktopReleaseNotesModal from './DesktopReleaseNotesModal.vue'
 import { DESKTOP_WORKBENCH_REFRESH_KEY } from './desktop-preferences'
@@ -36,17 +39,53 @@ defineOptions({
   name: 'DesktopSettings',
 })
 
+type DesktopSettingsSection = 'general' | 'model'
+
 const message = useMessage()
 const { auth: hasPermission } = useAppAuth()
+const route = inject(routeLocationKey, null)
 const bridge = getDesktopBridge()
 const desktopShell = isDesktopShell()
 const refreshWorkbench = inject(DESKTOP_WORKBENCH_REFRESH_KEY, null)
 
+function resolveRequestedSection(tab: unknown): DesktopSettingsSection {
+  if ((tab === 'model' || tab === 'ai') && hasPermission('settings:read')) {
+    return 'model'
+  }
+  return 'general'
+}
+
+const activeSection = ref<DesktopSettingsSection>(resolveRequestedSection(route?.query?.tab))
+
+watch(
+  () => route?.query?.tab,
+  (tab) => {
+    if (tab !== undefined) {
+      activeSection.value = resolveRequestedSection(tab)
+    }
+  },
+)
+
+const navItems = computed(() => {
+  const items: Array<{ id: DesktopSettingsSection; label: string; icon: string }> = [
+    { id: 'general', label: '通用设置', icon: 'ri:settings-3-line' },
+  ]
+  if (hasPermission('settings:read')) {
+    items.push({ id: 'model', label: 'AI 模型', icon: 'ri:sparkling-2-line' })
+  }
+  return items
+})
+
 const loading = ref(false)
 const savingLan = ref(false)
 const restarting = ref(false)
-const lanError = ref('')
 const restartRequired = ref(false)
+const lanErrors = reactive({
+  port: false,
+  password: false,
+})
+const lanPortInputRef = ref<InstanceType<typeof NInputNumber> | null>(null)
+const lanPasswordInputRef = ref<InstanceType<typeof NInput> | null>(null)
 
 const networkSettings = ref<DesktopNetworkSettings | null>(null)
 const lanAccessEnabled = ref(false)
@@ -136,25 +175,84 @@ onMounted(() => {
   void loadAll()
 })
 
+const lanStatusText = computed(() => {
+  if (restartRequired.value && !networkSettings.value?.lanAccessEnabled) {
+    return '已关闭局域网共享，点击「立即重启本地服务」后切回仅本机访问'
+  }
+  if (restartRequired.value && networkSettings.value?.lanAccessEnabled) {
+    return `已保存局域网设置（端口 ${networkSettings.value.port}），点击「立即重启本地服务」后生效`
+  }
+  if (networkSettings.value?.lanAccessEnabled) {
+    return `当前监听：0.0.0.0:${networkSettings.value.port}`
+  }
+  return '默认仅限本机 127.0.0.1 访问，局域网设备不可连接'
+})
+
+watch(lanPort, () => {
+  lanErrors.port = false
+})
+
+watch(newPassword, () => {
+  lanErrors.password = false
+})
+
+watch(lanAccessEnabled, (enabled) => {
+  lanErrors.port = false
+  lanErrors.password = false
+  if (!enabled) {
+    newPassword.value = ''
+  }
+})
+
 async function handleSaveLanSettings() {
   if (!hasPermission('settings:write')) return
+  lanErrors.port = false
+  lanErrors.password = false
+  const trimmedPassword = newPassword.value.trim()
+
+  if (lanAccessEnabled.value) {
+    let firstWarning = ''
+    if (!Number.isInteger(lanPort.value) || lanPort.value < 1024 || lanPort.value > 65535) {
+      lanErrors.port = true
+      firstWarning = '固定访问端口必须为 1024-65535 之间的整数'
+    }
+    if (!networkSettings.value?.hasCustomPassword && !trimmedPassword) {
+      lanErrors.password = true
+      if (!firstWarning) firstWarning = '首次开启局域网必须设置管理员密码'
+    }
+    else if (trimmedPassword && !isStrongPassword(trimmedPassword)) {
+      lanErrors.password = true
+      if (!firstWarning) firstWarning = PASSWORD_POLICY_MESSAGE
+    }
+    if (lanErrors.port || lanErrors.password) {
+      if (lanErrors.port) lanPortInputRef.value?.focus()
+      else lanPasswordInputRef.value?.focus()
+      message.warning(firstWarning)
+      return
+    }
+  }
+
   savingLan.value = true
-  lanError.value = ''
   try {
-    const trimmedPassword = newPassword.value.trim()
     const res = await apiSystem.saveDesktopNetworkSettings({
       lanAccessEnabled: lanAccessEnabled.value,
       port: lanPort.value,
-      ...(trimmedPassword ? { newPassword: trimmedPassword } : {}),
+      ...(lanAccessEnabled.value && trimmedPassword ? { newPassword: trimmedPassword } : {}),
     })
     networkSettings.value = res.data
     restartRequired.value = Boolean(res.data.restartRequired)
     newPassword.value = ''
-    message.success(trimmedPassword ? '局域网设置与管理员密码已保存' : '局域网设置已保存')
+    const restartTip = res.data.restartRequired && bridge ? '，点击「立即重启本地服务」后生效' : ''
+    if (!lanAccessEnabled.value) {
+      message.success(`已关闭局域网共享${restartTip}`)
+    }
+    else {
+      message.success(`${trimmedPassword ? '局域网设置与管理员密码已保存' : '局域网设置已保存'}${restartTip}`)
+    }
     await refreshWorkbench?.()
   }
-  catch (err) {
-    lanError.value = err instanceof Error ? err.message : '保存局域网设置失败'
+  catch {
+    // 接口错误已由全局请求拦截器统一提示，避免页面内残留大块错误横幅
   }
   finally {
     savingLan.value = false
@@ -396,305 +494,336 @@ async function handleReleaseNotesSeen() {
 </script>
 
 <template>
-  <div class="mx-auto max-w-4xl space-y-4">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <div>
-        <h1 class="m-0 text-lg font-semibold text-[#F6EFE8]">
-          桌面设置
-        </h1>
-        <p class="mt-0.5 text-xs text-[#A99E93]">
-          局域网共享、默认世界安装目录、系统代理与桌面运行选项
-        </p>
-      </div>
+  <div class="mx-auto max-w-5xl space-y-4">
+    <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#29231D]">
+      <h1 class="m-0 text-lg font-semibold text-[#F6EFE8]">
+        桌面设置
+      </h1>
       <NTag v-if="bridge" size="small" :bordered="false">
         {{ bridge.isPortable ? '便携版' : '安装版' }} · v{{ bridge.version }}
       </NTag>
     </div>
 
-    <NAlert v-if="!desktopShell" type="warning" :bordered="false">
-      当前页面未检测到桌面主进程桥接，部分系统级设置仅在 Windows 桌面客户端内生效。
-    </NAlert>
-
-    <!-- 1. 局域网共享与管理员密码 -->
-    <NCard v-if="hasPermission('settings:read')" title="局域网共享与访问控制" size="small">
-      <div class="space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div class="text-sm font-medium">
-              允许局域网设备访问管理页面
-            </div>
-            <div class="mt-0.5 text-xs text-muted-foreground">
-              {{ networkSettings?.lanAccessEnabled ? `当前监听：0.0.0.0:${networkSettings.port}` : '默认仅限本机 127.0.0.1 访问，局域网设备不可连接' }}
-            </div>
-          </div>
-          <NSwitch
-            v-model:value="lanAccessEnabled"
-            aria-label="允许局域网设备访问管理页面"
-            :disabled="!hasPermission('settings:write') || loading || savingLan"
+    <div class="flex flex-col gap-5 md:flex-row md:items-start">
+      <!-- 左侧精简分类栏（窄屏自动切为横向） -->
+      <nav aria-label="设置分类" class="flex w-full shrink-0 flex-row gap-1 md:w-44 md:flex-col">
+        <button
+          v-for="item in navItems"
+          :key="item.id"
+          type="button"
+          class="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors"
+          :class="activeSection === item.id
+            ? 'bg-[#2C241D] font-medium text-[#F6EFE8]'
+            : 'text-[#9E9388] hover:bg-[#1F1A15] hover:text-[#E5DCD2]'"
+          @click="activeSection = item.id"
+        >
+          <FaIcon
+            :name="item.icon"
+            class="size-4 shrink-0"
+            :class="activeSection === item.id ? 'text-[#E8923A]' : ''"
           />
-        </div>
+          <span>{{ item.label }}</span>
+        </button>
+      </nav>
 
-        <div v-if="lanAccessEnabled" class="grid grid-cols-1 gap-3 md:grid-cols-2">
-          <div>
-            <label class="mb-1 block text-xs text-muted-foreground">固定访问端口</label>
-            <NInputNumber
-              v-model:value="lanPort"
-              :min="1024"
-              :max="65535"
-              class="w-full"
-              :disabled="!hasPermission('settings:write') || savingLan"
-            />
-          </div>
+      <!-- 右侧内容区 -->
+      <div class="min-w-0 flex-1 space-y-4">
+        <template v-if="activeSection === 'general'">
+          <NAlert v-if="!desktopShell" type="warning" :bordered="false">
+            当前页面未检测到桌面主进程桥接，部分系统级设置仅在 Windows 桌面客户端内生效。
+          </NAlert>
 
-          <div v-if="!networkSettings?.hasCustomPassword || networkSettings?.lanAccessEnabled">
-            <label class="mb-1 block text-xs text-muted-foreground">
-              {{ !networkSettings?.hasCustomPassword ? '设置管理员密码（首次开启局域网必填）' : '修改管理员密码（可选，留空保持不变）' }}
-            </label>
-            <NInput
-              v-model:value="newPassword"
-              type="password"
-              show-password-on="click"
-              :disabled="!hasPermission('settings:write') || savingLan"
-              :placeholder="!networkSettings?.hasCustomPassword ? '至少 8 位，包含大小写字母、数字与特殊字符' : '输入新密码以随时重置管理员密码'"
-            />
-          </div>
-        </div>
+          <!-- 1. 局域网共享与管理员密码 -->
+          <NCard v-if="hasPermission('settings:read')" title="局域网共享与访问控制" size="small">
+            <div class="space-y-4">
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div class="text-sm font-medium">
+                    允许局域网设备访问管理页面
+                  </div>
+                  <div class="mt-0.5 text-xs text-muted-foreground">
+                    {{ lanStatusText }}
+                  </div>
+                </div>
+                <NSwitch
+                  v-model:value="lanAccessEnabled"
+                  aria-label="允许局域网设备访问管理页面"
+                  :disabled="!hasPermission('settings:write') || loading || savingLan"
+                />
+              </div>
 
-        <NAlert v-if="lanError" type="error" :bordered="false">
-          {{ lanError }}
-        </NAlert>
+              <div v-if="lanAccessEnabled" class="grid grid-cols-1 gap-3 md:grid-cols-2">
+                <div>
+                  <label class="mb-1 block text-xs text-muted-foreground">固定访问端口</label>
+                  <NInputNumber
+                    ref="lanPortInputRef"
+                    v-model:value="lanPort"
+                    :min="1024"
+                    :max="65535"
+                    class="w-full"
+                    :status="lanErrors.port ? 'error' : undefined"
+                    :disabled="!hasPermission('settings:write') || savingLan"
+                  />
+                </div>
 
-        <div v-if="hasPermission('settings:write')" class="flex flex-wrap items-center gap-2">
-          <NButton type="primary" size="small" :loading="savingLan" @click="handleSaveLanSettings">
-            保存局域网设置
-          </NButton>
-          <NButton v-if="restartRequired && bridge" size="small" type="warning" :loading="restarting" @click="handleRestartBackend">
-            立即重启本地服务
-          </NButton>
-        </div>
+                <div v-if="!networkSettings?.hasCustomPassword || networkSettings?.lanAccessEnabled">
+                  <label class="mb-1 block text-xs text-muted-foreground">
+                    {{ !networkSettings?.hasCustomPassword ? '设置管理员密码（首次开启局域网必填）' : '修改管理员密码（可选，留空保持不变）' }}
+                  </label>
+                  <NInput
+                    ref="lanPasswordInputRef"
+                    v-model:value="newPassword"
+                    type="password"
+                    show-password-on="click"
+                    :status="lanErrors.password ? 'error' : undefined"
+                    :disabled="!hasPermission('settings:write') || savingLan"
+                    :placeholder="!networkSettings?.hasCustomPassword ? '至少 8 位，包含大小写字母、数字与特殊字符' : '输入新密码以随时重置管理员密码'"
+                  />
+                </div>
+              </div>
 
-        <div v-if="networkSettings?.lanAccessEnabled && networkSettings.lanAddresses.length > 0" class="flex flex-wrap items-center gap-2 border-t border-border/50 pt-3 text-xs">
-          <span class="text-muted-foreground">局域网访问地址（点击复制）：</span>
-          <NTag
-            v-for="addr in networkSettings.lanAddresses"
-            :key="addr"
+              <div v-if="hasPermission('settings:write')" class="flex flex-wrap items-center gap-2">
+                <NButton type="primary" size="small" :loading="savingLan" @click="handleSaveLanSettings">
+                  保存局域网设置
+                </NButton>
+                <NButton v-if="restartRequired && bridge" size="small" type="warning" :loading="restarting" @click="handleRestartBackend">
+                  立即重启本地服务
+                </NButton>
+              </div>
+
+              <div v-if="networkSettings?.lanAccessEnabled && networkSettings.lanAddresses.length > 0" class="flex flex-wrap items-center gap-2 border-t border-border/50 pt-3 text-xs">
+                <span class="text-muted-foreground">局域网访问地址（点击复制）：</span>
+                <NTag
+                  v-for="addr in networkSettings.lanAddresses"
+                  :key="addr"
+                  size="small"
+                  class="cursor-pointer"
+                  @click="copyLanUrl(`http://${addr}:${networkSettings.port}`)"
+                >
+                  http://{{ addr }}:{{ networkSettings.port }}
+                </NTag>
+              </div>
+            </div>
+          </NCard>
+
+          <!-- 2. 局域网多账号 / 子账号管理（仅开启局域网后显现） -->
+          <NCard
+            v-if="canManageSubAccounts"
             size="small"
-            class="cursor-pointer"
-            @click="copyLanUrl(`http://${addr}:${networkSettings.port}`)"
+            class="border-[#e8923a]/40"
           >
-            http://{{ addr }}:{{ networkSettings.port }}
-          </NTag>
-        </div>
-      </div>
-    </NCard>
-
-    <!-- 2. 局域网多账号 / 子账号管理（仅开启局域网后显现） -->
-    <NCard
-      v-if="canManageSubAccounts"
-      size="small"
-      class="border-[#e8923a]/40"
-    >
-      <div
-        class="flex cursor-pointer items-center justify-between gap-3 select-none"
-        role="button"
-        tabindex="0"
-        :aria-expanded="subAccountsExpanded"
-        @click="subAccountsExpanded = !subAccountsExpanded"
-        @keydown.enter.prevent="subAccountsExpanded = !subAccountsExpanded"
-        @keydown.space.prevent="subAccountsExpanded = !subAccountsExpanded"
-      >
-        <div>
-          <div class="text-sm font-semibold text-[#f5b36b]">
-            多账号 / 子账号管理
-          </div>
-          <div class="mt-0.5 text-xs text-muted-foreground">
-            为局域网内联机朋友分配只读预览或控制台操作权限
-          </div>
-        </div>
-        <NButton size="tiny" secondary>
-          {{ subAccountsExpanded ? '收起 ▲' : '展开 ▼' }}
-        </NButton>
-      </div>
-
-      <NCollapseTransition :show="subAccountsExpanded">
-        <div v-if="subAccountsExpanded" class="mt-4 border-t border-border pt-3">
-          <NTabs v-model:value="activeSubAccountTab" type="line" size="small">
-            <NTabPane
-              v-if="hasPermission('member:read')"
-              name="members"
-              tab="成员账号"
-              display-directive="if"
-              :tab-props="keyboardTabProps(activeSubAccountTab === 'members')"
+            <div
+              class="flex cursor-pointer items-center justify-between gap-3 select-none"
+              role="button"
+              tabindex="0"
+              :aria-expanded="subAccountsExpanded"
+              @click="subAccountsExpanded = !subAccountsExpanded"
+              @keydown.enter.prevent="subAccountsExpanded = !subAccountsExpanded"
+              @keydown.space.prevent="subAccountsExpanded = !subAccountsExpanded"
             >
-              <MembersSection />
-            </NTabPane>
-            <NTabPane
-              v-if="hasPermission('role:read')"
-              name="roles"
-              tab="角色权限"
-              display-directive="if"
-              :tab-props="keyboardTabProps(activeSubAccountTab === 'roles')"
-            >
-              <RolesSection />
-            </NTabPane>
-          </NTabs>
-        </div>
-      </NCollapseTransition>
-    </NCard>
+              <div>
+                <div class="text-sm font-semibold text-[#f5b36b]">
+                  多账号 / 子账号管理
+                </div>
+                <div class="mt-0.5 text-xs text-muted-foreground">
+                  为局域网内联机朋友分配只读预览或控制台操作权限
+                </div>
+              </div>
+              <NButton size="small" secondary class="shrink-0">
+                <template #icon>
+                  <FaIcon :name="subAccountsExpanded ? 'ri:arrow-up-s-line' : 'ri:arrow-down-s-line'" class="size-3.5" />
+                </template>
+                {{ subAccountsExpanded ? '收起' : '展开' }}
+              </NButton>
+            </div>
 
-    <div v-else-if="!networkSettings?.lanAccessEnabled" class="px-1 text-xs text-[#8D8277]">
-      关闭局域网共享时默认单人本机免密使用；开启局域网共享后，此处会显示多账号与子账号权限管理。
+            <NCollapseTransition :show="subAccountsExpanded">
+              <div v-if="subAccountsExpanded" class="mt-4 border-t border-border pt-3">
+                <NTabs v-model:value="activeSubAccountTab" type="line" size="small">
+                  <NTabPane
+                    v-if="hasPermission('member:read')"
+                    name="members"
+                    tab="成员账号"
+                    display-directive="if"
+                    :tab-props="keyboardTabProps(activeSubAccountTab === 'members')"
+                  >
+                    <MembersSection />
+                  </NTabPane>
+                  <NTabPane
+                    v-if="hasPermission('role:read')"
+                    name="roles"
+                    tab="角色权限"
+                    display-directive="if"
+                    :tab-props="keyboardTabProps(activeSubAccountTab === 'roles')"
+                  >
+                    <RolesSection />
+                  </NTabPane>
+                </NTabs>
+              </div>
+            </NCollapseTransition>
+          </NCard>
+
+          <div v-else-if="!networkSettings?.lanAccessEnabled" class="px-1 text-xs text-[#8D8277]">
+            关闭局域网共享时默认单人本机免密使用；开启局域网共享后，此处会显示多账号与子账号权限管理。
+          </div>
+
+          <!-- 3. 目录与存储 -->
+          <NCard v-if="bridge" title="目录与存储" size="small">
+            <div class="space-y-3 text-sm">
+              <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border/50 pb-3">
+                <div class="min-w-0 flex-1">
+                  <div class="font-medium">
+                    当前面板数据目录
+                  </div>
+                  <div class="mt-0.5 truncate font-mono text-xs text-muted-foreground" :title="prefs?.dataRoot">
+                    {{ prefs?.dataRoot || '加载中…' }}
+                  </div>
+                  <div v-if="activeInstancesBusy" class="mt-1 text-xs text-amber-400">
+                    存在运行中或安装中的世界，请先安全停服后再迁移数据目录。
+                  </div>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <NButton size="small" :disabled="!prefs?.dataRoot" @click="handleOpenDataRoot">
+                    打开目录
+                  </NButton>
+                  <NButton
+                    v-if="hasPermission('settings:write')"
+                    size="small"
+                    :loading="changingDataRoot"
+                    :disabled="changingDataRoot || activeInstancesBusy"
+                    @click="handlePickNewDataRoot"
+                  >
+                    迁移数据目录
+                  </NButton>
+                </div>
+              </div>
+
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="min-w-0 flex-1">
+                  <div class="font-medium">
+                    默认世界安装目录
+                  </div>
+                  <div class="mt-0.5 truncate font-mono text-xs text-muted-foreground" :title="prefs?.defaultWorldRoot">
+                    {{ prefs?.defaultWorldRoot || '加载中…' }}
+                  </div>
+                  <div class="mt-1 text-xs text-muted-foreground">
+                    新建世界与后端实例根目录实时同步，已有世界数据不受影响。
+                  </div>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <NButton size="small" :disabled="!prefs?.defaultWorldRoot" @click="handleOpenWorldRoot">
+                    打开目录
+                  </NButton>
+                  <NButton
+                    v-if="hasPermission('settings:write')"
+                    size="small"
+                    :loading="savingWorldRoot"
+                    @click="handleChangeDefaultWorldRoot"
+                  >
+                    更改目录
+                  </NButton>
+                </div>
+              </div>
+            </div>
+          </NCard>
+
+          <!-- 4. 代理、托盘与防火墙 -->
+          <NCard v-if="bridge" title="网络与桌面运行选项" size="small">
+            <div class="space-y-4 text-sm">
+              <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border/50 pb-3">
+                <div class="flex items-center gap-2">
+                  <span>跟随 Windows 系统代理</span>
+                  <NTag size="small" :bordered="false">
+                    {{ detectedProxy || '直连' }}
+                  </NTag>
+                </div>
+                <NSwitch
+                  :value="prefs?.followSystemProxy ?? true"
+                  :disabled="!hasPermission('settings:write') || savingPrefs"
+                  @update:value="handleToggleFollowProxy"
+                />
+              </div>
+
+              <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border/50 pb-3">
+                <div>
+                  <div>关闭窗口时最小化到系统托盘</div>
+                  <div class="mt-0.5 text-xs text-muted-foreground">
+                    开启后点击右上角 ✕ 仅隐藏主窗口，运行中的饥荒世界会继续在后台托管。
+                  </div>
+                </div>
+                <NSwitch
+                  :value="prefs?.minimizeToTray ?? true"
+                  :disabled="!hasPermission('settings:write') || savingPrefs"
+                  @update:value="handleToggleMinimizeToTray"
+                />
+              </div>
+
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div>Windows 防火墙入站放行</div>
+                  <div class="mt-0.5 text-xs text-muted-foreground">
+                    {{ firewallAllowed === true ? '当前已知服务端可执行文件均已放行入站 UDP/TCP 流量' : firewallMissingCount > 0 ? `检测到 ${firewallMissingCount} 个目录尚未配置放行规则` : '公网大厅或局域网联机需放行饥荒服务端入站规则' }}
+                  </div>
+                </div>
+                <div class="flex items-center gap-2">
+                  <NTag v-if="firewallAllowed === true" size="small" type="success" :bordered="false">
+                    已放行
+                  </NTag>
+                  <NButton size="small" type="primary" :loading="firewallBusy" @click="handleConfigureFirewall">
+                    一键放行（UAC）
+                  </NButton>
+                </div>
+              </div>
+            </div>
+          </NCard>
+
+          <!-- 5. 桌面端版本与更新 -->
+          <NCard v-if="bridge" title="桌面客户端更新" size="small">
+            <div class="flex flex-wrap items-center justify-between gap-3 text-sm">
+              <div>
+                <div>当前版本：v{{ bridge.version }}</div>
+                <div v-if="updateStatus?.error" class="mt-0.5 text-xs text-amber-400">
+                  {{ updateStatus.error }}
+                </div>
+                <div v-else-if="updateStatus && !updateStatus.checking && !updateStatus.updateAvailable" class="mt-0.5 text-xs text-muted-foreground">
+                  当前已是最新版本
+                </div>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <NButton size="small" @click="openReleaseNotes">
+                  更新日志
+                </NButton>
+                <NButton
+                  v-if="updateStatus?.updateAvailable && updateStatus.releaseNotes"
+                  size="small"
+                  secondary
+                  @click="openAvailableUpdateNotes"
+                >
+                  查看新版本内容
+                </NButton>
+                <NButton size="small" :loading="checkingUpdate" @click="handleCheckUpdate">
+                  检查更新
+                </NButton>
+                <NButton
+                  v-if="updateStatus?.updateAvailable"
+                  size="small"
+                  type="primary"
+                  :loading="installingUpdate"
+                  @click="handleInstallUpdate"
+                >
+                  {{ updateStatus.isPortable ? `前往下载 ${updateStatus.latestVersion}` : `下载并安装 ${updateStatus.latestVersion}` }}
+                </NButton>
+              </div>
+            </div>
+          </NCard>
+        </template>
+
+        <AiModelSettingsSection
+          v-else-if="activeSection === 'model' && hasPermission('settings:read')"
+          variant="desktop"
+        />
+      </div>
     </div>
-
-    <!-- 3. 目录与存储 -->
-    <NCard v-if="bridge" title="目录与存储" size="small">
-      <div class="space-y-3 text-sm">
-        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border/50 pb-3">
-          <div class="min-w-0 flex-1">
-            <div class="font-medium">
-              当前面板数据目录
-            </div>
-            <div class="mt-0.5 truncate font-mono text-xs text-muted-foreground" :title="prefs?.dataRoot">
-              {{ prefs?.dataRoot || '加载中…' }}
-            </div>
-            <div v-if="activeInstancesBusy" class="mt-1 text-xs text-amber-400">
-              存在运行中或安装中的世界，请先安全停服后再迁移数据目录。
-            </div>
-          </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <NButton size="small" :disabled="!prefs?.dataRoot" @click="handleOpenDataRoot">
-              打开目录
-            </NButton>
-            <NButton
-              v-if="hasPermission('settings:write')"
-              size="small"
-              :loading="changingDataRoot"
-              :disabled="changingDataRoot || activeInstancesBusy"
-              @click="handlePickNewDataRoot"
-            >
-              迁移数据目录
-            </NButton>
-          </div>
-        </div>
-
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div class="min-w-0 flex-1">
-            <div class="font-medium">
-              默认世界安装目录
-            </div>
-            <div class="mt-0.5 truncate font-mono text-xs text-muted-foreground" :title="prefs?.defaultWorldRoot">
-              {{ prefs?.defaultWorldRoot || '加载中…' }}
-            </div>
-            <div class="mt-1 text-xs text-muted-foreground">
-              新建世界与后端实例根目录实时同步，已有世界数据不受影响。
-            </div>
-          </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <NButton size="small" :disabled="!prefs?.defaultWorldRoot" @click="handleOpenWorldRoot">
-              打开目录
-            </NButton>
-            <NButton
-              v-if="hasPermission('settings:write')"
-              size="small"
-              :loading="savingWorldRoot"
-              @click="handleChangeDefaultWorldRoot"
-            >
-              更改目录
-            </NButton>
-          </div>
-        </div>
-      </div>
-    </NCard>
-
-    <!-- 4. 代理、托盘与防火墙 -->
-    <NCard v-if="bridge" title="网络与桌面运行选项" size="small">
-      <div class="space-y-4 text-sm">
-        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border/50 pb-3">
-          <div class="flex items-center gap-2">
-            <span>跟随 Windows 系统代理</span>
-            <NTag size="small" :bordered="false">
-              {{ detectedProxy || '直连' }}
-            </NTag>
-          </div>
-          <NSwitch
-            :value="prefs?.followSystemProxy ?? true"
-            :disabled="!hasPermission('settings:write') || savingPrefs"
-            @update:value="handleToggleFollowProxy"
-          />
-        </div>
-
-        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border/50 pb-3">
-          <div>
-            <div>关闭窗口时最小化到系统托盘</div>
-            <div class="mt-0.5 text-xs text-muted-foreground">
-              开启后点击右上角 ✕ 仅隐藏主窗口，运行中的饥荒世界会继续在后台托管。
-            </div>
-          </div>
-          <NSwitch
-            :value="prefs?.minimizeToTray ?? true"
-            :disabled="!hasPermission('settings:write') || savingPrefs"
-            @update:value="handleToggleMinimizeToTray"
-          />
-        </div>
-
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div>Windows 防火墙入站放行</div>
-            <div class="mt-0.5 text-xs text-muted-foreground">
-              {{ firewallAllowed === true ? '当前已知服务端可执行文件均已放行入站 UDP/TCP 流量' : firewallMissingCount > 0 ? `检测到 ${firewallMissingCount} 个目录尚未配置放行规则` : '公网大厅或局域网联机需放行饥荒服务端入站规则' }}
-            </div>
-          </div>
-          <div class="flex items-center gap-2">
-            <NTag v-if="firewallAllowed === true" size="small" type="success" :bordered="false">
-              已放行
-            </NTag>
-            <NButton size="small" type="primary" :loading="firewallBusy" @click="handleConfigureFirewall">
-              一键放行（UAC）
-            </NButton>
-          </div>
-        </div>
-      </div>
-    </NCard>
-
-    <!-- 5. 桌面端版本与更新 -->
-    <NCard v-if="bridge" title="桌面客户端更新" size="small">
-      <div class="flex flex-wrap items-center justify-between gap-3 text-sm">
-        <div>
-          <div>当前版本：v{{ bridge.version }}</div>
-          <div v-if="updateStatus?.error" class="mt-0.5 text-xs text-amber-400">
-            {{ updateStatus.error }}
-          </div>
-          <div v-else-if="updateStatus && !updateStatus.checking && !updateStatus.updateAvailable" class="mt-0.5 text-xs text-muted-foreground">
-            当前已是最新版本
-          </div>
-        </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <NButton size="small" @click="openReleaseNotes">
-            更新日志
-          </NButton>
-          <NButton
-            v-if="updateStatus?.updateAvailable && updateStatus.releaseNotes"
-            size="small"
-            secondary
-            @click="openAvailableUpdateNotes"
-          >
-            查看新版本内容
-          </NButton>
-          <NButton size="small" :loading="checkingUpdate" @click="handleCheckUpdate">
-            检查更新
-          </NButton>
-          <NButton
-            v-if="updateStatus?.updateAvailable"
-            size="small"
-            type="primary"
-            :loading="installingUpdate"
-            @click="handleInstallUpdate"
-          >
-            {{ updateStatus.isPortable ? `前往下载 ${updateStatus.latestVersion}` : `下载并安装 ${updateStatus.latestVersion}` }}
-          </NButton>
-        </div>
-      </div>
-    </NCard>
 
     <DesktopReleaseNotesModal
       v-model:show="releaseNotesModalOpen"

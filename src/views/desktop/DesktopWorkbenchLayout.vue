@@ -26,6 +26,7 @@ import { dstSeasonLabel } from '@/views/node/instance/instanceCommandShortcuts'
 import { getCurrentStartupFailure, isPrimaryWorldReady } from '@/views/node/instance/startupPresentation'
 import type { DesktopReleaseNotesState, LocalKleiSaveCandidate } from '../../../shared/contracts/desktop-ipc'
 import DesktopReleaseNotesModal from './DesktopReleaseNotesModal.vue'
+import AiFloatingWidget from '@/components/ai/AiFloatingWidget.vue'
 import {
   DESKTOP_WORKBENCH_INSTANCES_KEY,
   DESKTOP_WORKBENCH_REFRESH_KEY,
@@ -1000,6 +1001,8 @@ async function handleConfirmDeleteInstance() {
       :loading="releaseNotesLoading"
       @seen="handleReleaseNotesSeen"
     />
+
+    <AiFloatingWidget variant="desktop" />
   </div>
 </template>
 

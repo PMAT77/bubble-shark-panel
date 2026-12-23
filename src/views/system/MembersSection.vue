@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { NButton, NDataTable, NEmpty, NForm, NFormItem, NInput, NModal, NPopconfirm, NSelect, NSpace, NSwitch, NTag, NTooltip, useMessage } from 'naive-ui'
+import { type DataTableColumns, NButton, NDataTable, NEmpty, NForm, NFormItem, NInput, NModal, NPopconfirm, NSelect, NSpace, NSwitch, NTag, NTooltip, useMessage } from 'naive-ui'
 import { computed, h, onMounted, reactive, ref } from 'vue'
 import apiInstance from '@/api/modules/instance'
 import apiRbac from '@/api/modules/rbac'
@@ -200,21 +200,22 @@ async function removeMember(member: MemberListItem) {
   }
 }
 
-const columns = [
+const columns: DataTableColumns<MemberListItem> = [
   {
     title: '账号',
     key: 'account',
-    minWidth: 170,
+    minWidth: 200,
     render: (row: MemberListItem) => {
+      const accountNode = h('span', { class: 'whitespace-nowrap font-medium' }, row.account)
       if (!row.isAdminAccount) {
-        return row.account
+        return accountNode
       }
       // 带上身份标签并说明为什么这一行没有「重置密码」：否则用户只会觉得按钮少了
       return h(NSpace, { size: 6, align: 'center', wrap: false }, {
         default: () => [
-          row.account,
+          accountNode,
           h(NTooltip, null, {
-            trigger: () => h(NTag, { size: 'small', type: 'info', bordered: false }, { default: () => '超级管理员' }),
+            trigger: () => h(NTag, { size: 'tiny', type: 'info', bordered: false }, { default: () => '超级管理员' }),
             default: () => '密码只能本人在「个人设置 → 修改密码」里改，这里不提供重置',
           }),
         ],
@@ -224,13 +225,14 @@ const columns = [
   {
     title: '角色',
     key: 'roleName',
-    minWidth: 130,
+    minWidth: 110,
+    ellipsis: { tooltip: true },
     render: (row: MemberListItem) => row.roleName ?? '（未分配）',
   },
   {
     title: '可见实例',
     key: 'instanceIds',
-    minWidth: 150,
+    width: 120,
     render: (row: MemberListItem) => {
       if (row.roleKind === 'guest' && row.instanceIds.length === 0) {
         return '（未授权）'
@@ -243,7 +245,7 @@ const columns = [
   {
     title: '状态',
     key: 'status',
-    width: 100,
+    width: 80,
     render: (row: MemberListItem) => h(NTag, {
       size: 'small',
       type: row.status === 1 ? 'success' : 'default',
@@ -253,23 +255,24 @@ const columns = [
   {
     title: '操作',
     key: 'actions',
-    width: 260,
-    render: (row: MemberListItem) => h(NSpace, { size: 8, wrap: false }, {
+    width: 210,
+    align: 'right',
+    render: (row: MemberListItem) => h(NSpace, { size: 6, justify: 'end', wrap: false }, {
       default: () => {
         const actions: ReturnType<typeof h>[] = [
-          h(NButton, { size: 'small', secondary: true, onClick: () => openEdit(row) }, { default: () => '编辑' }),
+          h(NButton, { size: 'tiny', secondary: true, onClick: () => openEdit(row) }, { default: () => '编辑' }),
         ]
         // 超级管理员的密码只能本人在个人设置里改（服务端也会拒绝），入口干脆不出现
         if (!row.isAdminAccount) {
-          actions.push(h(NButton, { size: 'small', secondary: true, onClick: () => openPasswordReset(row) }, { default: () => '重置密码' }))
+          actions.push(h(NButton, { size: 'tiny', secondary: true, onClick: () => openPasswordReset(row) }, { default: () => '重置密码' }))
         }
         // 同理不停用超级管理员；它已经是停用状态时保留「启用」，否则那条恢复路径就没了
         if (!row.isAdminAccount || row.status !== 1) {
-          actions.push(h(NButton, { size: 'small', secondary: true, onClick: () => toggleStatus(row) }, { default: () => (row.status === 1 ? '停用' : '启用') }))
+          actions.push(h(NButton, { size: 'tiny', secondary: true, onClick: () => toggleStatus(row) }, { default: () => (row.status === 1 ? '停用' : '启用') }))
         }
         actions.push(
           h(NPopconfirm, { onPositiveClick: () => removeMember(row) }, {
-            trigger: () => h(NButton, { size: 'small', secondary: true, type: 'error' }, { default: () => '删除' }),
+            trigger: () => h(NButton, { size: 'tiny', secondary: true, type: 'error' }, { default: () => '删除' }),
             default: () => `删除「${row.account}」后不可恢复，确定吗？`,
           }),
         )
@@ -283,25 +286,30 @@ onMounted(loadAll)
 </script>
 
 <template>
-  <div class="flex flex-wrap items-center justify-start gap-3">
-    <NButton type="primary" @click="openCreate">
-      新建成员
-    </NButton>
-  </div>
+  <div class="flex flex-col gap-3">
+    <div class="flex flex-wrap items-center justify-start gap-2">
+      <NButton type="primary" size="small" @click="openCreate">
+        <template #icon>
+          <FaIcon name="ri:add-line" class="size-3.5" />
+        </template>
+        新建成员
+      </NButton>
+    </div>
 
-  <NDataTable
-    :columns="columns"
-    :data="members"
-    :loading="loading"
-    :scroll-x="isMobileMode ? 900 : undefined"
-    :pagination="false"
-    :row-key="(row: MemberListItem) => row.id"
-    size="small"
-  >
-    <template #empty>
-      <NEmpty size="large" description="暂无成员" />
-    </template>
-  </NDataTable>
+    <NDataTable
+      :columns="columns"
+      :data="members"
+      :loading="loading"
+      :scroll-x="isMobileMode ? 760 : 680"
+      :pagination="false"
+      :row-key="(row: MemberListItem) => row.id"
+      size="small"
+    >
+      <template #empty>
+        <NEmpty size="large" description="暂无成员" />
+      </template>
+    </NDataTable>
+  </div>
 
   <NModal
     v-model:show="editorVisible"

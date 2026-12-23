@@ -9,6 +9,7 @@ import OperationAuditSection from './OperationAuditSection.vue'
 import SelfCheckCard from './SelfCheckCard.vue'
 import DesktopNetworkSection from './DesktopNetworkSection.vue'
 import GlobalModBlacklistSection from './GlobalModBlacklistSection.vue'
+import AiModelSettingsSection from './AiModelSettingsSection.vue'
 import SystemSettingsTabs from './SystemSettingsTabs.vue'
 import apiSystem from '@/api/modules/system'
 import { copyTextToClipboard } from '@/utils/copyToClipboard'
@@ -643,6 +644,10 @@ onMounted(async () => {
 
       <template #mod-blacklist>
         <GlobalModBlacklistSection />
+      </template>
+
+      <template #ai>
+        <AiModelSettingsSection variant="web" />
       </template>
 
       <template #audit>

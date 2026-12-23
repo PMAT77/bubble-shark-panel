@@ -54,6 +54,9 @@ const READ_ONLY_POST_PATHS = new Set([
   '/app/schedule/list',
   '/app/system/network/validate',
   '/app/account/token/refresh',
+  '/app/ai/diagnose/local',
+  '/app/ai/chat/stream',
+  '/app/ai/providers/models',
 ])
 /** 登录类接口请求时尚无 token，成功响应体里的 data.account 来自服务端校验结果，可用于回填操作者 */
 const LOGIN_ACCOUNT_BACKFILL_PATHS = new Set([

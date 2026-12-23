@@ -29,6 +29,7 @@ import { formatDateTime } from '../../utils'
 import { getCurrentStartupFailure, isStartupActive, startupDiagnosisMessage } from '../../startupPresentation'
 import { useInstanceAnomalyNotice } from '../../composables/useInstanceAnomalyNotice'
 import { instanceAnomalyText } from '../../instanceAnomalies'
+import { useAiAssistant } from '@/composables/useAiAssistant'
 
 defineOptions({
   name: 'InstanceDetailControlCard',
@@ -40,6 +41,16 @@ defineOptions({
  * 只读账号（游客角色）能看状态与指标，但一个按钮都点不到。
  */
 const { auth: hasPermission } = useAppAuth()
+const aiAssistant = useAiAssistant()
+
+function openFailureAiDiagnose() {
+  if (!props.instance) return
+  aiAssistant.openAiDiagnose({
+    instanceId: props.instance.id,
+    prompt: '请诊断当前实例为何启动失败或出现运行异常，并给出排查步骤',
+    autoSubmit: true,
+  })
+}
 
 const props = defineProps<{
   instance: InstanceItem | null
@@ -318,22 +329,32 @@ async function toggleAutoStart(nextValue: boolean) {
             <div class="text-sm font-medium">{{ currentFailure.title }}</div>
             <p class="m-0 text-xs opacity-90 break-words">{{ currentFailure.message }}</p>
           </div>
-          <NButton
-            v-if="currentFailure.kind === 'token_invalid' && hasPermission('room:write')"
-            size="tiny"
-            type="warning"
-            @click="goRoomSettings"
-          >
-            前往房间设置
-          </NButton>
-          <NButton
-            v-else-if="hasPermission('instance.console:read')"
-            size="tiny"
-            secondary
-            @click="goConsole"
-          >
-            查看控制台
-          </NButton>
+          <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+            <NButton
+              v-if="hasPermission('ai:diagnose')"
+              size="tiny"
+              type="warning"
+              @click="openFailureAiDiagnose"
+            >
+              AI 诊断
+            </NButton>
+            <NButton
+              v-if="currentFailure.kind === 'token_invalid' && hasPermission('room:write')"
+              size="tiny"
+              type="warning"
+              @click="goRoomSettings"
+            >
+              前往房间设置
+            </NButton>
+            <NButton
+              v-else-if="hasPermission('instance.console:read')"
+              size="tiny"
+              secondary
+              @click="goConsole"
+            >
+              查看控制台
+            </NButton>
+          </div>
         </div>
       </NAlert>
 

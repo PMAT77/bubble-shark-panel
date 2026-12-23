@@ -18,6 +18,7 @@ import { registerSystemModule } from './modules/system'
 import { registerBackupModule } from './modules/backup'
 import { registerScheduleModule } from './modules/schedule'
 import { registerNotifyModule } from './modules/notify'
+import { registerAiModule } from './modules/ai'
 import { getCachedDockerStatus } from './infra/docker'
 import { getCachedRuntimeStatus, isSteamcmdRuntimeReady } from './infra/runtime'
 import { success } from './shared/http/response'
@@ -149,6 +150,7 @@ export async function createServerApp(config: Pick<ServerConfig, 'mode' | 'logLe
   registerBackupModule(app)
   registerScheduleModule(app)
   registerNotifyModule(app)
+  registerAiModule(app)
 
   if (config.mode === 'production') {
     // 打包后 bundle 位于 dist-server/，改从仓库根定位前端产物

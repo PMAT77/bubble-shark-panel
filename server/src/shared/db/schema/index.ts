@@ -1,4 +1,5 @@
 export * from './auth'
+export * from './ai'
 export * from './instance'
 export * from './node'
 export * from './notify'

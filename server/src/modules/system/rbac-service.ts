@@ -14,6 +14,7 @@ import { isKnownPermission } from '../../../../shared/constants/permissions'
 import { loadServerConfig } from '../../shared/config'
 import {
   createUserRecord,
+  deleteAiSessionsByUserId,
   deleteRoleById,
   deleteUserCascade,
   findMemberById,
@@ -453,6 +454,7 @@ export async function deleteMember(
     return { ok: false, message: blocked }
   }
   await deleteUserCascade(userId)
+  await deleteAiSessionsByUserId(userId).catch(() => {})
   return { ok: true, data: {} }
 }
 

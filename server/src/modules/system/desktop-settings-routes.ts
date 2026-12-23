@@ -90,7 +90,7 @@ export function registerDesktopSettingsRoutes(app: FastifyInstance): void {
     let hasCustomPassword = existing?.hasCustomPassword ?? false
     const nextLanEnabled = parsed.data.lanAccessEnabled
     const nextPort = parsed.data.port ?? existing?.port ?? DESKTOP_LAN_DEFAULT_PORT
-    const nextPassword = parsed.data.newPassword?.trim() ?? ''
+    const nextPassword = nextLanEnabled ? (parsed.data.newPassword?.trim() ?? '') : ''
 
     if (nextLanEnabled && !hasCustomPassword && !nextPassword) {
       return businessError(`首次开启局域网访问必须设置管理员密码（${PASSWORD_POLICY_MESSAGE}）`, request)

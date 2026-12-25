@@ -195,7 +195,7 @@ function handleGridKeydown(event: KeyboardEvent, index: number) {
     <div class="dst-emoji-panel space-y-2" @keydown.escape.stop="closePopover(true)">
       <NInput
         v-model:value="query"
-        size="tiny"
+        size="small"
         clearable
         placeholder="搜索表情..."
         :input-props="{ 'aria-label': '搜索饥荒表情', spellcheck: false }"

@@ -4,8 +4,8 @@ import { NAlert, NButton, NFormItem, NInputNumber, NSelect, NTabPane, NTabs, NTa
 import apiWorld, { type WorldConfig, type WorldConfigIssue, type WorldConfigList, type WorldConfigSave } from '@/api/modules/world-config'
 import apiInstance from '@/api/modules/instance'
 import { useNarrowFormLayout } from '@/composables/useNarrowFormLayout'
-import { routeToInstanceDetail } from '@/navigation/game-routes'
-import { isWorldSettingsRouteName } from '@/views/desktop/desktop-routes'
+import { routeToOpsBackups } from '@/navigation/game-routes'
+import { isDesktopRouteName, isWorldSettingsRouteName } from '@/views/desktop/desktop-routes'
 import { keyboardTabProps } from '@/utils/keyboardTab'
 import { dstSeasonLabel } from '@/views/node/instance/instanceCommandShortcuts'
 import { worldConfigSaveSchema } from '../../../../../../shared/contracts/world-config'
@@ -38,6 +38,7 @@ const emit = defineEmits<{
 }>()
 const { auth: hasPermission } = useAppAuth()
 const router = useRouter()
+const route = useRoute()
 const { isNarrowViewport } = useNarrowFormLayout()
 const message = useMessage(); const dialog = useDialog()
 const data = ref(props.initial)
@@ -251,8 +252,13 @@ onActivated(refreshSelectedSeed)
             :allow-regenerate="false" :busy="busy" :reading="reading" :instance-running="world.enabled && world.containerStatus === 'running'"
             :seed-pending="seedPending" @read="readSeed()" />
           <NButton v-if="world.worldGenerated && hasPermission('world:write')" class="mt-4" :disabled="!canWrite || busy || draft.seed === saved[world.id]?.seed" @click="save(false, true)">保存下次生成种子</NButton>
-          <RouterLink v-if="world.enabled && hasPermission('world:reset') && hasPermission('instance:read')"
-            class="inline-block mt-4 ml-3 text-sm text-primary underline" :to="routeToInstanceDetail(data.instanceId, 'commands')">前往世界维护</RouterLink>
+          <RouterLink
+            v-if="world.enabled && hasPermission('world:reset') && (isDesktopRouteName(route.name) || hasPermission('backup:read'))"
+            class="inline-block mt-4 ml-3 text-sm text-primary underline"
+            :to="routeToOpsBackups(data.instanceId, 'snapshots')"
+          >
+            前往存档点与回档
+          </RouterLink>
         </NTabPane>
         <NTabPane :tab-props="keyboardTabProps(tab === 'network')" name="network" tab="端口">
           <p v-if="!portsEditable" class="mb-4 text-sm">{{ world.configurationIssues.length ? '该世界存在无法安全编辑的配置，端口也暂不可修改。' : '修改端口需要端口权限，并先停止全部世界。' }}</p>

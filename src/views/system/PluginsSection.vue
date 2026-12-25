@@ -7,6 +7,7 @@ import { computed, onMounted, ref } from 'vue'
 import apiPlugin from '@/api/modules/plugin'
 import apiSystem from '@/api/modules/system'
 import { copyTextToClipboard } from '@/utils/copyToClipboard'
+import { getDesktopBridge } from '@/utils/desktop-bridge'
 import TunnelWorkbench from '@/components/tunnel/TunnelWorkbench.vue'
 import { DESKTOP_PATHS } from '@/views/desktop/desktop-routes'
 import { AUDIT_OUTCOME_META, formatAuditParams, formatAuditTime } from './auditDisplay'
@@ -33,6 +34,8 @@ const props = withDefaults(defineProps<{
 })
 
 const isDesktop = computed(() => props.variant === 'desktop')
+const desktopBridge = getDesktopBridge()
+const canOpenPluginsDir = computed(() => isDesktop.value && Boolean(desktopBridge?.openPathInExplorer))
 const { auth: hasPermission } = useAppAuth()
 const router = useRouter()
 const tunnelModalVisible = ref(false)
@@ -163,6 +166,24 @@ async function copyPluginsRoot() {
   const ok = await copyTextToClipboard(root)
   if (ok) message.success('插件目录路径已复制')
   else message.error('复制失败，请手动复制')
+}
+
+async function handlePluginsRootClick() {
+  const root = list.value?.pluginsRoot
+  if (!root) return
+  if (canOpenPluginsDir.value && desktopBridge?.openPathInExplorer) {
+    try {
+      await desktopBridge.openPathInExplorer(root)
+      return
+    }
+    catch (err) {
+      message.error(err instanceof Error ? err.message : '无法打开插件目录')
+      const copied = await copyTextToClipboard(root)
+      if (copied) message.info('已改为复制插件目录路径')
+      return
+    }
+  }
+  await copyPluginsRoot()
 }
 
 async function copyContactValue(value: string, label: string) {
@@ -327,8 +348,8 @@ onMounted(loadPlugins)
           v-if="list?.pluginsRoot"
           size="small"
           quaternary
-          :title="`点击复制插件目录：${list.pluginsRoot}`"
-          @click="copyPluginsRoot"
+          :title="canOpenPluginsDir ? `点击打开插件目录：${list.pluginsRoot}` : `点击复制插件目录：${list.pluginsRoot}`"
+          @click="handlePluginsRootClick"
         >
           <template #icon>
             <FaIcon name="ri:folder-open-line" class="size-3.5" aria-hidden="true" />

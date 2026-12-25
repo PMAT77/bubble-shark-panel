@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test'
 import {
   clearBundledPluginDismissed,
   ensureBundledPluginsInstalled,
+  verifyOfficialBundledPluginIntegrity,
 } from './bundled-plugins'
 import { uninstallPluginPackage } from './import-service'
 import { loadPluginDirectory } from './manifest'
@@ -132,5 +133,56 @@ describe('随面板附带示例插件初始化', () => {
     assert.deepEqual(upgraded.updated, ['example-audit-reporter'])
     assert.equal(fs.readFileSync(path.join(pluginsRoot, 'audit-reporter', 'plugin.mjs'), 'utf8'), '// v2.1.0\n')
     assert.equal(fs.readFileSync(configPath, 'utf8'), '{"auditLimit":50}\n')
+  })
+
+  it('官方受信任插件 official-easytier 版本升级（含改名）时不被旧版哈希校验阻塞，且同版本漂移时自动修复', () => {
+    const fakeSourceRoot = path.join(workDir, 'official-sources')
+    const fakePluginDir = path.join(fakeSourceRoot, 'official-easytier')
+    fs.mkdirSync(fakePluginDir, { recursive: true })
+    fs.writeFileSync(path.join(fakePluginDir, 'plugin.json'), JSON.stringify({
+      id: 'official-easytier',
+      name: '外网联机（EasyTier）',
+      version: '1.0.0',
+      apiVersion: 2,
+      kind: 'community',
+      entry: 'plugin.mjs',
+      capabilities: ['daemon:managed-binary'],
+    }), 'utf8')
+    fs.writeFileSync(path.join(fakePluginDir, 'plugin.mjs'), '// v1.0.0\n', 'utf8')
+    fs.writeFileSync(path.join(fakePluginDir, 'README.md'), '# v1.0.0\n', 'utf8')
+
+    const initial = ensureBundledPluginsInstalled({ pluginsRoot, sourceRootOverride: fakeSourceRoot })
+    assert.deepEqual(initial.installed, ['official-easytier'])
+
+    const installedDir = path.join(pluginsRoot, 'official-easytier')
+    assert.equal(verifyOfficialBundledPluginIntegrity(installedDir, 'official-easytier', fakeSourceRoot), true)
+
+    // 模拟随新版本面板发布的 1.0.1（含改名）
+    fs.writeFileSync(path.join(fakePluginDir, 'plugin.json'), JSON.stringify({
+      id: 'official-easytier',
+      name: '异地组网（EasyTier）',
+      version: '1.0.1',
+      apiVersion: 2,
+      kind: 'community',
+      entry: 'plugin.mjs',
+      capabilities: ['daemon:managed-binary'],
+    }), 'utf8')
+    assert.equal(verifyOfficialBundledPluginIntegrity(installedDir, 'official-easytier', fakeSourceRoot), false)
+
+    const upgraded = ensureBundledPluginsInstalled({ pluginsRoot, sourceRootOverride: fakeSourceRoot })
+    assert.deepEqual(upgraded.updated, ['official-easytier'])
+    const upgradedMeta = JSON.parse(fs.readFileSync(path.join(installedDir, 'plugin.json'), 'utf8')) as { name: string, version: string }
+    assert.equal(upgradedMeta.version, '1.0.1')
+    assert.equal(upgradedMeta.name, '异地组网（EasyTier）')
+    assert.equal(verifyOfficialBundledPluginIntegrity(installedDir, 'official-easytier', fakeSourceRoot), true)
+
+    // 模拟同版本下安装目录文件被修改/不一致
+    fs.writeFileSync(path.join(installedDir, 'plugin.mjs'), '// tampered\n', 'utf8')
+    assert.equal(verifyOfficialBundledPluginIntegrity(installedDir, 'official-easytier', fakeSourceRoot), false)
+
+    const repaired = ensureBundledPluginsInstalled({ pluginsRoot, sourceRootOverride: fakeSourceRoot })
+    assert.deepEqual(repaired.updated, ['official-easytier'])
+    assert.equal(fs.readFileSync(path.join(installedDir, 'plugin.mjs'), 'utf8'), '// v1.0.0\n')
+    assert.equal(verifyOfficialBundledPluginIntegrity(installedDir, 'official-easytier', fakeSourceRoot), true)
   })
 })

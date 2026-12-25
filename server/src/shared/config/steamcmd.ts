@@ -127,7 +127,13 @@ export function resolveWorkshopCdnDownloadTimeoutMs(): number {
 }
 
 export function formatSteamcmdTimeoutForLog(timeoutMs: number): string {
-  return `${Math.round(timeoutMs / 60000)} 分钟`
+  const totalSeconds = Math.max(1, Math.round(timeoutMs / 1000))
+  if (totalSeconds < 60) {
+    return `${totalSeconds} 秒`
+  }
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  return seconds === 0 ? `${minutes} 分钟` : `${minutes} 分 ${seconds} 秒`
 }
 
 export function formatSteamcmdDownloadRegionForLog(region: string): string {

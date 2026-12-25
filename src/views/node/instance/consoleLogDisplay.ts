@@ -7,6 +7,12 @@ const CONSOLE_LOG_SHARD_LABEL: Record<InstanceConsoleLogShard, string> = {
 
 /** 命令回显行的前缀：后端写入容器 stdin 后补写一条「> 命令」的 system 行 */
 const COMMAND_ECHO_PREFIX = '> '
+/** 面板安全捕获包装脚本的内部协议标记，不应在原始日志视图暴露 */
+const INTERNAL_RECEIPT_PREFIX = 'BSPCMD:'
+
+export function isInternalCommandReceiptLine(line: Pick<InstanceConsoleLogLine, 'text'>): boolean {
+  return line.text.includes(INTERNAL_RECEIPT_PREFIX)
+}
 
 export function consoleLogShardLabel(shard?: InstanceConsoleLogShard | null): string {
   if (!shard) {
@@ -66,6 +72,7 @@ export function filterConsoleLines(
   filter: InstanceConsoleLogFilter,
   worldId?: string | null,
 ): InstanceConsoleLogLine[] {
+  lines = lines.filter(line => !isInternalCommandReceiptLine(line))
   if (worldId) lines = lines.filter(line => (line.worldId ?? line.shard) === worldId)
   if (filter === 'all') {
     return lines

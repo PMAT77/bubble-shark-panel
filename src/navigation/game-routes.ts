@@ -42,7 +42,7 @@ export function routeToNodeInstance(): RouteLocationRaw {
   return { name: ROUTE_NAMES.nodeInstance }
 }
 
-export type InstanceDetailTab = 'overview' | 'commands' | 'files' | 'migration'
+export type InstanceDetailTab = 'overview' | 'files' | 'migration'
 
 export function routeToInstanceDetail(instanceId: string, tab?: InstanceDetailTab): RouteLocationRaw {
   if (isDesktopShell()) {
@@ -124,16 +124,19 @@ export function routeToDstModDetail(workshopId: string, instanceId: string): Rou
   }
 }
 
-/** 传 instanceId 时备份页会预选该实例（实例详情 →「查看本实例的备份」） */
-export function routeToOpsBackups(instanceId?: string): RouteLocationRaw {
+/** 传 instanceId 时备份页会预选该实例（实例详情 →「查看本实例的备份」），传 sub='snapshots' 直达存档点与回档 */
+export function routeToOpsBackups(instanceId?: string, sub?: 'backups' | 'snapshots'): RouteLocationRaw {
   if (isDesktopShell()) {
     if (instanceId && instanceId !== 'panel-db') {
-      return desktopWorldLocation(instanceId, 'backups', { sub: 'backups' })
+      return desktopWorldLocation(instanceId, 'backups', { sub: sub ?? 'backups' })
     }
     return { path: DESKTOP_PATHS.entry }
   }
-  return instanceId
-    ? { name: ROUTE_NAMES.opsBackups, query: { instanceId } }
+  const query: LocationQueryRaw = {}
+  if (instanceId) query.instanceId = instanceId
+  if (sub && sub !== 'backups') query.sub = sub
+  return Object.keys(query).length > 0
+    ? { name: ROUTE_NAMES.opsBackups, query }
     : { name: ROUTE_NAMES.opsBackups }
 }
 

@@ -3,7 +3,6 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolveRepoRoot } from '../shared/repo-root'
 import { collectPluginDirectoryFiles } from './integrity'
-import { loadPluginDirectory } from './manifest'
 import { resolvePluginsRoot } from './registry'
 
 /**
@@ -38,12 +37,16 @@ export const BUNDLED_PLUGINS: readonly BundledPluginSpec[] = [
  * 校验目标插件目录是否与随包同源的官方受信任插件 100% 字节一致。
  * 防止攻击者修改数据目录中的官方插件代码以窃取 daemon:managed-binary 特权。
  */
-export function verifyOfficialBundledPluginIntegrity(pluginDir: string, pluginId: string): boolean {
+export function verifyOfficialBundledPluginIntegrity(
+  pluginDir: string,
+  pluginId: string,
+  sourceRootOverride?: string,
+): boolean {
   const spec = BUNDLED_PLUGINS.find(item => item.id === pluginId && item.officialTrusted === true)
   if (!spec) {
     return false
   }
-  const sourceDir = resolveBundledPluginSourceDir(spec.dirName)
+  const sourceDir = resolveBundledPluginSourceDir(spec.dirName, sourceRootOverride)
   if (!sourceDir) {
     return false
   }
@@ -191,8 +194,8 @@ function findInstalledDirById(pluginsRoot: string, pluginId: string): string | n
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.name.startsWith('.')) continue
     const fullPath = path.join(pluginsRoot, entry.name)
-    const loaded = loadPluginDirectory(fullPath)
-    if (loaded.ok && loaded.manifest.id === pluginId) {
+    const meta = readManifestMeta(fullPath)
+    if (meta && meta.id === pluginId) {
       return fullPath
     }
   }
@@ -274,7 +277,9 @@ export function ensureBundledPluginsInstalled(
         continue
       }
       const currentMeta = readManifestMeta(existingDir)
-      if (currentMeta && currentMeta.version === sourceMeta.version && seededVersion === sourceMeta.version) {
+      const integrityMismatch = spec.officialTrusted === true
+        && !verifyOfficialBundledPluginIntegrity(existingDir, spec.id, options.sourceRootOverride)
+      if (!integrityMismatch && currentMeta && currentMeta.version === sourceMeta.version && seededVersion === sourceMeta.version) {
         result.skipped.push(spec.id)
         continue
       }

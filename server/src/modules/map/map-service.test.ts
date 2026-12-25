@@ -481,7 +481,8 @@ describe('地标与图例', () => {
     assert.equal(entry.label, 'Ice Floe（未收录）')
     // 未收录的地块要排在最前面：它通常面积极小，按占比排会沉到最底下，而它恰恰是要处理的那一项
     assert.equal(state.legend[0]!.key, 'terrain:60263')
-    assert.match(state.message ?? '', /未收录/)
+    // 顶部横幅不再因未收录地块刷屏，由右侧「地形」图例页签承载
+    assert.equal(state.message, null)
   })
 
   it('游戏没给名字时退回"未收录地块 #N"，不会崩也不会空着', async () => {

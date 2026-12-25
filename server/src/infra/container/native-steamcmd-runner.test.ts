@@ -273,6 +273,31 @@ it('retries once and only once when steamcmd exits with code 7 after first self-
   assert.equal(stuck.ok, false)
 })
 
+it('allows Chinese bootstrap past app-info timeout and continues after exit code 7', async () => {
+  const marker = path.join(root, 'zh-bootstrap-count.txt')
+  fs.writeFileSync(marker, '0')
+  const result = await run(`
+    const fs = require('fs');
+    const count = Number(fs.readFileSync(${JSON.stringify(marker)}, 'utf8')) + 1;
+    fs.writeFileSync(${JSON.stringify(marker)}, String(count));
+    if (count === 1) {
+      console.log('[ 6%] 正在下载更新 (已下载 1,021, 共 16,247 KB)...');
+      setTimeout(() => { process.exitCode = 7; }, 550);
+    } else {
+      console.log('Steam Console Client (c) Valve Corporation - version 1');
+      console.log('"343050" { "depots" { "branches" { "public" { "buildid" "25643504" } } } }');
+      process.exitCode = 0;
+    }
+  `, 400, {
+    kind: 'app-info',
+    retryOnExitCode7: true,
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.timedOut, false)
+  assert.equal(fs.readFileSync(marker, 'utf8'), '2')
+  assert.equal(parsePublicBuildIdFromAppInfo(result.output, '343050'), '25643504')
+})
+
 it('resolves depotcache candidates for desktop, embedded, and native modes', () => {
   process.env.HOME = path.join(root, 'env-home')
   const base = {

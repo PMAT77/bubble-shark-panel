@@ -103,6 +103,84 @@ describe('地形图例', () => {
     assert.deepEqual(legend.map(entry => entry.label), ['码头地板', '灰马赛克地面'])
   })
 
+  it('真机捕获的 28 种海难/哈姆雷特/海底世界与暴食地块全部收录并输出中文名', () => {
+    const realModTiles: Array<[number, string, string]> = [
+      [50, 'water_mangrove', '红树林水域'],
+      [63, 'beach', '沙滩'],
+      [72, 'deeprainforest', '深雨林'],
+      [74, 'rainforest', '雨林'],
+      [60, 'plains', '平原'],
+      [40, 'jungle', '丛林'],
+      [54, 'foundation', '石砖地基'],
+      [68, 'gasjungle', '毒气雨林'],
+      [55, 'meadow', '草甸'],
+      [67, 'suburb', '苔藓郊区'],
+      [64, 'magmafield', '熔岩地'],
+      [41, 'Gorge Citystone', '暴食城砖'],
+      [38, 'Gorge Gateway', '暴食石道'],
+      [69, 'fields', '农田'],
+      [52, 'antfloor', '蚁穴地面'],
+      [73, 'painted', '彩绘沙地'],
+      [61, 'cobbleroad', '鹅卵石路'],
+      [48, 'tidalmarsh', '潮汐沼泽'],
+      [70, 'ash', '灰烬地'],
+      [57, 'volcano', '火山地'],
+      [65, 'beardrug', '胡须地毯'],
+      [71, 'checkeredlawn', '方格草坪'],
+      [75, 'battleground', '远古战场'],
+      [59, 'underwater_sandy', '海底沙地'],
+      [49, 'underwater_rocky', '海底岩地'],
+      [62, 'hamarchive', '哈姆雷特遗迹'],
+      [66, 'pigruins', '猪人遗迹'],
+      [53, 'batfloor', '蝙蝠洞地面'],
+    ]
+    const tiles = new Uint16Array(realModTiles.map(([id]) => id))
+    const gameNames = new Map(realModTiles.map(([id, name]) => [id, name]))
+    const legend = buildTerrainLegend(tiles, DEFAULT_TILE_PALETTE, gameNames)
+    assert.equal(legend.every(entry => entry.known), true, `仍有未收录项：${legend.filter(e => !e.known).map(e => e.label).join(', ')}`)
+    const byKey = new Map(legend.map(entry => [entry.key, entry.label]))
+    for (const [id, , expectedLabel] of realModTiles) {
+      assert.equal(byKey.get(`terrain:${id}`), expectedLabel)
+    }
+  })
+
+  it('动态或覆盖 ID 优先按游戏回传名称识别，不张冠李戴', () => {
+    const tiles = new Uint16Array([40, 263, 261])
+    const gameNames = new Map([
+      [40, 'jungle'],
+      [263, 'water_mangrove'],
+      [261, 'vault'],
+    ])
+    const legend = buildTerrainLegend(tiles, DEFAULT_TILE_PALETTE, gameNames)
+    const byKey = new Map(legend.map(entry => [entry.key, entry.label]))
+    assert.equal(byKey.get('terrain:40'), '丛林')
+    assert.equal(byKey.get('terrain:263'), '红树林水域')
+    assert.equal(byKey.get('terrain:261'), '地窖石砖')
+    assert.equal(legend.every(entry => entry.known), true)
+  })
+
+  it('冷门未收录 Mod 地块按名称语义落入低饱和复古色系', () => {
+    const tiles = new Uint16Array([60901, 60902])
+    const gameNames = new Map([
+      [60901, 'water_abyss'],
+      [60902, 'mystic_unknown_tile'],
+    ])
+    const legend = buildTerrainLegend(tiles, DEFAULT_TILE_PALETTE, gameNames)
+    const hexToRgb = (hex: string) => ({
+      r: Number.parseInt(hex.slice(1, 3), 16),
+      g: Number.parseInt(hex.slice(3, 5), 16),
+      b: Number.parseInt(hex.slice(5, 7), 16),
+    })
+    const waterRgb = hexToRgb(legend.find(e => e.key === 'terrain:60901')!.color)
+    assert.ok(waterRgb.b > waterRgb.r && waterRgb.b >= waterRgb.g - 6, `水域语义派生色应偏青蓝，实际：${JSON.stringify(waterRgb)}`)
+    const unknownRgb = hexToRgb(legend.find(e => e.key === 'terrain:60902')!.color)
+    const maxC = Math.max(unknownRgb.r, unknownRgb.g, unknownRgb.b)
+    const minC = Math.min(unknownRgb.r, unknownRgb.g, unknownRgb.b)
+    const lightness = (maxC + minC) / 510
+    assert.ok(lightness < 0.45, `未收录兜底色应保持 DST 暗暖低亮度，实际 lightness=${lightness.toFixed(2)}`)
+    assert.ok((maxC - minC) / 255 < 0.25, '未收录兜底色不应出现高饱和糖果色')
+  })
+
   it('图例颜色与图上用的完全同源', () => {
     // 收录的用地板色，没收录的用派生色；两者都必须与 renderTerrain 取到的一致
     const tiles = new Uint16Array([6, 60263])

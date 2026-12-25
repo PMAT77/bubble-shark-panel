@@ -5,12 +5,14 @@ const { auth: hasPermission } = useAppAuth()
 import type { DataTableColumns, SelectOption } from 'naive-ui'
 import type { BackupItem } from '@/api/modules/backup'
 import type { InstanceSummaryItem } from '@/api/modules/instance'
-import { NAlert, NButton, NDataTable, NEmpty, NInput, NModal, NSpace, NSelect, NTag, NTooltip, useDialog } from 'naive-ui'
+import { NAlert, NButton, NDataTable, NEmpty, NInput, NModal, NSpace, NSelect, NTabPane, NTabs, NTag, NTooltip, useDialog } from 'naive-ui'
 import { computed, h, onActivated, onMounted, ref, watch } from 'vue'
+import WorldMaintenancePanel from '@/components/WorldMaintenancePanel.vue'
 import apiBackup, { DB_SNAPSHOT_RESTORE_CONFIRM_TEXT } from '@/api/modules/backup'
 import apiInstance from '@/api/modules/instance'
 import { resolveApiBaseUrl, withTrailingSlash } from '@/api/base-url'
 import { useAdminPageState } from '@/composables/useAdminPageState'
+import { keyboardTabProps } from '@/utils/keyboardTab'
 import SaveImportModal from './components/SaveImportModal.vue'
 import { describeDownloadProgress, formatSize } from './downloadProgress'
 
@@ -30,6 +32,30 @@ const props = withDefaults(defineProps<{
 
 const dialog = useDialog()
 const route = useRoute()
+const router = useRouter()
+
+type BackupPageSubTab = 'backups' | 'snapshots'
+const canViewSnapshots = computed(() =>
+  !props.embedded
+  && (hasPermission('world:read') || hasPermission('world:rollback') || hasPermission('world:reset')),
+)
+function resolvePageSubTab(): BackupPageSubTab {
+  if (canViewSnapshots.value && route.query.sub === 'snapshots') {
+    return 'snapshots'
+  }
+  return 'backups'
+}
+const activeSubTab = ref<BackupPageSubTab>(resolvePageSubTab())
+function handlePageSubTabChange(next: string | number) {
+  const target: BackupPageSubTab = next === 'snapshots' ? 'snapshots' : 'backups'
+  activeSubTab.value = target
+  if (route.query.sub !== target) {
+    void router.replace({ query: { ...route.query, sub: target === 'backups' ? undefined : target } })
+  }
+}
+watch(() => [route.query.sub, canViewSnapshots.value] as const, () => {
+  activeSubTab.value = resolvePageSubTab()
+})
 
 const effectiveLockedInstanceId = computed(() => props.lockedInstanceId?.trim() || '')
 const isInstanceLocked = computed(() => Boolean(effectiveLockedInstanceId.value))
@@ -37,6 +63,10 @@ const rows = ref<BackupItem[]>([])
 const instances = ref<InstanceSummaryItem[]>([])
 const dbRows = ref<BackupItem[]>([])
 const selectedInstanceId = ref<string | null>(effectiveLockedInstanceId.value || null)
+const selectedInstanceRunning = computed(() => {
+  if (!selectedInstanceId.value || selectedInstanceId.value === 'panel-db') return false
+  return instances.value.find(item => item.id === selectedInstanceId.value)?.status === 'running'
+})
 let loadVersion = 0
 
 const {
@@ -662,10 +692,51 @@ onActivated(() => {
         备份与恢复
       </h1>
       <p class="mt-1 text-sm text-muted-foreground">
-        恢复会替换当前存档，请先停止实例。
+        恢复会替换当前存档，请先停止实例；回档与重置在「存档点与回档」中操作。
       </p>
     </div>
 
+    <NTabs
+      v-if="canViewSnapshots"
+      :value="activeSubTab"
+      type="line"
+      size="small"
+      @update:value="handlePageSubTabChange"
+    >
+      <NTabPane name="backups" tab="存档备份与恢复" :tab-props="keyboardTabProps(activeSubTab === 'backups')" />
+      <NTabPane name="snapshots" tab="存档点与回档" :tab-props="keyboardTabProps(activeSubTab === 'snapshots')" />
+    </NTabs>
+
+    <template v-if="activeSubTab === 'snapshots' && canViewSnapshots">
+      <NSpace :size="8" align="center" class="flex-wrap">
+        <NSelect
+          v-model:value="selectedInstanceId"
+          :options="instanceOptions"
+          placeholder="选择实例"
+          clearable
+          filterable
+          style="width: 240px"
+        />
+        <NButton :loading="loading" @click="triggerLoad">
+          刷新
+        </NButton>
+      </NSpace>
+      <WorldMaintenancePanel
+        v-if="selectedInstanceId && selectedInstanceId !== 'panel-db'"
+        :instance-id="selectedInstanceId"
+        :instance-name="instanceName(selectedInstanceId)"
+        :running="selectedInstanceRunning"
+        @refreshed="triggerLoad"
+      />
+      <NEmpty
+        v-else
+        size="large"
+        description="请选择一个饥荒实例以查看存档点、回档或重新生成世界"
+        class="py-12"
+      />
+    </template>
+
+    <template v-else>
     <NSpace :size="8" align="center" class="flex-wrap">
       <NSelect
         v-if="!isInstanceLocked"
@@ -770,6 +841,7 @@ onActivated(() => {
         </template>
       </NDataTable>
     </section>
+    </template>
 
     <NModal
       v-model:show="createDialogVisible"

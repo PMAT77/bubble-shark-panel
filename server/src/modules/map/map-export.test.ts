@@ -91,8 +91,9 @@ describe('脚本：只用真机确认可用的通道', () => {
     // 编码时顺手记下用到过的地块；只在 cur 上记一次是不够的，每段开头的新地块也要记
     assert.equal(content.includes('used[t]=1'), true)
     assert.equal(content.includes('used[cur]=1'), true)
-    // 名字来自游戏自己的 GROUND_NAMES——面板不认识的号靠它才有名字
+    // 名字来自游戏自己的 GROUND_NAMES，缺省回退 INVERTED_WORLD_TILES
     assert.equal(content.includes('GROUND_NAMES'), true)
+    assert.equal(content.includes('INVERTED_WORLD_TILES'), true)
     assert.match(content, new RegExp(`${MAP_NAME_MARKER}"\\.\\.table\\.concat\\(names,","\\)`))
   })
 })

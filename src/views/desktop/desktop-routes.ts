@@ -154,6 +154,9 @@ export function mapWebLocationToDesktop(
     const id = paramInstanceId || detailMatch?.[1] || ''
     if (id) {
       const tab = readQueryString(to.query.tab)
+      if (tab === 'commands') {
+        return desktopWorldLocation(id, 'console')
+      }
       return desktopWorldLocation(id, 'overview', tab ? { tab } : undefined)
     }
   }
@@ -210,7 +213,9 @@ export function mapWebLocationToDesktop(
 
   if (to.name === 'opsBackups' || to.path === '/ops/backups') {
     if (queryInstanceId && queryInstanceId !== 'panel-db') {
-      return desktopWorldLocation(queryInstanceId, 'backups', { sub: 'backups' })
+      const rawSub = readQueryString(to.query.sub)
+      const sub = rawSub === 'snapshots' ? 'snapshots' : 'backups'
+      return desktopWorldLocation(queryInstanceId, 'backups', { sub })
     }
     return { path: DESKTOP_PATHS.entry }
   }

@@ -82,6 +82,49 @@ export const consoleCommandBodySchema = consoleInstanceQuerySchema.extend({
 }).refine(body => !(body.shard && body.worldId), '不能同时指定世界与旧分片目标')
   .transform(body => ({ ...body, shard: body.worldId ? undefined : body.shard ?? 'master' as const }))
 
+export const consoleExecuteWorldStatusSchema = z.enum(['ok', 'error', 'sent', 'timeout'])
+export type ConsoleExecuteWorldStatus = z.infer<typeof consoleExecuteWorldStatusSchema>
+
+export const consoleExecuteWorldResultSchema = z.object({
+  worldId: z.string(),
+  worldName: z.string(),
+  status: consoleExecuteWorldStatusSchema,
+  output: z.string(),
+  rawError: z.string().nullable(),
+  friendlyMessage: z.string(),
+  durationMs: z.number().int().nonnegative(),
+})
+export type ConsoleExecuteWorldResultDto = z.infer<typeof consoleExecuteWorldResultSchema>
+
+export const consoleExecuteBodySchema = consoleInstanceQuerySchema.extend({
+  command: z.string().trim().min(1).max(4096),
+  shard: instanceConsoleCommandShardSchema.optional(),
+  worldId: worldIdSchema.optional(),
+  worldIds: z.array(worldIdSchema).min(1).max(32).optional(),
+  targetAllRunning: z.boolean().optional(),
+  timeoutMs: z.coerce.number().int().min(500).max(5000).default(2500),
+}).refine((body) => {
+  const count = [
+    body.shard !== undefined,
+    body.worldId !== undefined,
+    body.worldIds !== undefined,
+    body.targetAllRunning === true,
+  ].filter(Boolean).length
+  return count <= 1
+}, '目标世界参数不能同时指定多个')
+  .transform(body => ({
+    ...body,
+    shard: (body.worldId || body.worldIds || body.targetAllRunning) ? undefined : body.shard ?? 'master' as const,
+  }))
+export type ConsoleExecuteBody = z.input<typeof consoleExecuteBodySchema>
+
+export const consoleExecuteResponseSchema = z.object({
+  command: z.string(),
+  wrapped: z.boolean(),
+  results: z.array(consoleExecuteWorldResultSchema),
+})
+export type ConsoleExecuteResponseDto = z.infer<typeof consoleExecuteResponseSchema>
+
 export const consoleStreamTicketRequestSchema = consoleInstanceQuerySchema
 
 export const consoleStreamTicketSchema = z.object({

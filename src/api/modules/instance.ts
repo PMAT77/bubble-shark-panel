@@ -3,6 +3,10 @@ import api from '../index'
 import type { InstanceStartupDiagnosis, InstanceStartupSnapshot } from '../../../shared/contracts/instance-resources'
 export type { InstanceStartupDiagnosis, InstanceStartupSnapshot }
 import type {
+  ConsoleExecuteBody,
+  ConsoleExecuteResponseDto,
+  ConsoleExecuteWorldResultDto,
+  ConsoleExecuteWorldStatus,
   ConsoleLogHistoryDto,
   InstanceConnectInfoDto,
   InstanceConsoleCommandShard,
@@ -42,6 +46,10 @@ import type {
 } from '../../../shared/contracts/maintenance'
 
 export type {
+  ConsoleExecuteBody,
+  ConsoleExecuteResponseDto,
+  ConsoleExecuteWorldResultDto,
+  ConsoleExecuteWorldStatus,
   ConsoleLogHistoryDto,
   CreateInstancePayload,
   InstanceAllocatePortsPayload,
@@ -150,6 +158,7 @@ export default {
   sendInstanceWorldConsoleCommand: (instanceId: string, command: string, worldId: string) => api.post('app/instance/console/command', {
     instanceId, command, worldId,
   }),
+  executeInstanceConsoleCommand: (payload: ConsoleExecuteBody) => api.post('app/instance/console/execute', payload) as Promise<{ data: ConsoleExecuteResponseDto }>,
   createInstanceConsoleStreamTicket: (instanceId: string) => api.post('app/instance/console/stream-ticket', {
     instanceId,
   }) as Promise<{ data: InstanceConsoleStreamTicket }>,

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { MapLegendEntryDto } from '@/api/modules/map'
 import { computed, ref } from 'vue'
-import { NButton, NCheckbox, NEmpty, NTabPane, NTabs, NTag } from 'naive-ui'
+import { NButton, NCheckbox, NEmpty, NTabPane, NTabs, NTag, useMessage } from 'naive-ui'
 import type { EnrichedMapLandmark } from '../map/mapViewport'
 import { groupLandmarkLegend } from '../map/mapViewport'
 import {
@@ -38,10 +38,36 @@ const emit = defineEmits<{
   'open-portals': [portalId?: string]
 }>()
 
+const message = useMessage()
 const activeTab = ref<'landmarks' | 'portals' | 'terrain'>('landmarks')
 
 const groups = computed(() => splitLegend(props.entries))
+const unknownTerrainEntries = computed(() => groups.value.terrain.filter(item => !item.known))
 const landmarkGroups = computed(() => groupLandmarkLegend(props.entries))
+
+function formatUnknownTerrainItem(entry: MapLegendEntryDto): string {
+  const id = entry.key.startsWith('terrain:') ? entry.key.slice('terrain:'.length) : entry.key
+  const cleanName = entry.label.replace(/（未收录）$/, '').trim()
+  if (!cleanName || cleanName === `未收录地块 #${id}`) {
+    return `#${id}`
+  }
+  return `${cleanName} (#${id})`
+}
+
+async function copyUnknownTerrain() {
+  const text = unknownTerrainEntries.value.map(formatUnknownTerrainItem).join(', ')
+  if (!text) return
+  try {
+    if (!navigator.clipboard?.writeText) {
+      throw new Error('clipboard unavailable')
+    }
+    await navigator.clipboard.writeText(text)
+    message.success('已复制未收录地块清单')
+  }
+  catch {
+    message.warning('无法访问剪贴板，请手动复制')
+  }
+}
 
 const portalLandmarks = computed(() =>
   props.landmarks
@@ -177,6 +203,15 @@ function portalTagType(tone: string | undefined): 'success' | 'warning' | 'defau
 
       <!-- 页签 3：地形占比 -->
       <div v-else class="space-y-1.5">
+        <div
+          v-if="unknownTerrainEntries.length"
+          class="flex items-center justify-between gap-2 rounded-md bg-muted/40 px-2 py-1.5 text-[11px]"
+        >
+          <span class="text-muted-foreground">{{ unknownTerrainEntries.length }} 种扩展地块已自动配色</span>
+          <NButton size="tiny" text type="primary" @click="copyUnknownTerrain">
+            复制清单
+          </NButton>
+        </div>
         <ul v-if="groups.terrain.length" class="space-y-1.5">
           <li
             v-for="item in groups.terrain"

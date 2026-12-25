@@ -4,6 +4,7 @@ import {
   buildSteamcmdContainerEnv,
   loadSteamcmdRuntimeConfig,
   formatSteamcmdDownloadRegionForLog,
+  formatSteamcmdTimeoutForLog,
   resolveContainerProxyUrl,
   resolveSteamcmdAppUpdateTimeoutMs,
   resolveSteamcmdWorkshopDownloadTimeoutMs,
@@ -90,5 +91,15 @@ describe('loadSteamcmdRuntimeConfig', () => {
     assert.equal(loadSteamcmdRuntimeConfig().downloadRegion, 'cn')
     assert.match(formatSteamcmdDownloadRegionForLog('cn'), /已忽略/)
     assert.match(formatSteamcmdDownloadRegionForLog(''), /自动选择/)
+  })
+
+  it('formats exact and non-whole-minute timeouts accurately', () => {
+    assert.equal(formatSteamcmdTimeoutForLog(100), '1 秒')
+    assert.equal(formatSteamcmdTimeoutForLog(45_000), '45 秒')
+    assert.equal(formatSteamcmdTimeoutForLog(59_600), '1 分钟')
+    assert.equal(formatSteamcmdTimeoutForLog(60_000), '1 分钟')
+    assert.equal(formatSteamcmdTimeoutForLog(90_000), '1 分 30 秒')
+    assert.equal(formatSteamcmdTimeoutForLog(120_000), '2 分钟')
+    assert.equal(formatSteamcmdTimeoutForLog(3_600_000), '60 分钟')
   })
 })

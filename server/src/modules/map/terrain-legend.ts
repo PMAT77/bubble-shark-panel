@@ -7,7 +7,7 @@ import {
   landmarkDefaultVisible,
   landmarkShape,
 } from './landmark-catalog'
-import { isKnownTile, resolveTileColor, tileLabel } from './terrain-catalog'
+import { resolveTileMeta } from './terrain-catalog'
 import { countTiles } from './terrain-stats'
 import type { MarkShape, MapLandmark } from './terrain-render'
 import type { TileGrid } from './terrain-rle'
@@ -52,16 +52,16 @@ export function buildTerrainLegend(
   }
   const entries: LegendEntry[] = []
   for (const [tile, count] of countTiles(tiles)) {
-    const gameName = gameNames.get(tile)
+    const meta = resolveTileMeta(tile, gameNames.get(tile), palette)
     entries.push({
       key: `terrain:${tile}`,
       kind: 'terrain',
-      label: tileLabel(tile, gameName),
-      color: toHexColor(resolveTileColor(tile, palette, gameName)),
+      label: meta.label,
+      color: toHexColor(meta.color),
       shape: null,
       count,
       ratio: count / total,
-      known: isKnownTile(tile, gameName),
+      known: meta.known,
     })
   }
   return entries.sort((a, b) => {

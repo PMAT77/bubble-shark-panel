@@ -12,6 +12,23 @@ export interface Rgb {
   b: number
 }
 
+/** 地貌语义色调：供未收录 Mod 地块按名称语义落入 DST 低饱和复古色系 */
+export type TileSemanticTone =
+  | 'ocean'
+  | 'shallow'
+  | 'shore'
+  | 'forest'
+  | 'grass'
+  | 'desert'
+  | 'marsh'
+  | 'rock'
+  | 'fungus'
+  | 'volcano'
+  | 'snow'
+  | 'underwater'
+  | 'road'
+  | 'floor'
+
 /** 线性混合：`t=0` 取 `a`，`t=1` 取 `b`；`t` 会被钳到 0–1 */
 export function mix(a: Rgb, b: Rgb, t: number): Rgb {
   const ratio = Math.min(1, Math.max(0, t))
@@ -62,34 +79,37 @@ function hslToRgb(hue: number, saturation: number, lightness: number): Rgb {
   }
 }
 
+/** DST 原版手绘复古低饱和语义基调表 */
+export const SEMANTIC_TILE_TINTS: Record<TileSemanticTone, { hue: number, saturation: number, lightness: number }> = {
+  ocean: { hue: 202, saturation: 0.36, lightness: 0.25 },
+  shallow: { hue: 188, saturation: 0.30, lightness: 0.36 },
+  shore: { hue: 40, saturation: 0.26, lightness: 0.50 },
+  forest: { hue: 112, saturation: 0.26, lightness: 0.27 },
+  grass: { hue: 86, saturation: 0.28, lightness: 0.38 },
+  desert: { hue: 36, saturation: 0.28, lightness: 0.46 },
+  marsh: { hue: 98, saturation: 0.14, lightness: 0.29 },
+  rock: { hue: 34, saturation: 0.08, lightness: 0.36 },
+  fungus: { hue: 210, saturation: 0.24, lightness: 0.38 },
+  volcano: { hue: 14, saturation: 0.26, lightness: 0.27 },
+  snow: { hue: 204, saturation: 0.20, lightness: 0.64 },
+  underwater: { hue: 176, saturation: 0.22, lightness: 0.33 },
+  road: { hue: 34, saturation: 0.20, lightness: 0.44 },
+  floor: { hue: 30, saturation: 0.16, lightness: 0.38 },
+}
+
 /**
  * 地块 ID 段的类别基调。
  *
  * 用途只有一个：**未收录地块的派生色按它所属的色系走**，而不是自由散色相。
- * 起因是真机上那三个未收录地块（#263 / #269 / #272）——它们面积都很小，混在成片海洋里，
- * 自由散色相会把它们涂成与海面毫无关系的高饱和色块，一眼看去像渲染坏了；
- * 而它们本该是"海面里几块陌生的东西"。
- *
- * `hue` 取自 `terrain-catalog.ts` 里该段已收录地块的实际色相，所以基调与真实色板同源，不是另立一套。
- *
- * **257–288 这一段必须拆成两截**，不能合成一个"岸线"段：色板里这一段同时住着两种色系——
- * 257 猴岛沙滩是黄的（色相 43.6），264 浮冰是蓝的（色相 201.4）。按一个基调处理，要么把浮冰涂成沙滩黄、
- * 要么把沙滩涂成海蓝，两种都错。261 起给它海洋的基调：真机上那三个未收录号（263 / 269 / 272）
- * 就落在这一侧，游戏报回的名字（Ice Floe / Moon Crater / Rocky Beach）也都是水面地貌。
+ * **257–288 这一段必须拆成两截**：257 猴岛沙滩偏黄，264 浮冰偏蓝。
  */
 export const TILE_TINTS: readonly { from: number, to: number, hue: number, saturation: number, lightness: number, tone: string }[] = [
-  { from: 200, to: 256, hue: 210, saturation: 0.55, lightness: 0.46, tone: '海洋' },
-  { from: 257, to: 260, hue: 35, saturation: 0.34, lightness: 0.72, tone: '沙滩' },
-  { from: 261, to: 288, hue: 205, saturation: 0.34, lightness: 0.58, tone: '海洋（新增段）' },
+  { from: 200, to: 256, hue: 204, saturation: 0.42, lightness: 0.30, tone: '海洋' },
+  { from: 257, to: 260, hue: 38, saturation: 0.30, lightness: 0.56, tone: '沙滩' },
+  { from: 261, to: 288, hue: 202, saturation: 0.30, lightness: 0.42, tone: '海洋（新增段）' },
 ]
 
-/**
- * 给未收录地块挑一个类别基调；落在所有区段之外时返回 null（按自由散色相处理）。
- *
- * 为什么不给"陆地"也定一段：陆地的 ID 在 1–50 之间密集排列、色相跨度极大（草绿到沙漠土到岩石灰），
- * 一个基调色反而会比散色相更误导。只有这几段**同色系大面积铺开**的水面地貌里，
- * 混进去一个异色地块最刺眼，也最值得收敛。
- */
+/** 给未收录地块挑一个类别基调；落在所有区段之外时返回 null */
 function tileTintFor(id: number): { hue: number, saturation: number, lightness: number } | null {
   const tint = TILE_TINTS.find(item => id >= item.from && id <= item.to)
   return tint ? { hue: tint.hue, saturation: tint.saturation, lightness: tint.lightness } : null
@@ -98,17 +118,18 @@ function tileTintFor(id: number): { hue: number, saturation: number, lightness: 
 /**
  * 未收录地块的派生色。
  *
- * 为什么不是一律洋红：真机上遇到没收录的地块时（游戏新增了地块，面板还没跟上），
- * 洋红会把地图画得很难看，而用户真正需要的是"看得懂的地图 + 一条该补配色的提示"。
- * 这里按 ID 派生一个稳定颜色，保证不同 ID 分得开、同一个 ID 每次都一样；
- * 至于"这个地块还没收录"由**图例**去说，而不是靠把地图涂花来说。
- *
- * 派生规则分两支：
- * - 落在 `TILE_TINTS` 的段落里（海洋 / 岸线）→ **以该段基调色为基准**，只用黄金角在基调附近做小幅偏移，
- *   既与周围地形同一色系，又保持彼此可分；
- * - 其余 → 照旧按黄金角散色相。陆地的 ID 分布与色相跨度都不适合套一个基调。
+ * 优先级：
+ * 1. 传入了 `semanticTone` → 在对应 DST 复古低饱和基调上做黄金角小幅色相偏移（±18°）与微幅明度偏移（±0.03）；
+ * 2. 落在 `TILE_TINTS` ID 段 → 在该段基调上做 ±26° 色相偏移，兼容既有海洋/沙滩区段；
+ * 3. 其余无语义线索冷门 ID → 按黄金角散色相，但压回低饱和复古暗暖色域，避免高亮荧光糖果色。
  */
-export function deriveTileColor(id: number): Rgb {
+export function deriveTileColor(id: number, semanticTone?: TileSemanticTone | null): Rgb {
+  if (semanticTone) {
+    const base = SEMANTIC_TILE_TINTS[semanticTone]
+    const hueOffset = ((((Math.abs(id) * 137.508) % 36) + 18) % 36) - 18
+    const lightOffset = (((Math.abs(id) * 31) % 7) - 3) * 0.01
+    return hslToRgb(base.hue + hueOffset, base.saturation, base.lightness + lightOffset)
+  }
   const tint = tileTintFor(id)
   if (tint) {
     // 偏移量取 ±26 度以内：够让同类里的两三个地块分得开，又不足以跨出色系
@@ -116,5 +137,5 @@ export function deriveTileColor(id: number): Rgb {
     return hslToRgb(tint.hue + offset, tint.saturation, tint.lightness)
   }
   const hue = (Math.abs(id) * 137.508) % 360
-  return hslToRgb(hue, 0.5, 0.6)
+  return hslToRgb(hue, 0.22, 0.34)
 }

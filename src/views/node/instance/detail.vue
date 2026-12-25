@@ -14,13 +14,12 @@ import TunnelWorkbench from '@/components/tunnel/TunnelWorkbench.vue'
 import { apiErrorMessage } from '@/utils/apiErrorMessage'
 import { NButton, NCard, NModal, NSkeleton, NTabPane, NTabs } from 'naive-ui'
 import { computed, inject, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
-import { routeToNodeInstance } from '@/navigation/game-routes'
+import { routeToInstanceConsole, routeToNodeInstance } from '@/navigation/game-routes'
 import { DESKTOP_WORKBENCH_INSTANCES_KEY } from '@/views/desktop/desktop-preferences'
 import { DESKTOP_PATHS, isDesktopRouteName, isInstanceDetailRouteName } from '@/views/desktop/desktop-routes'
 import { isPrimaryWorldReady } from './startupPresentation'
 import { useInstanceStartup } from './composables/useInstanceStartup'
 import { planInstanceDetailRequests } from './detailRequestPermissions'
-import CommandCenterCard from './components/detail/CommandCenterCard.vue'
 import InstanceFilesCard from './components/detail/InstanceFilesCard.vue'
 import InstanceMigrationCard from './components/detail/InstanceMigrationCard.vue'
 import InstanceControlCard from './components/detail/InstanceControlCard.vue'
@@ -81,7 +80,12 @@ function changeTab(tab: InstanceDetailTab) {
   void router.replace({ query: { ...route.query, tab } })
 }
 watch([() => route.query.tab, availableTabs, instance], () => {
-  if (instance.value && ownsCurrentPage() && route.query.tab !== activeTab.value) changeTab(activeTab.value)
+  if (!instance.value || !ownsCurrentPage()) return
+  if (route.query.tab === 'commands' && hasPermission('instance.console:read')) {
+    void router.replace(routeToInstanceConsole(instance.value.id))
+    return
+  }
+  if (route.query.tab !== activeTab.value) changeTab(activeTab.value)
 })
 
 /**
@@ -378,8 +382,8 @@ async function loadDetail(options?: { silent?: boolean }) {
       onlinePlayersLoading.value = false
     }
 
-    // 常规「概览」拥有 room:read 时无需等待 connect-info，推迟到切换到「游戏指令」页签时按需拉取
-    if (plan.connectInfo && (!plan.cluster || activeTab.value === 'commands')) {
+    // 常规「概览」拥有 room:read 时无需等待 connect-info
+    if (plan.connectInfo && !plan.cluster) {
       sectionTasks.push(loadConnectInfo(targetId, { silent }))
     }
 
@@ -506,16 +510,6 @@ watch(instanceId, (nextId) => {
   onlinePlayersLoading.value = false
   connectInfoLoading.value = false
   void loadDetail()
-})
-
-watch(activeTab, (tab) => {
-  if (tab !== 'commands' || !ownsCurrentPage() || !instance.value || connectInfo.value) {
-    return
-  }
-  const plan = planInstanceDetailRequests(hasPermission, appAccountStore.isGuestRole)
-  if (plan.connectInfo && instanceSupportsDstRoom(instance.value)) {
-    void loadConnectInfo(instance.value.id, { silent: true })
-  }
 })
 
 watch(
@@ -688,9 +682,6 @@ onBeforeUnmount(() => {
             />
             <dl class="text-xs text-muted-foreground"><dt class="inline">实例 ID：</dt><dd class="inline break-all font-mono">{{ instance.id }}</dd></dl>
           </div>
-        </NTabPane>
-        <NTabPane v-if="availableTabs.includes('commands')" name="commands" tab="游戏指令" display-directive="show:lazy" :tab-props="keyboardTabProps(activeTab === 'commands')">
-          <CommandCenterCard :instance="instance" :connect-info="connectInfo" @refreshed="() => loadDetail({ silent: true })" />
         </NTabPane>
         <NTabPane v-if="availableTabs.includes('files')" name="files" tab="文件管理" display-directive="show:lazy" :tab-props="keyboardTabProps(activeTab === 'files')">
           <InstanceFilesCard :instance-id="instance.id" />

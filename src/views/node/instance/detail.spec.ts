@@ -116,7 +116,6 @@ function mountKeepAliveDetail() {
       stubs: {
         FaPageMain: { template: '<div><slot name="title" /><slot /></div>' },
         FaIcon: true,
-        CommandCenterCard: true,
         InstanceFilesCard: true,
         InstanceMigrationCard: true,
         InstanceControlCard: {

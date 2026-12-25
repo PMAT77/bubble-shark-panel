@@ -4,6 +4,42 @@ import { sanitizeSteamcmdLogLine, STEAMCMD_TIMEOUT_MARKER } from './steamcmd-err
 export const STEAMCMD_BOOTSTRAP_TIMEOUT_MS = 60 * 60 * 1000
 export type SteamcmdTimeoutPhase = 'bootstrap' | 'task'
 
+const STEAMCMD_TASK_STARTED_PATTERN = /^Steam Console Client\b|^Loading Steam API\b|^Connecting anonymously\b|^Logging in\b|^Downloading item\s+\d+\b|^Success\.\s+Downloaded item\b/i
+
+const STEAMCMD_BOOTSTRAP_PATTERN = new RegExp([
+  // 英文（Valve steambootstrapper_english.txt 及 SteamCMD 运行时输出）
+  'Checking for (?:available updates|update on startup)',
+  'Preparing to update\\b',
+  'Downloading update\\b',
+  'Verifying installation\\b',
+  'Installing update\\b',
+  'Extracting package\\b',
+  'Unpacking.*update',
+  'Updating Steam\\b',
+  'Update complete,\\s*launching\\b',
+  'Restarting SteamCMD\\b',
+  // 简体中文（Valve steambootstrapper_schinese.txt）
+  '正在检查可用更新',
+  '正在准备更新',
+  '正在下载更新',
+  '正在验证安装',
+  '正在安装更新',
+  '正在展开安装包',
+  '正在解压(?:缩)?(?:安装)?包',
+  '正在更新\\s*Steam',
+  '更新完成[，,]\\s*正在启动',
+  '正在重新启动\\s*SteamCMD',
+  // 繁体中文（Valve steambootstrapper_tchinese.txt）
+  '正在檢查可用更新',
+  '正在準備更新',
+  '正在下載更新',
+  '正在確認安裝',
+  '正在安裝更新',
+  '正在解壓縮套件',
+  '更新完成[，,]\\s*正在啟動',
+  '正在重新啟動\\s*SteamCMD',
+].join('|'), 'i')
+
 /** Only explicit updater output grants a bootstrap budget; unrelated output keeps the task deadline. */
 export class SteamcmdTimeout {
   private readonly startedAt = Date.now()
@@ -27,14 +63,14 @@ export class SteamcmdTimeout {
     if (this.stopped || this.expiredPhase || this.taskStarted) return
     const line = sanitizeSteamcmdLogLine(raw).trim()
     if (line.startsWith('[SteamCMD 诊断]')) return
-    if (/^Steam Console Client\b|^Loading Steam API\b|^Connecting anonymously\b|^Logging in\b|^Downloading item\s+\d+\b|^Success\.\s+Downloaded item\b/i.test(line)) {
+    if (STEAMCMD_TASK_STARTED_PATTERN.test(line)) {
       this.taskStarted = true
       if (this.phase === 'bootstrap') {
         this.phase = 'task'
         this.arm(Date.now() + this.taskTimeoutMs)
       }
     }
-    else if (this.phase !== 'bootstrap' && /Checking for (?:available updates|update on startup)|Downloading update\b|Verifying installation\b|Installing update\b|Extracting package\b|Unpacking.*update|Restarting SteamCMD\b/i.test(line)) {
+    else if (this.phase !== 'bootstrap' && STEAMCMD_BOOTSTRAP_PATTERN.test(line)) {
       this.phase = 'bootstrap'
       // Repeated progress and SteamCMD self-restarts cannot extend this absolute deadline.
       this.arm(this.startedAt + this.bootstrapTimeoutMs)

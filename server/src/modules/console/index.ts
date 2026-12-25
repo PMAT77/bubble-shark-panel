@@ -1,7 +1,10 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import type { ApiErrorResponse, ApiSuccessResponse } from '../../../../shared/contracts/api'
 import type {
+  ConsoleExecuteResponseDto,
+  ConsoleExecuteWorldResultDto,
   ConsoleLogHistoryDto,
   InstanceConnectInfoDto,
   InstanceConsoleLogsPayload,
@@ -10,11 +13,20 @@ import type {
 } from '../../../../shared/contracts/console'
 import {
   consoleCommandBodySchema,
+  consoleExecuteBodySchema,
   consoleInstanceQuerySchema,
   consoleLogsQuerySchema,
   consoleStreamQuerySchema,
   consoleStreamTicketRequestSchema,
 } from '../../../../shared/contracts/console'
+import {
+  buildWrappedLuaCommand,
+  formatCommandSuccessMessage,
+  isInternalConsoleProtocolLine,
+  parseCommandReceiptLine,
+  shouldBypassCommandWrapper,
+  translateDstLuaError,
+} from './command-executor'
 import type { ConsoleLogLine } from '../../shared/instance-runtime/console-log-store'
 import type { DbGameInstance } from '../../shared/db/index'
 import { getGameInstanceById } from '../../shared/db/index'
@@ -61,13 +73,154 @@ async function resolveLocalInstance(
 }
 
 function filterConsoleLines(lines: ConsoleLogLine[], filter: InstanceConsoleLogFilter): ConsoleLogLine[] {
+  const visible = lines.filter(line => !isInternalConsoleProtocolLine(line.text))
   if (filter === 'all') {
-    return lines
+    return visible
   }
   if (filter === 'game') {
-    return lines.filter(line => line.stream === 'stdout' || line.stream === 'stderr')
+    return visible.filter(line => line.stream === 'stdout' || line.stream === 'stderr')
   }
-  return lines.filter(line => line.stream === 'system')
+  return visible.filter(line => line.stream === 'system')
+}
+
+interface ExecuteTargetWorld {
+  worldId: string
+  worldName: string
+  shard: 'master' | 'caves' | null
+}
+
+function defaultWorldName(worldId: string): string {
+  if (worldId === 'master') return '地上'
+  if (worldId === 'caves') return '洞穴'
+  return worldId
+}
+
+function toLegacyShard(worldId: string): 'master' | 'caves' | null {
+  if (worldId === 'master' || worldId === 'caves') return worldId
+  return null
+}
+
+async function executeCommandOnWorld(
+  instanceId: string,
+  command: string,
+  target: ExecuteTargetWorld,
+  wrapped: boolean,
+  timeoutMs: number,
+): Promise<ConsoleExecuteWorldResultDto> {
+  const startedAt = Date.now()
+  instanceConsoleLogStore.appendSystem(instanceId, `> ${command}`, target.shard, target.worldId)
+
+  if (!wrapped) {
+    const sent = await sendInstanceContainerCommand(instanceId, command, target.worldId, { silent: true })
+    const durationMs = Math.max(0, Date.now() - startedAt)
+    if (!sent.ok) {
+      return {
+        worldId: target.worldId,
+        worldName: target.worldName,
+        status: 'error',
+        output: '',
+        rawError: sent.message ?? '命令发送失败',
+        friendlyMessage: sent.message ?? '命令发送失败',
+        durationMs,
+      }
+    }
+    return {
+      worldId: target.worldId,
+      worldName: target.worldName,
+      status: 'sent',
+      output: '',
+      rawError: null,
+      friendlyMessage: '命令已发送（该命令会触发世界重载或停服，请留意世界状态）',
+      durationMs,
+    }
+  }
+
+  const token = randomUUID()
+  return await new Promise<ConsoleExecuteWorldResultDto>((resolve) => {
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const unsubscribe = instanceConsoleLogStore.subscribe(instanceId, (line) => {
+      if (settled || line.stream !== 'stdout') return
+      if ((line.worldId ?? line.shard) !== target.worldId) return
+      const receipt = parseCommandReceiptLine(line.text, token)
+      if (!receipt) return
+      settled = true
+      if (timer) clearTimeout(timer)
+      unsubscribe()
+      const durationMs = Math.max(0, Date.now() - startedAt)
+      if (receipt.status === 'ok') {
+        resolve({
+          worldId: target.worldId,
+          worldName: target.worldName,
+          status: 'ok',
+          output: receipt.payload,
+          rawError: null,
+          friendlyMessage: formatCommandSuccessMessage(receipt.payload),
+          durationMs,
+        })
+      }
+      else {
+        resolve({
+          worldId: target.worldId,
+          worldName: target.worldName,
+          status: 'error',
+          output: '',
+          rawError: receipt.payload,
+          friendlyMessage: translateDstLuaError(receipt.payload),
+          durationMs,
+        })
+      }
+    })
+
+    timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      unsubscribe()
+      resolve({
+        worldId: target.worldId,
+        worldName: target.worldName,
+        status: 'timeout',
+        output: '',
+        rawError: null,
+        friendlyMessage: '命令已发送，暂未收到游戏回执（可能耗时较长或无输出）',
+        durationMs: Math.max(0, Date.now() - startedAt),
+      })
+    }, timeoutMs)
+
+    const wrappedLua = buildWrappedLuaCommand(command, token)
+    void sendInstanceContainerCommand(instanceId, wrappedLua, target.worldId, { silent: true })
+      .then((sent) => {
+        if (settled || sent.ok) return
+        settled = true
+        if (timer) clearTimeout(timer)
+        unsubscribe()
+        resolve({
+          worldId: target.worldId,
+          worldName: target.worldName,
+          status: 'error',
+          output: '',
+          rawError: sent.message ?? '命令发送失败',
+          friendlyMessage: sent.message ?? '命令发送失败',
+          durationMs: Math.max(0, Date.now() - startedAt),
+        })
+      })
+      .catch((error: unknown) => {
+        if (settled) return
+        settled = true
+        if (timer) clearTimeout(timer)
+        unsubscribe()
+        const msg = error instanceof Error ? error.message : '命令发送失败'
+        resolve({
+          worldId: target.worldId,
+          worldName: target.worldName,
+          status: 'error',
+          output: '',
+          rawError: msg,
+          friendlyMessage: msg,
+          durationMs: Math.max(0, Date.now() - startedAt),
+        })
+      })
+  })
 }
 
 import { registerMaintenanceAnnounceRoutes } from './maintenance-routes'
@@ -240,6 +393,75 @@ export function registerConsoleModule(app: FastifyInstance) {
     return success({ isSuccess: true }, request)
   })
 
+  app.post('/app/instance/console/execute', async (request): Promise<ApiSuccessResponse<ConsoleExecuteResponseDto> | ApiErrorResponse> => {
+    const body = consoleExecuteBodySchema.safeParse(request.body)
+    if (!body.success) {
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
+    }
+    const { instanceId, command, shard, worldId, worldIds, targetAllRunning, timeoutMs } = body.data
+    const authorized = await authorizeInstance(request, instanceId, 'console:command')
+    if (authorized.error) {
+      return authorized.error
+    }
+    const resolved = await resolveLocalInstance(instanceId, request)
+    if (!resolved.ok) {
+      return resolved.error
+    }
+    if (resolved.instance.status !== 'running') {
+      return businessError('实例未运行，无法发送控制台命令', request)
+    }
+    const runtimeReady = await ensureContainerRuntimeReady()
+    if (!runtimeReady.ok) {
+      return businessError(runtimeReady.message ?? '容器运行时未就绪', request)
+    }
+
+    const installPath = resolveInstanceInstallPath(resolved.instance)
+    const consoleWorlds = await queryInstanceWorldRuntime({ ...resolved.instance, installPath }).catch(() => [])
+    const worldById = new Map(consoleWorlds.map(world => [world.id, world]))
+
+    let targets: ExecuteTargetWorld[] = []
+    if (targetAllRunning) {
+      targets = consoleWorlds
+        .filter(world => world.enabled && world.state === 'running')
+        .map(world => ({
+          worldId: world.id,
+          worldName: world.displayName || defaultWorldName(world.id),
+          shard: toLegacyShard(world.id),
+        }))
+      if (targets.length === 0) {
+        return businessError('当前没有运行中的世界，无法发送命令', request)
+      }
+    }
+    else if (worldIds && worldIds.length > 0) {
+      const seen = new Set<string>()
+      for (const id of worldIds) {
+        if (seen.has(id)) continue
+        seen.add(id)
+        const meta = worldById.get(id)
+        targets.push({
+          worldId: id,
+          worldName: meta?.displayName || defaultWorldName(id),
+          shard: toLegacyShard(id),
+        })
+      }
+    }
+    else {
+      const singleId = worldId ?? shard ?? 'master'
+      const meta = worldById.get(singleId)
+      targets = [{
+        worldId: singleId,
+        worldName: meta?.displayName || defaultWorldName(singleId),
+        shard: toLegacyShard(singleId),
+      }]
+    }
+
+    const wrapped = !shouldBypassCommandWrapper(command)
+    const results = await Promise.all(
+      targets.map(target => executeCommandOnWorld(instanceId, command, target, wrapped, timeoutMs)),
+    )
+    return success({ command, wrapped, results }, request)
+  })
+
   app.post('/app/instance/console/stream-ticket', async (request): Promise<ApiSuccessResponse<InstanceConsoleStreamTicketDto> | ApiErrorResponse> => {
     const body = consoleStreamTicketRequestSchema.safeParse(request.body)
     if (!body.success) {
@@ -323,10 +545,14 @@ export function registerConsoleModule(app: FastifyInstance) {
       const write = (event: string, data: unknown) => session.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
       write('ready', { instanceId, running })
       for (const line of instanceConsoleLogStore.listLogs(instanceId)) {
+        if (isInternalConsoleProtocolLine(line.text)) continue
         if (!write('log', line)) break
       }
       if (session.closed) return
-      session.onCleanup(instanceConsoleLogStore.subscribe(instanceId, line => { write('log', line) }))
+      session.onCleanup(instanceConsoleLogStore.subscribe(instanceId, (line) => {
+        if (isInternalConsoleProtocolLine(line.text)) return
+        write('log', line)
+      }))
       const heartbeat = setInterval(() => { session.write(': heartbeat\n\n') }, 15000)
       session.onCleanup(() => clearInterval(heartbeat))
     }

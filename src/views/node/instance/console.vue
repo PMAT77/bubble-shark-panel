@@ -1,27 +1,57 @@
 <script setup lang="ts">
 import { downloadBlob } from '@/utils/downloadBlob'
-import DstEmojiPicker from '@/components/DstEmojiPicker.vue'
-import WorldMaintenancePanel from '@/components/WorldMaintenancePanel.vue'
-import type { DstEmojiItem } from '@/constants/dstEmoji'
-import { createDstEmojiInserter } from '@/utils/dstEmojiInsert'
-import ConsoleConnectCard from './components/ConsoleConnectCard.vue'
+import ConsoleCommandCatalogDrawer from './components/ConsoleCommandCatalogDrawer.vue'
+import ConsoleCommandFeed from './components/ConsoleCommandFeed.vue'
+import ConsoleCommandInputBar from './components/ConsoleCommandInputBar.vue'
 import ConsoleLogHistoryModal from './components/ConsoleLogHistoryModal.vue'
 import ConsoleMaintenanceTab from './components/ConsoleMaintenanceTab.vue'
+import ConsoleTopBar from './components/ConsoleTopBar.vue'
 import { createConsoleRealtime } from './consoleRealtime'
 import { createConsoleLogBuffer } from './consoleLogBuffer'
-import type { InstanceConnectInfo, InstanceConsoleLogFilter, InstanceConsoleLogLine, InstanceItem } from '@/api/modules/instance'
+import type {
+  ConsoleExecuteBody,
+  InstanceConnectInfo,
+  InstanceConsoleLogFilter,
+  InstanceConsoleLogLine,
+  InstanceItem,
+} from '@/api/modules/instance'
 import apiInstance from '@/api/modules/instance'
+import apiPlayer, { type PlayerOnlineEntry } from '@/api/modules/player'
 import { routeToNodeInstance } from '@/navigation/game-routes'
 import { isConsoleRouteName, isDesktopRouteName } from '@/views/desktop/desktop-routes'
 import { copyTextToClipboard } from '@/utils/copyToClipboard'
-import { consoleLogStreamClass, consoleLogWorldLabel, filterConsoleLines, formatConsoleLogLineForCopy, isCommandEcho } from './consoleLogDisplay'
+import {
+  consoleLogStreamClass,
+  consoleLogWorldLabel,
+  filterConsoleLines,
+  formatConsoleLogLineForCopy,
+  isCommandEcho,
+} from './consoleLogDisplay'
+import {
+  ALL_RUNNING_WORLDS_VALUE,
+  CONSOLE_COMMANDS,
+  type ConsoleCommandDef,
+  type ConsoleCommandSubmitPayload,
+  type ConsoleFavoriteCustom,
+  type ConsoleFavoriteItem,
+} from './consoleCommands'
+import {
+  type ConsoleCommandHistoryRecord,
+  addCustomFavorite,
+  clearConsoleHistory,
+  loadConsoleFavorites,
+  loadConsoleHistory,
+  removeFavorite,
+  saveConsoleFavorites,
+  saveConsoleHistory,
+  toggleBuiltinFavorite,
+} from './consoleHistoryStorage'
 import { formatDateTime } from './utils'
 import { getInstanceState, resolveRuntimeReadinessView } from './instanceDisplay'
 import { useInstanceStartup } from './composables/useInstanceStartup'
 import { useAiAssistant } from '@/composables/useAiAssistant'
 import {
   NButton,
-  NInput,
   NRadioButton,
   NRadioGroup,
   NSelect,
@@ -29,17 +59,18 @@ import {
   NSwitch,
   NTabPane,
   NTabs,
-  NTag,
+  useDialog,
 } from 'naive-ui'
 
 defineOptions({
   name: 'NodeInstanceConsole',
 })
 
-type ConsoleTab = 'console' | 'maintenance'
+type ConsoleTab = 'commands' | 'announce' | 'logs'
 
 /** 当前账号的权限判定；按钮级隐藏用，后端仍是唯一的安全边界 */
 const { auth: hasPermission } = useAppAuth()
+const dialog = useDialog()
 const aiAssistant = useAiAssistant()
 
 function openConsoleAiDiagnose() {
@@ -64,27 +95,34 @@ const { syncStartupPolling, stopStartupPolling } = useInstanceStartup(consoleIns
 }, () => { if (ownsCurrentPage()) void loadInstanceMeta() })
 const consoleState = computed(() => consoleInstances.value[0] ? getInstanceState(consoleInstances.value[0]) : null)
 const startupReadiness = computed(() => consoleInstances.value[0] ? resolveRuntimeReadinessView(consoleInstances.value[0]) : null)
+const statusTagTone = computed<'success' | 'warning' | 'error' | 'default'>(() => {
+  if (consoleState.value?.tone === 'warning') return 'warning'
+  if (consoleState.value?.tone === 'error') return 'error'
+  return running.value ? 'success' : 'default'
+})
+const statusLabel = computed(() => consoleState.value?.label ?? (running.value ? '进程运行中' : '未运行'))
+
 const logs = ref<InstanceConsoleLogLine[]>([])
 const connectInfo = ref<InstanceConnectInfo | null>(null)
 const connectInfoLoading = ref(false)
 const running = ref(false)
-const activeTab = ref<ConsoleTab>('console')
+const activeTab = ref<ConsoleTab>(hasPermission('console:command') ? 'commands' : 'logs')
+
 const commandInput = ref('')
-const commandInputRef = ref<InstanceType<typeof NInput> | null>(null)
-const commandInputEmoji = createDstEmojiInserter({
-  getValue: () => commandInput.value,
-  setValue: (next) => {
-    commandInput.value = next
-  },
-  getInputRef: () => commandInputRef.value,
-})
-function handleInsertConsoleCommandEmoji(emoji: DstEmojiItem) {
-  commandInputEmoji.insert(emoji.char)
-}
 const commandShard = ref<string | null>('master')
 let commandTargetInitialized = false
 const commandSending = ref(false)
-const maintenanceBusy = ref(false)
+const quickSaving = ref(false)
+const activeCommandDef = ref<ConsoleCommandDef | null>(null)
+const catalogOpen = ref(false)
+const historyRecords = ref<ConsoleCommandHistoryRecord[]>([])
+const favorites = ref<ConsoleFavoriteItem[]>(loadConsoleFavorites())
+
+const onlinePlayers = ref<PlayerOnlineEntry[]>([])
+const onlinePlayersLoading = ref(false)
+
+const commandInputBarRef = ref<InstanceType<typeof ConsoleCommandInputBar> | null>(null)
+const commandFeedRef = ref<InstanceType<typeof ConsoleCommandFeed> | null>(null)
 const maintenanceTabRef = ref<InstanceType<typeof ConsoleMaintenanceTab> | null>(null)
 const autoScroll = ref(true)
 const logViewportRef = ref<HTMLElement | null>(null)
@@ -110,10 +148,6 @@ const pageTitle = computed(() => instanceName.value
   ? `实例控制台 · ${instanceName.value}`
   : '实例控制台')
 
-/**
- * 日志流推的是全量行（面板消息 + 游戏输出），这里的过滤只作用于展示与复制。
- * 命令回显与它的执行结果因此落在同一视图内，不再需要来回切换页签。
- */
 const logFilter = ref<InstanceConsoleLogFilter>('all')
 const logWorld = ref<string | null>(null)
 
@@ -121,18 +155,52 @@ const displayedLogs = computed(() => filterConsoleLines(logs.value, logFilter.va
 
 const consoleShards = computed(() => connectInfo.value?.consoleShards)
 
-const worldNames = computed(() => Object.fromEntries((connectInfo.value?.consoleWorlds ?? []).map(world => [world.id, world.displayName])))
+const worldNames = computed<Record<string, string>>(() =>
+  Object.fromEntries((connectInfo.value?.consoleWorlds ?? []).map(world => [world.id, world.displayName])),
+)
+
 const commandWorldOptions = computed(() => connectInfo.value?.consoleWorlds?.map(world => ({
-  value: world.id, label: `${world.displayName}${!world.enabled ? '（已停用）' : world.state === 'unknown' ? '（状态未知）' : world.state === 'stopped' ? '（未运行）' : ''}`,
+  value: world.id,
+  label: `${world.displayName}${!world.enabled ? '（已停用）' : world.state === 'unknown' ? '（状态未知）' : world.state === 'stopped' ? '（未运行）' : ''}`,
   disabled: !world.enabled || world.state !== 'running',
 })) ?? [
   { value: 'master', label: '地上', disabled: !consoleShards.value?.masterRunning },
   { value: 'caves', label: '洞穴', disabled: !consoleShards.value?.cavesConfigured || !consoleShards.value?.cavesRunning },
 ])
-const commandTargetAvailable = computed(() => !!connectInfo.value && commandWorldOptions.value.some(world => world.value === commandShard.value && !world.disabled))
-const logWorldOptions = computed(() => commandWorldOptions.value.map(world => ({ value: world.value, label: worldNames.value[world.value] ?? world.label })))
+
+const runningWorldOptions = computed(() => commandWorldOptions.value.filter(world => !world.disabled))
+
+const commandTargetOptions = computed(() => {
+  if (runningWorldOptions.value.length >= 2) {
+    return [
+      { value: ALL_RUNNING_WORLDS_VALUE, label: `全部世界 (${runningWorldOptions.value.length})`, disabled: false },
+      ...commandWorldOptions.value,
+    ]
+  }
+  return commandWorldOptions.value
+})
+
+const commandTargetAvailable = computed(() => {
+  if (!connectInfo.value) return false
+  if (commandShard.value === ALL_RUNNING_WORLDS_VALUE) {
+    return runningWorldOptions.value.length > 0
+  }
+  return commandWorldOptions.value.some(world => world.value === commandShard.value && !world.disabled)
+})
+
+const logWorldOptions = computed(() =>
+  commandWorldOptions.value.map(world => ({ value: world.value, label: worldNames.value[world.value] ?? world.label })),
+)
 
 const emptyLogHint = '暂无日志，启动实例后显示'
+
+function targetLabelForSubmit(targetMode: 'single' | 'all'): string {
+  if (targetMode === 'all') {
+    return `全部世界 (${runningWorldOptions.value.length})`
+  }
+  const id = commandShard.value ?? 'master'
+  return worldNames.value[id] ?? (id === 'caves' ? '洞穴' : '地上')
+}
 
 function scrollToBottom(force = false) {
   if (!force && !autoScroll.value) {
@@ -148,7 +216,7 @@ function scrollToBottom(force = false) {
 
 const logBuffer = createConsoleLogBuffer<InstanceConsoleLogLine>((lines) => {
   logs.value = lines
-  if (activeTab.value === 'console') scrollToBottom()
+  if (activeTab.value === 'logs') scrollToBottom()
 })
 const appendLines = logBuffer.append
 
@@ -157,7 +225,6 @@ async function loadInstanceMeta() {
   const list = res.data as InstanceItem[]
   const target = list.find((item: InstanceItem) => item.id === instanceId.value)
   if (!target) {
-    // 被缓存在别的路由上时保持静默：返回控制台后 onActivated 会重新检测
     if (ownsCurrentPage()) {
       faToast.warning('实例不存在或已删除')
       router.replace(routeToNodeInstance())
@@ -170,34 +237,22 @@ async function loadInstanceMeta() {
 }
 
 async function loadConnectInfo(options?: { silent?: boolean }) {
-  if (!instanceId.value) {
-    return
-  }
-  if (connectInfoRequest) {
-    return connectInfoRequest
-  }
+  if (!instanceId.value) return
+  if (connectInfoRequest) return connectInfoRequest
   const targetInstanceId = instanceId.value
   const request = (async () => {
-    if (!options?.silent) {
-      connectInfoLoading.value = true
-    }
+    if (!options?.silent) connectInfoLoading.value = true
     try {
       const res = await apiInstance.getInstanceConnectInfo(targetInstanceId)
-      if (targetInstanceId !== instanceId.value) {
-        return
-      }
+      if (targetInstanceId !== instanceId.value) return
       connectInfo.value = res.data
       running.value = res.data.running
     }
     catch {
-      if (targetInstanceId === instanceId.value) {
-        connectInfo.value = null
-      }
+      if (targetInstanceId === instanceId.value) connectInfo.value = null
     }
     finally {
-      if (!options?.silent) {
-        connectInfoLoading.value = false
-      }
+      if (!options?.silent) connectInfoLoading.value = false
     }
   })()
   connectInfoRequest = request
@@ -205,28 +260,37 @@ async function loadConnectInfo(options?: { silent?: boolean }) {
     await request
   }
   finally {
-    if (connectInfoRequest === request) {
-      connectInfoRequest = null
-    }
+    if (connectInfoRequest === request) connectInfoRequest = null
+  }
+}
+
+async function refreshOnlinePlayers() {
+  if (!hasPermission('player:read') || !running.value || !instanceId.value || onlinePlayersLoading.value) {
+    return
+  }
+  const targetId = instanceId.value
+  onlinePlayersLoading.value = true
+  try {
+    const res = await apiPlayer.getOnlinePlayers(targetId)
+    if (targetId !== instanceId.value) return
+    onlinePlayers.value = res.data.players ?? []
+  }
+  catch {
+    // 玩家查询失败不阻塞控制台正常发指令
+  }
+  finally {
+    onlinePlayersLoading.value = false
   }
 }
 
 async function refreshLogs() {
-  if (!instanceId.value) {
-    return
-  }
-  if (logsRefreshRequest) {
-    return logsRefreshRequest
-  }
+  if (!instanceId.value) return
+  if (logsRefreshRequest) return logsRefreshRequest
   const targetInstanceId = instanceId.value
   const request = (async () => {
     const lastId = logs.value.at(-1)?.id ?? 0
-    // 固定拉全量：afterId 取的是本地最大 id，若按页签只拉某一类流，
-    // 另一类行会被这个 id 永久跳过（实时流断开时表现为丢日志）。
     const res = await apiInstance.getInstanceConsoleLogs(targetInstanceId, lastId, 'all')
-    if (targetInstanceId !== instanceId.value) {
-      return
-    }
+    if (targetInstanceId !== instanceId.value) return
     running.value = res.data.running
     appendLines(res.data.lines)
   })()
@@ -235,9 +299,7 @@ async function refreshLogs() {
     await request
   }
   finally {
-    if (logsRefreshRequest === request) {
-      logsRefreshRequest = null
-    }
+    if (logsRefreshRequest === request) logsRefreshRequest = null
   }
 }
 
@@ -269,36 +331,35 @@ function resetInstanceRuntimeState() {
   commandInput.value = ''
   commandShard.value = 'master'
   commandTargetInitialized = false
+  activeCommandDef.value = null
+  onlinePlayers.value = []
   logWorld.value = null
+  historyRecords.value = loadConsoleHistory(instanceId.value)
 }
 
 async function initInstanceConsole() {
   if (!instanceId.value) {
-    if (ownsCurrentPage()) {
-      goBack()
-    }
+    if (ownsCurrentPage()) goBack()
     return
   }
+  historyRecords.value = loadConsoleHistory(instanceId.value)
+  favorites.value = loadConsoleFavorites()
   await loadInstanceMeta()
-  if (!ownsCurrentPage()) {
-    return
-  }
+  if (!ownsCurrentPage()) return
   await loadConnectInfo()
   await maintenanceTabRef.value?.load()
   await refreshLogs()
+  if (running.value && hasPermission('player:read')) {
+    void refreshOnlinePlayers()
+  }
 }
 
 async function activateConsole() {
-  if (realtime.active || initializing || !instanceId.value) {
-    return
-  }
+  if (realtime.active || initializing || !instanceId.value) return
   initializing = true
   try {
     await initInstanceConsole()
-    // 初始化期间用户可能已离开控制台：此时不要再建连与开轮询
-    if (!ownsCurrentPage()) {
-      return
-    }
+    if (!ownsCurrentPage()) return
     realtime.start()
   }
   finally {
@@ -306,37 +367,224 @@ async function activateConsole() {
   }
 }
 
-async function sendCommand(command?: string) {
-  const text = (command ?? commandInput.value).trim()
-  if (!text || commandSending.value || !commandTargetAvailable.value || !commandShard.value) {
-    return
+function upsertHistoryRecord(record: ConsoleCommandHistoryRecord) {
+  const idx = historyRecords.value.findIndex(item => item.id === record.id)
+  if (idx >= 0) {
+    const next = [...historyRecords.value]
+    next[idx] = record
+    historyRecords.value = next
   }
+  else {
+    historyRecords.value = [...historyRecords.value, record].slice(-50)
+  }
+  if (!record.pending) {
+    saveConsoleHistory(instanceId.value, historyRecords.value)
+  }
+}
+
+async function handleCommandSubmit(payload: ConsoleCommandSubmitPayload, options?: { keepInput?: boolean }) {
+  if (!hasPermission('console:command') || commandSending.value || !running.value) return
+  const text = payload.command.trim()
+  if (!text) return
+  if (payload.targetMode === 'single' && !commandTargetAvailable.value) return
+  if (payload.targetMode === 'all' && runningWorldOptions.value.length === 0) return
+
+  const recordId = `cmd-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+  const targetLabel = targetLabelForSubmit(payload.targetMode)
+  const pendingRecord: ConsoleCommandHistoryRecord = {
+    id: recordId,
+    at: new Date().toISOString(),
+    title: payload.title,
+    command: text,
+    ...(payload.commandId ? { commandId: payload.commandId } : {}),
+    targetLabel,
+    pending: true,
+    results: [],
+  }
+  activeTab.value = 'commands'
+  upsertHistoryRecord(pendingRecord)
   commandSending.value = true
+
   try {
-    if (connectInfo.value?.consoleWorlds) {
-      await apiInstance.sendInstanceWorldConsoleCommand(instanceId.value, text, commandShard.value)
+    let requestBody: ConsoleExecuteBody
+    if (payload.targetMode === 'all') {
+      requestBody = {
+        instanceId: instanceId.value,
+        command: text,
+        targetAllRunning: true,
+      }
     }
-    else if (commandShard.value === 'master' || commandShard.value === 'caves') {
-      await apiInstance.sendInstanceConsoleCommand(instanceId.value, text, commandShard.value)
+    else if (connectInfo.value?.consoleWorlds) {
+      requestBody = {
+        instanceId: instanceId.value,
+        command: text,
+        worldId: commandShard.value ?? 'master',
+      }
     }
-    else return
-    if (!command) {
+    else {
+      requestBody = {
+        instanceId: instanceId.value,
+        command: text,
+        shard: commandShard.value === 'caves' ? 'caves' : 'master',
+      }
+    }
+
+    const res = await apiInstance.executeInstanceConsoleCommand(requestBody)
+    upsertHistoryRecord({
+      ...pendingRecord,
+      pending: false,
+      results: res.data.results,
+    })
+    if (!options?.keepInput) {
       commandInput.value = ''
     }
-    faToast.success('命令已发送')
+  }
+  catch (error) {
+    const message = error instanceof Error ? error.message : '命令发送失败，请稍后重试'
+    upsertHistoryRecord({
+      ...pendingRecord,
+      pending: false,
+      results: [{
+        worldId: payload.targetMode === 'all' ? 'all' : (commandShard.value ?? 'master'),
+        worldName: targetLabel,
+        status: 'error',
+        output: '',
+        rawError: message,
+        friendlyMessage: message,
+        durationMs: 0,
+      }],
+    })
   }
   finally {
     commandSending.value = false
   }
 }
 
+async function handleQuickSave() {
+  if (!hasPermission('console:command') || !running.value || quickSaving.value) return
+  const saveDef = CONSOLE_COMMANDS.find(cmd => cmd.id === 'world-save')
+  if (!saveDef) return
+  quickSaving.value = true
+  try {
+    await handleCommandSubmit(
+      {
+        command: saveDef.buildLua({}),
+        title: saveDef.name,
+        commandId: saveDef.id,
+        targetMode: runningWorldOptions.value.length >= 2 ? 'all' : 'single',
+      },
+      { keepInput: true },
+    )
+  }
+  finally {
+    quickSaving.value = false
+  }
+}
+
+function handleClearHistory() {
+  dialog.warning({
+    title: '清空本机执行记录',
+    content: '只清空当前浏览器保存的命令执行记录，不影响游戏存档与原始日志。',
+    positiveText: '清空',
+    negativeText: '取消',
+    onPositiveClick: () => {
+      clearConsoleHistory(instanceId.value)
+      historyRecords.value = []
+      faToast.success('执行记录已清空')
+    },
+  })
+}
+
+function handleRefillFromHistory(record: ConsoleCommandHistoryRecord) {
+  activeCommandDef.value = null
+  commandInput.value = record.command
+  commandInputBarRef.value?.focusInput()
+}
+
+function handleRerunFromHistory(record: ConsoleCommandHistoryRecord) {
+  if (!hasPermission('console:command') || !running.value) return
+  const targetMode = runningWorldOptions.value.length >= 2 && record.targetLabel.startsWith('全部世界')
+    ? 'all'
+    : 'single'
+  void handleCommandSubmit(
+    {
+      command: record.command,
+      title: record.title,
+      ...(record.commandId ? { commandId: record.commandId } : {}),
+      targetMode,
+    },
+    { keepInput: true },
+  )
+}
+
+function handleFavoriteRecord(record: ConsoleCommandHistoryRecord) {
+  if (record.commandId) {
+    favorites.value = toggleBuiltinFavorite(favorites.value, record.commandId)
+    saveConsoleFavorites(favorites.value)
+    const exists = favorites.value.some(f => f.kind === 'builtin' && f.commandId === record.commandId)
+    faToast.success(exists ? '已收藏到我的常用' : '已取消收藏')
+    return
+  }
+  const existingCustom = favorites.value.find(f => f.kind === 'custom' && f.command === record.command)
+  if (existingCustom) {
+    favorites.value = removeFavorite(favorites.value, existingCustom.id)
+    saveConsoleFavorites(favorites.value)
+    faToast.success('已从我的常用移除')
+    return
+  }
+  favorites.value = addCustomFavorite(favorites.value, {
+    name: record.title,
+    command: record.command,
+  })
+  saveConsoleFavorites(favorites.value)
+  faToast.success('已收藏到我的常用')
+}
+
+function handleUseBuiltinFromCatalog(def: ConsoleCommandDef) {
+  catalogOpen.value = false
+  activeTab.value = 'commands'
+  commandInputBarRef.value?.applyCommandDef(def)
+}
+
+function handleUseCustomFromCatalog(fav: ConsoleFavoriteCustom) {
+  catalogOpen.value = false
+  activeTab.value = 'commands'
+  activeCommandDef.value = null
+  commandInput.value = fav.command
+  commandInputBarRef.value?.focusInput()
+}
+
+function handleToggleBuiltinFavorite(commandId: string) {
+  favorites.value = toggleBuiltinFavorite(favorites.value, commandId)
+  saveConsoleFavorites(favorites.value)
+}
+
+function handleAddCustomFavorite(payload: { name: string, command: string, description: string }) {
+  favorites.value = addCustomFavorite(favorites.value, payload)
+  saveConsoleFavorites(favorites.value)
+}
+
+function handleRemoveFavorite(id: string) {
+  favorites.value = removeFavorite(favorites.value, id)
+  saveConsoleFavorites(favorites.value)
+}
+
+function handleAutoSelectWorld(worldId: string) {
+  if (commandShard.value === worldId) return
+  const matched = commandWorldOptions.value.find(option => option.value === worldId && !option.disabled)
+  if (matched) {
+    commandShard.value = worldId
+    faToast.info(`已自动切换目标世界为「${worldNames.value[worldId] ?? (worldId === 'caves' ? '洞穴' : '地上')}」`)
+  }
+}
+
 async function clearLogs() {
+  if (!hasPermission('console:clear')) return
   await apiInstance.clearInstanceConsoleLogs(instanceId.value)
   logBuffer.clear()
 }
 
 async function copyLogs() {
-  // 复制当前可见内容：所见即所得，过滤档位不同则复制结果不同
   const source = displayedLogs.value
   const text = source.map(line => formatConsoleLogLineForCopy(line, worldNames.value)).join('\n')
   if (!text) {
@@ -357,11 +605,8 @@ const logHistoryAvailable = ref(false)
 const logHistoryContent = ref('')
 const logDownloading = ref(false)
 
-/** 历史日志：内存里只有最近 2000 行，落盘文件能翻到面板重启之前的记录 */
 async function openLogHistory() {
-  if (!instanceId.value) {
-    return
-  }
+  if (!instanceId.value) return
   logHistoryVisible.value = true
   logHistoryLoading.value = true
   try {
@@ -380,9 +625,7 @@ async function openLogHistory() {
 }
 
 async function downloadLogs() {
-  if (!instanceId.value || logDownloading.value) {
-    return
-  }
+  if (!instanceId.value || logDownloading.value) return
   logDownloading.value = true
   try {
     const { data } = await apiInstance.downloadInstanceConsoleLog(instanceId.value)
@@ -406,19 +649,26 @@ watch(commandWorldOptions, (worlds) => {
     commandShard.value = connectInfo.value.consoleWorlds?.find(world => world.role === 'master')?.id ?? 'master'
     commandTargetInitialized = true
   }
-  else if (!worlds.some(world => world.value === commandShard.value)) commandShard.value = null
+  else if (
+    commandShard.value !== ALL_RUNNING_WORLDS_VALUE
+    && !worlds.some(world => world.value === commandShard.value)
+  ) {
+    commandShard.value = null
+  }
 })
 
 watch(activeTab, (tab) => {
-  if (tab === 'console') {
+  if (tab === 'logs') {
     scrollToBottom()
   }
-  else if (tab === 'maintenance') {
+  else if (tab === 'announce') {
     void maintenanceTabRef.value?.load()
+  }
+  else if (tab === 'commands') {
+    commandFeedRef.value?.scrollToBottom()
   }
 })
 
-// 切换过滤档位后视图内容整体变化，同样贴到底部看最新几行
 watch([logFilter, logWorld], () => {
   scrollToBottom()
 })
@@ -426,16 +676,14 @@ watch([logFilter, logWorld], () => {
 watch(running, (value) => {
   if (value) {
     void loadConnectInfo()
+    if (hasPermission('player:read')) {
+      void refreshOnlinePlayers()
+    }
   }
 })
 
 watch(instanceId, async (nextId, prevId) => {
-  if (!ownsCurrentPage()) {
-    return
-  }
-  if (!nextId || nextId === prevId) {
-    return
-  }
+  if (!ownsCurrentPage() || !nextId || nextId === prevId) return
   stopRealtimeJobs()
   resetInstanceRuntimeState()
   await activateConsole()
@@ -447,6 +695,8 @@ watch(() => route.name, (name) => {
 
 function activate() {
   pageActive = true
+  historyRecords.value = loadConsoleHistory(instanceId.value)
+  favorites.value = loadConsoleFavorites()
   void activateConsole()
 }
 
@@ -464,44 +714,82 @@ onBeforeUnmount(deactivate)
 <template>
   <FaPageMain :title="isDesktopEmbedded ? '' : pageTitle" :class="{ '!m-0': isDesktopEmbedded }">
     <div class="space-y-4">
-      <div class="flex flex-wrap gap-2 items-center justify-between">
-        <NSpace size="small">
-          <NTag :type="consoleState?.tone === 'warning' ? 'warning' : consoleState?.tone === 'error' ? 'error' : running ? 'success' : 'default'" size="small">
-            {{ consoleState?.label ?? (running ? '进程运行中' : '未运行') }}
-          </NTag>
-          <span v-if="startupReadiness" class="text-xs text-muted-foreground">{{ startupReadiness.label }}</span>
-        </NSpace>
-        <NSpace size="small">
-          <NButton
-            v-if="hasPermission('ai:diagnose')"
-            size="small"
-            secondary
-            type="warning"
-            @click="openConsoleAiDiagnose"
-          >
-            <template #icon>
-              <FaIcon name="ri:sparkling-2-line" class="size-3.5" />
-            </template>
-            AI 诊断
-          </NButton>
-          <NButton v-if="!isDesktopEmbedded" size="small" @click="goBack">
-            返回实例列表
-          </NButton>
-        </NSpace>
-      </div>
-
-      <ConsoleConnectCard :connect-info="connectInfo" :loading="connectInfoLoading" />
+      <ConsoleTopBar
+        :instance-id="instanceId"
+        :running="running"
+        :is-desktop-embedded="isDesktopEmbedded"
+        :status-label="statusLabel"
+        :status-tone="statusTagTone"
+        :readiness-label="startupReadiness?.label ?? null"
+        :connect-info="connectInfo"
+        :connect-info-loading="connectInfoLoading"
+        :quick-saving="quickSaving"
+        @quick-save="handleQuickSave"
+        @ai-diagnose="openConsoleAiDiagnose"
+        @go-back="goBack"
+      />
 
       <NTabs v-model:value="activeTab" type="line" animated>
-        <NTabPane display-directive="show" name="console" tab="控制台">
-          <div class="flex flex-wrap gap-2 items-center mt-3 mb-2">
+        <NTabPane display-directive="show" name="commands" tab="命令交互">
+          <div class="mt-3 space-y-3">
+            <ConsoleCommandFeed
+              ref="commandFeedRef"
+              :records="historyRecords"
+              :running="running"
+              :favorites="favorites"
+              @clear="handleClearHistory"
+              @refill="handleRefillFromHistory"
+              @rerun="handleRerunFromHistory"
+              @favorite-record="handleFavoriteRecord"
+            />
+            <ConsoleCommandInputBar
+              ref="commandInputBarRef"
+              v-model:target-value="commandShard"
+              v-model:draft-input="commandInput"
+              v-model:active-command-def="activeCommandDef"
+              :running="running"
+              :sending="commandSending"
+              :target-options="commandTargetOptions"
+              :target-available="commandTargetAvailable"
+              :favorites="favorites"
+              :online-players="onlinePlayers"
+              :online-players-loading="onlinePlayersLoading"
+              :world-names="worldNames"
+              @submit="handleCommandSubmit"
+              @open-catalog="catalogOpen = true"
+              @refresh-players="refreshOnlinePlayers"
+              @auto-select-world="handleAutoSelectWorld"
+            />
+          </div>
+        </NTabPane>
+
+        <NTabPane display-directive="show" name="announce" tab="世界公告">
+          <div class="mt-3">
+            <ConsoleMaintenanceTab
+              ref="maintenanceTabRef"
+              :instance-id="instanceId"
+              :running="running"
+              @pushed="refreshLogs"
+            />
+          </div>
+        </NTabPane>
+
+        <NTabPane display-directive="show" name="logs" tab="原始日志">
+          <div class="mt-3 mb-2 flex flex-wrap items-center gap-2">
             <span class="text-xs text-muted-foreground">显示：</span>
             <NRadioGroup v-model:value="logFilter" size="small">
               <NRadioButton value="all" label="全部" />
               <NRadioButton value="panel" label="面板消息" />
               <NRadioButton value="game" label="游戏输出" />
             </NRadioGroup>
-            <NSelect v-model:value="logWorld" :options="logWorldOptions" clearable aria-label="日志世界" placeholder="全部世界" class="min-w-0 w-48 max-w-full" />
+            <NSelect
+              v-model:value="logWorld"
+              :options="logWorldOptions"
+              clearable
+              aria-label="日志世界"
+              placeholder="全部世界"
+              class="min-w-0 w-48 max-w-full"
+            />
           </div>
           <div class="relative">
             <div
@@ -525,11 +813,17 @@ onBeforeUnmount(deactivate)
                 <span :class="consoleLogStreamClass(line)">{{ line.text }}</span>
               </div>
             </div>
-            <NButton v-if="displayedLogs.length" type="primary" size="small" class="absolute bottom-3 right-3" @click="scrollToBottom(true)">
+            <NButton
+              v-if="displayedLogs.length"
+              type="primary"
+              size="small"
+              class="absolute bottom-3 right-3"
+              @click="scrollToBottom(true)"
+            >
               回到底部
             </NButton>
           </div>
-          <div class="flex flex-wrap gap-2 items-center mt-3">
+          <div class="mt-3 flex flex-wrap items-center gap-2">
             <NButton v-if="hasPermission('console:clear')" size="small" @click="clearLogs">
               清空日志
             </NButton>
@@ -547,57 +841,6 @@ onBeforeUnmount(deactivate)
               <span class="text-xs text-muted-foreground">自动滚动</span>
             </NSpace>
           </div>
-
-          <div class="mt-6 pt-4 border-t border-border">
-            <p class="text-xs text-muted-foreground mb-3">
-              命令的执行结果会显示在上方日志中。
-            </p>
-            <WorldMaintenancePanel :instance-id="instanceId" :instance-name="instanceName" :running="running" class="mb-5" @busy="maintenanceBusy = $event" @refreshed="loadInstanceMeta" />
-            <div class="flex flex-wrap gap-2 items-center mb-3">
-              <span class="text-xs text-muted-foreground">命令发送到：</span>
-              <NSelect v-model:value="commandShard" :options="commandWorldOptions" aria-label="命令目标世界" placeholder="选择世界" class="min-w-0 w-60 max-w-full" />
-            </div>
-            <p class="text-sm text-muted-foreground mb-4 leading-relaxed">
-              修改玩家属性、生成物品时，请选择玩家所在的世界。
-            </p>
-            <form class="flex gap-2 items-center" @submit.prevent="sendCommand()">
-              <NInput
-                ref="commandInputRef"
-                v-model:value="commandInput"
-                :input-props="{ 'aria-label': '游戏控制台命令' }"
-                class="flex-1 font-mono dst-emoji-mono"
-                placeholder="例如 c_save() 或 TheNet:Announce('hello')"
-                :disabled="!running || !commandTargetAvailable || commandSending || maintenanceBusy"
-              />
-              <DstEmojiPicker
-                v-if="hasPermission('console:command')"
-                size="medium"
-                trigger-label="向控制台命令插入饥荒表情"
-                :disabled="!running || !commandTargetAvailable || commandSending || maintenanceBusy"
-                @open="commandInputEmoji.captureSelection()"
-                @close="commandInputEmoji.clearSelection()"
-                @select="handleInsertConsoleCommandEmoji"
-              />
-              <NButton
-                v-if="hasPermission('console:command')"
-                attr-type="submit"
-                type="primary"
-                :loading="commandSending"
-                :disabled="!running || !commandTargetAvailable || commandSending || maintenanceBusy"
-              >
-                发送
-              </NButton>
-            </form>
-          </div>
-        </NTabPane>
-
-        <NTabPane display-directive="show" name="maintenance" tab="维护公告">
-          <ConsoleMaintenanceTab
-            ref="maintenanceTabRef"
-            :instance-id="instanceId"
-            :running="running"
-            @pushed="refreshLogs"
-          />
         </NTabPane>
       </NTabs>
 
@@ -605,6 +848,17 @@ onBeforeUnmount(deactivate)
         实例 ID：{{ instanceId }}
       </p>
     </div>
+
+    <ConsoleCommandCatalogDrawer
+      v-model:show="catalogOpen"
+      :running="running"
+      :favorites="favorites"
+      @use-builtin="handleUseBuiltinFromCatalog"
+      @use-custom="handleUseCustomFromCatalog"
+      @toggle-builtin-favorite="handleToggleBuiltinFavorite"
+      @add-custom-favorite="handleAddCustomFavorite"
+      @remove-favorite="handleRemoveFavorite"
+    />
 
     <ConsoleLogHistoryModal
       v-model:show="logHistoryVisible"

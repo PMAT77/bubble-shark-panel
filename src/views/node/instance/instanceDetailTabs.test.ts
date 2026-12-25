@@ -8,10 +8,10 @@ it('详情页签按权限和游戏能力开放，无权或无效直达回退概�
   assert.deepEqual(readOnly, ['overview'])
   assert.equal(resolveInstanceDetailTab('files', readOnly), 'overview')
   const all = availableInstanceDetailTabs(() => true, true)
-  assert.deepEqual(all, ['overview', 'commands', 'files', 'migration'])
+  assert.deepEqual(all, ['overview', 'files', 'migration'])
   for (const tab of all) assert.equal(resolveInstanceDetailTab(tab, all), tab)
-  for (const value of [undefined, 'invalid', ['files']]) assert.equal(resolveInstanceDetailTab(value, all), 'overview')
-  assert.deepEqual(availableInstanceDetailTabs(() => true, false), ['overview', 'commands', 'files'])
+  for (const value of [undefined, 'invalid', 'commands', ['files']]) assert.equal(resolveInstanceDetailTab(value, all), 'overview')
+  assert.deepEqual(availableInstanceDetailTabs(() => true, false), ['overview', 'files'])
   assert.deepEqual(availableInstanceDetailTabs(permission => permission === 'file:read', true), ['overview', 'files'])
 })
 

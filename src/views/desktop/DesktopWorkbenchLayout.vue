@@ -135,7 +135,7 @@ const worldTabs = computed(() => {
     { key: 'mods', label: '模组', visible: hasPermission('mod:read') },
     { key: 'players', label: '玩家', visible: hasPermission('player:read') },
     { key: 'console', label: '实时控制台', visible: hasPermission('instance.console:read') },
-    { key: 'backups', label: '备份与定时', visible: hasPermission('backup:read') || hasPermission('schedule:read') },
+    { key: 'backups', label: '备份与定时', visible: hasPermission('backup:read') || hasPermission('schedule:read') || hasPermission('world:read') || hasPermission('world:rollback') || hasPermission('world:reset') },
   ]
   return tabs.filter(tab => tab.visible)
 })

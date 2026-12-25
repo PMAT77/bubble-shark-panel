@@ -473,8 +473,45 @@ describe('地标标注', () => {
       6, 6, 6,
     ])
     const nativeImg = renderTerrain({ width: 3, height: 3, tiles: nonWaterTiles, scale: 3, style: 'native', gridStep: 0, drawLandmarks: false, flipX: true })
-    // 263 靠左一侧是原本 tx=2(269)，右侧是原本 tx=0(6)，均为非水域，绿色通道不应出现接近 NATIVE_FOAM_COLOR.b(224) 的泛蓝
+    // 263 靠左一侧是原本 tx=2(269)，右侧是原本 tx=0(6)，均为非水域，绿色通道不应出现接近 NATIVE_FOAM_COLOR.b(210) 的泛蓝
     const borderPixel = pixelAt(nativeImg, 6, 1)
     assert.equal(borderPixel.b < 160, true)
+  })
+
+  it('按地貌语义判定水陆：water_mangrove(50) 触发岸线白浪，高段 ID 的 vault(261) 与 volcano(265) 不误触发泡沫', () => {
+    const tiles = new Uint16Array([
+      50, 261, 265,
+      50, 261, 265,
+      50, 261, 265,
+    ])
+    const gameNames = new Map([
+      [50, 'water_mangrove'],
+      [261, 'vault'],
+      [265, 'volcano'],
+    ])
+    const img = renderTerrain({
+      width: 3,
+      height: 3,
+      tiles,
+      gameNames,
+      scale: 3,
+      style: 'native',
+      gridStep: 0,
+      drawLandmarks: false,
+    })
+    // water_mangrove (tx=0) 右边缘 (x=2, y=4) 紧贴陆地 vault (tx=1)，应混合浅青白浪泡沫而明显提亮
+    const waterInner = pixelAt(img, 0, 4)
+    const waterFoam = pixelAt(img, 2, 4)
+    assert.ok(waterFoam.b > waterInner.b + 20, `water_mangrove 靠岸边缘应出现白浪泡沫：inner=${JSON.stringify(waterInner)}, foam=${JSON.stringify(waterFoam)}`)
+
+    // vault (tx=1) 与 volcano (tx=2) 均为非水域，交界处不应泛青蓝泡沫
+    const landEdge = pixelAt(img, 6, 4)
+    assert.ok(landEdge.b < 120, `高段非水域交界不应出现水波泡沫，实际：${JSON.stringify(landEdge)}`)
+
+    // 无语义线索的冷门未收录 ID 派生色应为低饱和暗暖色，而非高亮糖果色
+    const fallback = deriveTileColor(60263)
+    const maxC = Math.max(fallback.r, fallback.g, fallback.b)
+    const minC = Math.min(fallback.r, fallback.g, fallback.b)
+    assert.ok((maxC + minC) / 510 < 0.45, `未收录兜底亮度应低于 0.45，实际：${JSON.stringify(fallback)}`)
   })
 })

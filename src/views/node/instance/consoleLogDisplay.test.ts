@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { InstanceConsoleLogLine } from '@/api/modules/instance'
-import { consoleLogStreamClass, consoleLogWorldLabel, filterConsoleLines, formatConsoleLogLineForCopy, isCommandEcho } from './consoleLogDisplay.ts'
+import { consoleLogStreamClass, consoleLogWorldLabel, filterConsoleLines, formatConsoleLogLineForCopy, isCommandEcho, isInternalCommandReceiptLine } from './consoleLogDisplay.ts'
 
 function makeLine(partial: Partial<InstanceConsoleLogLine> & { text: string }): InstanceConsoleLogLine {
   return {
@@ -73,6 +73,15 @@ describe('filterConsoleLines', () => {
     assert.deepEqual(filterConsoleLines([], 'all'), [])
     assert.deepEqual(filterConsoleLines([], 'game'), [])
     assert.deepEqual(filterConsoleLines([], 'panel'), [])
+  })
+
+  it('hides internal BSPCMD receipt protocol lines from raw console views', () => {
+    const internal = makeLine({ id: 9, stream: 'stdout', text: '[00:01:02]: BSPCMD:tok-1:OK:done' })
+    const normal = makeLine({ id: 10, stream: 'stdout', text: 'normal log line' })
+    assert.equal(isInternalCommandReceiptLine(internal), true)
+    assert.equal(isInternalCommandReceiptLine(normal), false)
+    assert.deepEqual(filterConsoleLines([internal, normal], 'all'), [normal])
+    assert.deepEqual(filterConsoleLines([internal, normal], 'game'), [normal])
   })
 })
 

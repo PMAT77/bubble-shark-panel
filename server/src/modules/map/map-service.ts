@@ -491,10 +491,8 @@ export class MapService {
     writeMapArtifacts(this.deps.dbPath, artifacts)
 
     /**
-     * 只在"确实有需要说明的事"时留一句话。三种情况可以叠加，所以先收集再拼：
-     * - 实体表读不到（脚本报了 no-ents），或标记段没传完；
-     * - 出现了面板还没收录的地块——图例里已标成「未收录」，这里再说一句是为了让人知道该补配色。
-     * 世界本来就没有这些地标、地块也都收录了时一个字都不说，那才是最正常的情况。
+     * 只在"确实有需要说明的事"时留一句话（未收录地块不再推送顶部横幅，交由右侧「地形」图例提示）。
+     * 世界本来就没有这些地标、实体表也正常时一个字都不说，那才是最正常的情况。
      */
     const notes: string[] = []
     if (marks.status === 'no-ents') {
@@ -502,11 +500,6 @@ export class MapService {
     }
     else if (marks.status === 'ok' && !marks.complete) {
       notes.push('地标数据没有传完，图上可能缺少部分地标')
-    }
-    const unknownTiles = legend.filter(entry => entry.kind === 'terrain' && !entry.known)
-    if (unknownTiles.length > 0) {
-      const sample = unknownTiles.slice(0, 3).map(entry => entry.label).join('、')
-      notes.push(`有 ${unknownTiles.length} 种地块还没有收录配色（${sample}），图例里已标为「未收录」`)
     }
     if (notes.length > 0) {
       this.notes.set(key, notes.join('；'))

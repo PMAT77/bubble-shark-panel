@@ -814,11 +814,11 @@ defineExpose({
 
 <style scoped>
 .map-stage-surface {
-  background: radial-gradient(circle at 50% 48%, #15355a 0%, #0f2744 50%, #0a1b30 82%, #071323 100%);
+  background: radial-gradient(circle at 50% 48%, #142731 0%, #0f1d26 52%, #0c1419 84%, #090d10 100%);
 }
 
 .map-stage-caves {
-  background: radial-gradient(circle at 50% 48%, #221d1a 0%, #171412 52%, #0f0d0c 84%, #090807 100%);
+  background: radial-gradient(circle at 50% 48%, #161412 0%, #100f0e 56%, #0c0b0a 88%, #080707 100%);
 }
 
 .map-stage-vignette {

@@ -3,8 +3,6 @@ import type { InstanceDetailTab } from '@/navigation/game-routes'
 
 export function availableInstanceDetailTabs(hasPermission: (permission: PermissionKey) => boolean, supportsDst: boolean): InstanceDetailTab[] {
   const tabs: InstanceDetailTab[] = ['overview']
-  const commandPermissions: PermissionKey[] = ['console:command', 'world:read', 'world:rollback', 'world:reset', 'instance.console:read']
-  if (commandPermissions.some(hasPermission)) tabs.push('commands')
   if (hasPermission('file:read')) tabs.push('files')
   if (supportsDst && hasPermission('instance.migration:read')) tabs.push('migration')
   return tabs

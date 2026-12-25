@@ -2,6 +2,12 @@
 
 本文件记录面向用户的版本变更，格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.4.1] - 2026-12-25
+
+### Fixed
+
+- 修复公开仓库 CI 环境下商业插件测试夹具的回调协议与运行时关闭清理问题，补齐 `v1.4.x` 线的 Docker 统一镜像、Native systemd 部署包、离线镜像包与 Windows 桌面端完整跨平台发布（完整功能更新详见 `v1.4.0`）。
+
 ## [1.4.0] - 2026-12-25
 
 ### Fixed

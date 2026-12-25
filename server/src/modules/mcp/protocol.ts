@@ -92,7 +92,7 @@ export function registerMcpProtocolRoutes(app: FastifyInstance): void {
         },
         serverInfo: {
           name: 'bubblesharkpanel-mcp',
-          version: loadServerConfig().releaseVersion || '1.4.0',
+          version: loadServerConfig().releaseVersion || '1.4.1',
         },
       })
     }

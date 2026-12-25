@@ -138,7 +138,7 @@ export function registerInstanceMetricsRoute(app: FastifyInstance) {
   app.post('/app/instance/metrics', async (request) => {
     const body = instanceIdsBodySchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     return handleInstanceMetrics(request, body.data)
   })

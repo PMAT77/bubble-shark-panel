@@ -886,45 +886,51 @@ async function handleConfirmDeleteInstance() {
       :closable="!importingId"
       :close-on-esc="!importingId"
     >
-      <div class="space-y-3">
-        <p class="m-0 text-xs text-[#A99E93]">
-          导入将覆盖所选世界的存档，覆盖前会自动备份。
-        </p>
-        <div v-if="instances.length > 0" class="flex items-center gap-2 text-xs">
-          <span class="shrink-0 text-[#A99E93]">导入到世界：</span>
+      <div class="flex flex-col gap-5">
+        <div v-if="instances.length > 0" class="flex flex-col gap-1.5">
+          <span class="text-xs text-[#A99E93]">目标世界</span>
           <NSelect
             v-model:value="importTargetId"
-            size="small"
             :disabled="Boolean(importingId)"
             :options="instances.map(i => ({ label: i.name, value: i.id }))"
           />
+          <span class="text-xs text-[#7D7268]">导入会覆盖该世界存档，覆盖前自动备份</span>
         </div>
-        <div v-if="scanningSaves" class="flex justify-center py-8">
-          <NSpin />
-        </div>
-        <div v-else-if="localSaves.length === 0" class="py-4 text-sm text-[#A5988B]">
-          未在文档或 OneDrive 目录检测到本机 Klei 存档。
-        </div>
-        <div v-else class="max-h-80 space-y-2 overflow-y-auto">
-          <div v-for="save in localSaves" :key="save.id" class="flex items-center justify-between gap-3 rounded border border-[#322B24] p-2.5">
-            <div class="min-w-0">
-              <div class="truncate text-sm font-medium dst-emoji-text">
-                {{ save.clusterName || save.clusterDirName }}
-              </div>
-              <div class="truncate text-xs text-[#9E9184]">
-                {{ save.sourceLabel }} · {{ save.hasCaves ? '地面+洞穴' : '仅地面' }} · {{ save.modCount }} Mod
-              </div>
-            </div>
-            <NButton
-              v-if="hasPermission('backup:import')"
-              size="small"
-              type="primary"
-              :loading="importingId === save.id"
-              :disabled="Boolean(importingId)"
-              @click="handleImportSave(save)"
+        <div class="flex flex-col gap-2">
+          <span class="text-xs text-[#A99E93]">
+            本机存档<template v-if="!scanningSaves && localSaves.length > 0"> · {{ localSaves.length }}</template>
+          </span>
+          <div v-if="scanningSaves" class="flex justify-center py-8">
+            <NSpin size="small" />
+          </div>
+          <div v-else-if="localSaves.length === 0" class="rounded border border-dashed border-[#322B24] py-6 text-center text-xs text-[#8C8075]">
+            未在文档或 OneDrive 目录检测到 Klei 存档
+          </div>
+          <div v-else class="max-h-80 space-y-2 overflow-y-auto">
+            <div
+              v-for="save in localSaves"
+              :key="save.id"
+              class="flex items-center justify-between gap-4 rounded border border-[#2E2721] bg-[#1A1613] px-3.5 py-3 transition-colors hover:border-[#4A3F35]"
             >
-              导入
-            </NButton>
+              <div class="min-w-0 space-y-1">
+                <div class="truncate text-sm font-medium text-[#E8DED3] dst-emoji-text">
+                  {{ save.clusterName || save.clusterDirName }}
+                </div>
+                <div class="truncate text-xs text-[#8C8075]">
+                  {{ save.hasCaves ? '地面+洞穴' : '仅地面' }} · {{ save.modCount }} Mod · {{ save.sourceLabel }}
+                </div>
+              </div>
+              <NButton
+                v-if="hasPermission('backup:import')"
+                size="small"
+                type="primary"
+                :loading="importingId === save.id"
+                :disabled="Boolean(importingId)"
+                @click="handleImportSave(save)"
+              >
+                导入
+              </NButton>
+            </div>
           </div>
         </div>
       </div>

@@ -1,32 +1,28 @@
 #!/usr/bin/env node
 /**
- * 为插件目录签发 `plugin.signature.json`（离线工具，私有环境执行）。
+ * 为插件目录签发 `plugin.signature.json`（v2 全文件哈希签名，离线工具，私有环境执行）。
  *
- * 商业插件（`kind: "commercial"`）必须带签名才能被装载；签名对象是**清单**的规范化 JSON，
- * 而不是整个压缩包——tar 的字节会因打包工具与时间戳变化，签包体会让「同一份内容、两次打包」
- * 无法复现，而清单里已经包含 id、version、apiVersion、capabilities 等全部授权相关字段。
+ * v2 签名覆盖：规范化 `plugin.json` SHA-256 + 插件目录内全部受控文件的 SHA-256 清单，
+ * 防止「保留原清单、替换 plugin.mjs」绕过验签。
  *
  * 用法：
- *   pnpm exec tsx scripts/plugins/sign-plugin.ts --dir examples/plugins/remote-backup \
+ *   pnpm exec tsx scripts/plugins/sign-plugin.ts --dir docs_local/commercial/plugins/remote-backup \
  *     --key ~/.bsp-license-keys/plugin-private.bsp-key \
- *     [--publisher gsh-official] [--force]
- *
- * 密钥建议与授权许可分开（`generate-keypair.ts --purpose plugin`）：
- * 许可按客户签发、插件按发布流程签发，混用一把私钥会让插件流程的失误波及所有客户授权。
- * 分开后，客户侧需要同时配置 `BSP_LICENSE_PUBLIC_KEY` 与 `BSP_PLUGIN_PUBLIC_KEY`。
- *
- * 签发逻辑写成可导入的函数（`signPluginDirectory`），CLI 只是它的一层壳：
- * 这样测试可以直接调用并断言产物，而不必跨进程跑 tsx。
+ *     [--publisher bsp-official] [--force]
  */
 import { createPrivateKey, sign as signPayload } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 import {
-  canonicalizePluginManifest,
+  canonicalizePluginSignaturePayloadV2,
   pluginManifestSchema,
-  pluginSignatureSchema,
+  pluginSignatureV2Schema,
 } from '../../shared/contracts/plugin.ts'
+import {
+  collectPluginDirectoryFiles,
+  computeManifestSha256,
+} from '../../server/src/plugins/integrity.ts'
 
 const SIGNATURE_FILE = 'plugin.signature.json'
 
@@ -39,6 +35,7 @@ export type SignPluginResult
     kind: string
     capabilities: string[]
     publisher: string
+    fileCount: number
   }
     | { ok: false, message: string }
 
@@ -49,7 +46,7 @@ export interface SignPluginOptions {
   force?: boolean
 }
 
-/** 签发一个插件目录；返回结构化结果，不打印、不退出 */
+/** 签发一个插件目录（v2 全文件哈希）；返回结构化结果，不打印、不退出 */
 export function signPluginDirectory(options: SignPluginOptions): SignPluginResult {
   const pluginDir = path.resolve(options.pluginDir)
   const manifestPath = path.join(pluginDir, 'plugin.json')
@@ -78,6 +75,12 @@ export function signPluginDirectory(options: SignPluginOptions): SignPluginResul
   }
   const manifest = parsed.data
 
+  const collected = collectPluginDirectoryFiles(pluginDir)
+  if (!collected.ok) {
+    return { ok: false, message: collected.message }
+  }
+  const manifestSha256 = computeManifestSha256(manifest)
+
   let privateKey
   try {
     privateKey = createPrivateKey(fs.readFileSync(options.keyPath, 'utf8'))
@@ -86,18 +89,24 @@ export function signPluginDirectory(options: SignPluginOptions): SignPluginResul
     return { ok: false, message: `私钥无法解析：${error instanceof Error ? error.message : String(error)}` }
   }
 
+  const publisher = options.publisher?.trim() || 'gsh-official'
+  const signedAt = new Date().toISOString()
+  const unsignedPayload = {
+    version: 2 as const,
+    pluginId: manifest.id,
+    publisher,
+    signedAt,
+    manifestSha256,
+    files: collected.files,
+  }
   const signature = signPayload(
     null,
-    Buffer.from(canonicalizePluginManifest(manifest), 'utf8'),
+    Buffer.from(canonicalizePluginSignaturePayloadV2(unsignedPayload), 'utf8'),
     privateKey,
   ).toString('base64')
 
-  const publisher = options.publisher?.trim() || 'gsh-official'
-  const file = pluginSignatureSchema.parse({
-    version: 1,
-    pluginId: manifest.id,
-    publisher,
-    signedAt: new Date().toISOString(),
+  const file = pluginSignatureV2Schema.parse({
+    ...unsignedPayload,
     signature,
   })
 
@@ -115,6 +124,7 @@ export function signPluginDirectory(options: SignPluginOptions): SignPluginResul
     kind: manifest.kind,
     capabilities: manifest.capabilities,
     publisher,
+    fileCount: Object.keys(collected.files).length,
   }
 }
 
@@ -167,15 +177,16 @@ if (process.argv[1] && /sign-plugin\.(ts|js|mjs)$/.test(process.argv[1])) {
   if (!result.ok) {
     fail(result.message)
   }
-  console.log('[sign-plugin] 已签发')
+  console.log('[sign-plugin] 已签发（v2 全文件完整性签名）')
   console.log(`  插件：${result.pluginName}（${result.pluginId}）`)
   console.log(`  类型：${result.kind}`)
   console.log(`  能力：${result.capabilities.join('、') || '（无）'}`)
   console.log(`  发布方：${result.publisher}`)
+  console.log(`  已覆盖文件数：${result.fileCount}`)
   console.log(`  文件：${result.outputPath}`)
   console.log('')
   if (result.kind !== 'commercial') {
     console.log('[sign-plugin] 注意：这是社区插件，签名可选（但带签名时同样会被校验）。')
   }
-  console.log('[sign-plugin] 提醒：清单改动后必须重新签发，否则面板会以「签名校验失败」拒绝装载。')
+  console.log('[sign-plugin] 提醒：清单或任何代码文件改动后必须重新签发，否则面板会以「签名校验失败」拒绝装载。')
 }

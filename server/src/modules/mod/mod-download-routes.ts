@@ -48,7 +48,7 @@ export function registerModDownloadRoutes(app: FastifyInstance) {
     const parsedParams = modInstanceParamsSchema.safeParse(request.params)
     const parsedBody = modInstallPayloadSchema.safeParse(request.body ?? {})
     if (!parsedParams.success || !parsedBody.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = parsedParams.data.instanceId
     const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })
@@ -98,7 +98,7 @@ export function registerModDownloadRoutes(app: FastifyInstance) {
     const parsedParams = modInstanceParamsSchema.safeParse(request.params)
     const parsedBody = modBatchUpdatePayloadSchema.safeParse(request.body ?? {})
     if (!parsedParams.success || !parsedBody.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = parsedParams.data.instanceId
     const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })
@@ -164,7 +164,7 @@ export function registerModDownloadRoutes(app: FastifyInstance) {
     }
     const parsedParams = modWorkshopParamsSchema.safeParse(request.params)
     if (!parsedParams.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = parsedParams.data.instanceId
     const workshopId = parsedParams.data.workshopId
@@ -187,7 +187,7 @@ export function registerModDownloadRoutes(app: FastifyInstance) {
     const parsedParams = modInstanceParamsSchema.safeParse(request.params)
     const parsedQuery = modInstallJobsQuerySchema.safeParse(request.query)
     if (!parsedParams.success || !parsedQuery.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = parsedParams.data.instanceId
     const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })
@@ -211,7 +211,7 @@ export function registerModDownloadRoutes(app: FastifyInstance) {
     }
     const parsedParams = modInstanceParamsSchema.safeParse(request.params)
     if (!parsedParams.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = parsedParams.data.instanceId
     const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })
@@ -229,7 +229,7 @@ export function registerModDownloadRoutes(app: FastifyInstance) {
     const authorized = await authorizeModInstance(request, 'mod:read')
     if (authorized.error) return authorized.error
     const parsed = modInstanceParamsSchema.safeParse(request.params)
-    if (!parsed.success) return businessError('请求参数无效', request)
+    if (!parsed.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     const resolved = await resolveLocalDstInstance(parsed.data.instanceId, request, { ensureClusterDirectory: false })
     if (!resolved.ok) return resolved.error
     return success(getModAccessStatus(parsed.data.instanceId), request)
@@ -242,10 +242,10 @@ export function registerModDownloadRoutes(app: FastifyInstance) {
     }
     const parsedParams = modInstanceParamsSchema.safeParse(request.params)
     if (!parsedParams.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const parsedBody = modDownloadQueueStartSchema.safeParse(request.body ?? {})
-    if (!parsedBody.success) return businessError('请求参数无效', request)
+    if (!parsedBody.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     const instanceId = parsedParams.data.instanceId
     const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })
     if (!resolved.ok) {
@@ -266,7 +266,7 @@ export function registerModDownloadRoutes(app: FastifyInstance) {
     }
     const parsedParams = modInstanceParamsSchema.safeParse(request.params)
     if (!parsedParams.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = parsedParams.data.instanceId
     const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })
@@ -290,7 +290,7 @@ export function registerModDownloadRoutes(app: FastifyInstance) {
     }
     const parsedParams = modInstanceParamsSchema.safeParse(request.params)
     if (!parsedParams.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = parsedParams.data.instanceId
     const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })

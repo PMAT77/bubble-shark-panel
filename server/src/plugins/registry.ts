@@ -2,7 +2,7 @@ import { readBrandEnv } from '../../../shared/brand-env'
 import type { PluginListItem, PluginListResult, PluginState } from '../../../shared/contracts/plugin'
 import fs from 'node:fs'
 import path from 'node:path'
-import { PLUGIN_HOST_API_VERSION } from '../../../shared/contracts/plugin'
+import { isDangerousPluginCapability, PLUGIN_HOST_API_VERSION, PLUGIN_ID_PATTERN } from '../../../shared/contracts/plugin'
 import { loadServerConfig } from '../shared/config'
 import { readLicenseState } from '../shared/license'
 import { loadPluginDirectory, summarizePluginCapabilities } from './manifest'
@@ -40,6 +40,40 @@ export function resolvePluginsRoot(): string {
     return path.resolve(configured)
   }
   return path.join(path.dirname(loadServerConfig().dbPath), 'plugins')
+}
+
+/** 插件独立数据根目录（与安装代码目录物理隔离，升级/重装不丢配置与数据） */
+export function resolvePluginDataRoot(): string {
+  const configured = readBrandEnv('BSP_PLUGIN_DATA_ROOT')?.trim()
+  if (configured) {
+    return path.resolve(configured)
+  }
+  return path.join(path.dirname(loadServerConfig().dbPath), 'plugin-data')
+}
+
+/** 单个插件独立数据目录 */
+export function resolvePluginDataDir(pluginId: string): string {
+  const safeId = PLUGIN_ID_PATTERN.test(pluginId)
+    ? pluginId
+    : pluginId.replace(/[^a-z0-9-]/gi, '_').slice(0, 64) || 'unknown'
+  return path.join(resolvePluginDataRoot(), safeId)
+}
+
+/** 插件运行日志根目录 */
+export function resolvePluginLogsRoot(): string {
+  const configured = readBrandEnv('BSP_PLUGIN_LOGS_ROOT')?.trim()
+  if (configured) {
+    return path.resolve(configured)
+  }
+  return path.join(path.dirname(loadServerConfig().dbPath), 'plugin-logs')
+}
+
+/** 单个插件运行日志文件路径 */
+export function resolvePluginLogPath(pluginId: string): string {
+  const safeId = PLUGIN_ID_PATTERN.test(pluginId)
+    ? pluginId
+    : pluginId.replace(/[^a-z0-9-]/gi, '_').slice(0, 64) || 'unknown'
+  return path.join(resolvePluginLogsRoot(), `${safeId}.log`)
 }
 
 function resolveStateFilePath(pluginsRoot: string): string {
@@ -114,14 +148,29 @@ const READ_ONLY_AUDIT_CAPABILITIES = new Set(['operations:read'])
 /**
  * 判断插件是否落在某个商业能力的范围内，并给出授权缺口。
  *
- * 判定方式是「插件声明的宿主 API 能力覆盖了某商业功能所需的全部 API」——
- * 只有真正要动那些能力的插件才会被要求授权；只读指标之类的轻量插件不受影响。
+ * 判定顺序：若 v2 清单显式声明了 `commercial.requiredLicense`（含 `null`），以显式声明为准；
+ * 否则回落至既有宿主 API 能力推断规则，保持老插件 100% 兼容。
  */
-export function resolveLicenseGap(manifestCapabilities: string[]): string | null {
-  const declared = new Set(manifestCapabilities)
+export function resolveLicenseGap(
+  manifestCapabilities: string[],
+  explicitRequiredLicense?: string | null,
+): string | null {
   const license = readLicenseState()
   const licenseHas = (capability: string) =>
     license.status === 'active' && license.capabilities.includes(capability as never)
+
+  if (explicitRequiredLicense !== undefined) {
+    if (explicitRequiredLicense === null) {
+      return null
+    }
+    if (!licenseHas(explicitRequiredLicense)) {
+      const label = COMMERCIAL_CAPABILITY_REQUIREMENTS[explicitRequiredLicense]?.label ?? explicitRequiredLicense
+      return `该插件提供的是「${label}」能力，属于商业插件，当前未检测到包含它的有效授权。`
+    }
+    return null
+  }
+
+  const declared = new Set(manifestCapabilities)
 
   for (const [commercialCapability, requirement] of Object.entries(COMMERCIAL_CAPABILITY_REQUIREMENTS)) {
     const inScope = requirement.apiCapabilities.every(capability => declared.has(capability))
@@ -136,6 +185,23 @@ export function resolveLicenseGap(manifestCapabilities: string[]): string | null
   for (const capability of declared) {
     if (READ_ONLY_AUDIT_CAPABILITIES.has(capability) && !licenseHas('audit-log')) {
       return '该插件读取面板的操作审计，属于「操作审计日志」商业能力，当前未检测到包含它的有效授权。'
+    }
+  }
+  return null
+}
+
+/** 按插件 ID 定位已安装目录与装载结果 */
+export function findPluginDirectoryById(pluginId: string): {
+  directory: string
+  fullPath: string
+  loaded: ReturnType<typeof loadPluginDirectory>
+} | null {
+  const pluginsRoot = resolvePluginsRoot()
+  for (const directory of listPluginDirectories(pluginsRoot)) {
+    const fullPath = path.join(pluginsRoot, directory)
+    const loaded = loadPluginDirectory(fullPath)
+    if ((loaded.ok && loaded.manifest.id === pluginId) || directory === pluginId) {
+      return { directory, fullPath, loaded }
     }
   }
   return null
@@ -206,7 +272,7 @@ export function scanPlugins(options: ScanPluginsOptions = {}): PluginListResult 
     let message = ''
 
     if (enabled && manifest.kind === 'commercial' && !options.skipLicenseCheck) {
-      const gap = resolveLicenseGap(manifest.capabilities)
+      const gap = resolveLicenseGap(manifest.capabilities, manifest.commercial?.requiredLicense)
       if (gap) {
         pluginState = 'missing_license'
         message = gap
@@ -219,6 +285,7 @@ export function scanPlugins(options: ScanPluginsOptions = {}): PluginListResult 
       message = runtime.lastError
     }
 
+    const configPath = path.join(resolvePluginDataDir(manifest.id), 'config.json')
     items.push({
       id: manifest.id,
       name: manifest.name,
@@ -235,6 +302,12 @@ export function scanPlugins(options: ScanPluginsOptions = {}): PluginListResult 
       description: manifest.description ?? null,
       author: manifest.author ?? null,
       directory,
+      configSchema: manifest.configSchema ?? null,
+      actions: manifest.actions ?? [],
+      extApiEnabled: Boolean(manifest.extApi?.enabled && summary.capabilities.includes('http:route')),
+      homepage: manifest.homepage ?? null,
+      repository: manifest.repository ?? null,
+      hasConfig: fs.existsSync(configPath),
       runtime,
     })
   }
@@ -295,17 +368,14 @@ export function setPluginEnabled(input: {
   }
   const summary = summarizePluginCapabilities(loaded.manifest)
   if (summary.hasDangerousCapabilities && !input.acknowledgeDangerous) {
-    const dangerous = summary.capabilities.filter(capability => capability === 'instances:lifecycle'
-      || capability === 'console:write'
-      || capability === 'backups:write'
-      || capability === 'network:outbound')
+    const dangerous = summary.capabilities.filter(isDangerousPluginCapability)
     return {
       ok: false,
       message: `该插件声明了会影响线上实例或对外联网的能力（${dangerous.join('、')}），需要确认后才能启用。`,
     }
   }
   if (loaded.manifest.kind === 'commercial') {
-    const gap = resolveLicenseGap(loaded.manifest.capabilities)
+    const gap = resolveLicenseGap(loaded.manifest.capabilities, loaded.manifest.commercial?.requiredLicense)
     if (gap) {
       return { ok: false, message: `无法启用：${gap}` }
     }

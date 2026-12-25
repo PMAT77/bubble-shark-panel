@@ -166,6 +166,8 @@ jobs:
             BSP_RELEASE_VERSION=${{ github.ref_name }}
             BSP_BUILD_SHA=${{ github.sha }}
             STEAMCMD_ARCHIVE_SHA256=${{ vars.STEAMCMD_ARCHIVE_SHA256 }}
+            BSP_BUILTIN_LICENSE_PUBLIC_KEY=${{ vars.BSP_BUILTIN_LICENSE_PUBLIC_KEY }}
+            BSP_BUILTIN_PLUGIN_PUBLIC_KEY=${{ vars.BSP_BUILTIN_PLUGIN_PUBLIC_KEY }}
 
       - name: Record candidate digest
         run: echo "- ${{ env.IMAGE_PREFIX }}/${{ matrix.image }}@${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
@@ -320,6 +322,9 @@ jobs:
 
       - name: Build Native release
         shell: bash
+        env:
+          BSP_BUILTIN_LICENSE_PUBLIC_KEY: ${{ vars.BSP_BUILTIN_LICENSE_PUBLIC_KEY }}
+          BSP_BUILTIN_PLUGIN_PUBLIC_KEY: ${{ vars.BSP_BUILTIN_PLUGIN_PUBLIC_KEY }}
         run: |
           set -euo pipefail
           cp .env.production.example .env.production

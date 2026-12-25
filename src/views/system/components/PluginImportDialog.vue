@@ -1,21 +1,11 @@
 <script setup lang="ts">
-import type { PluginImportInspectResult } from '@/api/modules/system'
-import { NAlert, NButton, NModal, NSpin, NTag } from 'naive-ui'
+import type { PluginImportInspectResult } from '../../../../shared/contracts/plugin'
+import { NAlert, NButton, NInput, NModal, NSpin, NTabPane, NTabs, NTag } from 'naive-ui'
 import { computed, ref } from 'vue'
-import apiSystem from '@/api/modules/system'
+import apiPlugin from '@/api/modules/plugin'
+import { keyboardTabProps } from '@/utils/keyboardTab'
 import { capabilityLabel, isDangerousCapability } from '../pluginStorePresentation'
 
-/**
- * 插件包导入。
- *
- * 两步式，且**校验在读盘之前**：
- * 第一步把包上传到临时目录解压并校验（清单、入口、接口版本、签名），把结论摆给用户看；
- * 第二步才真正写进插件目录。这样签名不对、清单损坏、接口版本不兼容的包
- * 永远不会在插件目录里留下一个只能人工去删的残留。
- *
- * 「还缺哪项授权」必须在确认之前说出来：安装成功却启用不了，
- * 比导入失败更让人困惑——因为用户会以为是自己弄错了。
- */
 const props = defineProps<{
   show: boolean
 }>()
@@ -26,19 +16,20 @@ const emit = defineEmits<{
 }>()
 
 const fileInput = ref<HTMLInputElement | null>(null)
-// 导入插件包要 plugin:manage：只读账号看不到入口，这里再兜一层
 const { auth: hasPermission } = useAppAuth()
+const mode = ref<'file' | 'url'>('file')
+const packageUrl = ref('')
+const dragging = ref(false)
 const inspecting = ref(false)
 const importing = ref(false)
 const inspected = ref<PluginImportInspectResult | null>(null)
 const errorMessage = ref<string | null>(null)
 
 const analysis = computed(() => inspected.value?.analysis ?? null)
+const isUpgrade = computed(() => Boolean(analysis.value?.existingInstalled))
 
 function close() {
-  if (importing.value) {
-    return
-  }
+  if (importing.value) return
   emit('update:show', false)
   reset()
 }
@@ -46,6 +37,7 @@ function close() {
 function reset() {
   inspected.value = null
   errorMessage.value = null
+  dragging.value = false
   if (fileInput.value) {
     fileInput.value.value = ''
   }
@@ -56,16 +48,12 @@ function pickFile() {
   fileInput.value?.click()
 }
 
-async function onFileChange(event: Event) {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (!file) {
-    return
-  }
+async function inspectFile(file: File) {
   inspecting.value = true
   errorMessage.value = null
+  inspected.value = null
   try {
-    const { data } = await apiSystem.inspectPluginPackage(file)
+    const { data } = await apiPlugin.inspectPackage(file)
     inspected.value = data
   }
   catch (error) {
@@ -76,19 +64,55 @@ async function onFileChange(event: Event) {
   }
 }
 
-async function confirmImport() {
-  if (!inspected.value) {
+async function onFileChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  await inspectFile(file)
+}
+
+async function onDrop(event: DragEvent) {
+  dragging.value = false
+  if (inspecting.value || importing.value) return
+  const file = event.dataTransfer?.files?.[0]
+  if (!file) return
+  await inspectFile(file)
+}
+
+async function inspectFromUrl() {
+  const url = packageUrl.value.trim()
+  if (!url) {
+    errorMessage.value = '请输入插件包下载直链（http:// 或 https://）'
     return
   }
+  inspecting.value = true
+  errorMessage.value = null
+  inspected.value = null
+  try {
+    const { data } = await apiPlugin.inspectUrl(url)
+    inspected.value = data
+  }
+  catch (error) {
+    errorMessage.value = readErrorMessage(error, '从直链拉取或校验插件包失败。')
+  }
+  finally {
+    inspecting.value = false
+  }
+}
+
+async function confirmImport() {
+  if (!inspected.value) return
   importing.value = true
   try {
-    const { data } = await apiSystem.importPluginPackage({ uploadId: inspected.value.uploadId })
+    const { data } = await apiPlugin.confirmImport({
+      uploadId: inspected.value.uploadId,
+      overwriteExisting: isUpgrade.value,
+    })
     emit('imported', data.message)
     emit('update:show', false)
     reset()
   }
   catch (error) {
-    // 后端把「目录已存在」「签名校验失败」等原因写在 error 里，尽量原样展示
     errorMessage.value = readErrorMessage(error, '导入失败，请重新选择插件包。')
   }
   finally {
@@ -96,10 +120,6 @@ async function confirmImport() {
   }
 }
 
-/**
- * 业务错误由 axios 拦截器统一 reject（信封里的 `error` 字段），
- * 与 `PluginsSection.vue` 里的启停失败处理同一套取法。
- */
 function readErrorMessage(error: unknown, fallback: string): string {
   const detail = (error as { error?: unknown })?.error ?? (error as { message?: unknown })?.message
   return typeof detail === 'string' && detail.trim() ? detail : fallback
@@ -111,29 +131,59 @@ function readErrorMessage(error: unknown, fallback: string): string {
     :show="show"
     preset="card"
     class="max-w-2xl"
-    title="导入插件包"
+    title="导入或升级插件包"
     :mask-closable="!importing"
     @update:show="value => (value ? emit('update:show', true) : close())"
   >
     <div class="space-y-3 text-sm">
-      <p class="text-muted-foreground">
-        支持 .zip 和 .tar.gz 插件包。通过校验后可导入，导入后默认停用，需手动启用。
-      </p>
+      <NAlert type="warning" :bordered="false">
+        安全提醒：第三方插件以独立进程运行在与面板相同的系统用户下，无内核级沙箱，仅允许纯 JS/ESM 脚本（禁止原生二进制扩展）。请仅导入来源可信的插件包。
+      </NAlert>
 
-      <input
-        ref="fileInput"
-        type="file"
-        accept=".zip,.tar.gz,.tgz,application/zip,application/gzip"
-        class="hidden"
-        @change="onFileChange"
-      >
+      <NTabs v-model:value="mode" type="line" size="small" @update:value="reset">
+        <NTabPane name="file" tab="本地压缩包" :tab-props="keyboardTabProps(mode === 'file')">
+          <input
+            ref="fileInput"
+            type="file"
+            accept=".zip,.tar.gz,.tgz,application/zip,application/gzip"
+            class="hidden"
+            @change="onFileChange"
+          >
+          <div
+            class="rounded-lg border border-dashed px-4 py-6 text-center transition-colors"
+            :class="dragging ? 'border-primary bg-primary/5' : 'border-border'"
+            @dragover.prevent="dragging = true"
+            @dragleave.prevent="dragging = false"
+            @drop.prevent="onDrop"
+          >
+            <p class="text-xs text-muted-foreground mb-3">
+              拖拽 .zip / .tar.gz 插件包到此处，或点击选择文件
+            </p>
+            <NButton size="small" :loading="inspecting" :disabled="importing" @click="pickFile">
+              {{ analysis ? '重新选择' : '选择插件包' }}
+            </NButton>
+          </div>
+        </NTabPane>
 
-      <div class="flex flex-wrap items-center gap-2">
-        <NButton size="small" :loading="inspecting" :disabled="importing" @click="pickFile">
-          {{ analysis ? '重新选择' : '选择插件包' }}
-        </NButton>
-        <span v-if="inspecting" class="text-xs text-muted-foreground">正在校验……</span>
-      </div>
+        <NTabPane name="url" tab="粘贴直链拉取" :tab-props="keyboardTabProps(mode === 'url')">
+          <div class="flex flex-wrap items-center gap-2 pt-1">
+            <NInput
+              v-model:value="packageUrl"
+              size="small"
+              class="flex-1 min-w-52"
+              :disabled="inspecting || importing"
+              placeholder="https://example.com/plugin-v2.0.0.zip"
+              @keydown.enter.prevent="inspectFromUrl"
+            />
+            <NButton size="small" :loading="inspecting" :disabled="importing" @click="inspectFromUrl">
+              拉取并校验
+            </NButton>
+          </div>
+          <p class="mt-2 text-xs text-muted-foreground">
+            禁止访问本机或内网地址，校验通过后仍需二次确认才会写入插件目录。
+          </p>
+        </NTabPane>
+      </NTabs>
 
       <NAlert v-if="errorMessage" type="error" :bordered="false">
         {{ errorMessage }}
@@ -147,6 +197,9 @@ function readErrorMessage(error: unknown, fallback: string): string {
             <NTag size="small" :bordered="false" type="success">
               校验通过
             </NTag>
+            <NTag v-if="isUpgrade" size="small" :bordered="false" type="info">
+              覆盖升级（{{ analysis.existingVersion || '旧版' }} → v{{ analysis.version }}）
+            </NTag>
             <NTag size="small" :bordered="false">
               {{ analysis.signed ? `已签名：${analysis.publisher ?? '未知发布方'}` : '未签名' }}
             </NTag>
@@ -154,6 +207,10 @@ function readErrorMessage(error: unknown, fallback: string): string {
 
           <div class="text-xs text-muted-foreground">
             标识 {{ analysis.pluginId }} · 接口版本 {{ analysis.apiVersion }}
+          </div>
+
+          <div v-if="analysis.description" class="text-xs text-muted-foreground">
+            {{ analysis.description }}
           </div>
 
           <div v-if="analysis.capabilities.length > 0" class="flex flex-wrap items-center gap-1">
@@ -169,11 +226,14 @@ function readErrorMessage(error: unknown, fallback: string): string {
             </NTag>
           </div>
 
+          <NAlert v-if="isUpgrade" type="info" :bordered="false">
+            将覆盖旧版代码并默认停用；原有插件配置与数据目录（plugin-data）会完整保留。
+          </NAlert>
           <NAlert v-if="analysis.requiredLicenseGap" type="warning" :bordered="false">
             导入后还不能启用：{{ analysis.requiredLicenseGap }}
           </NAlert>
-          <NAlert v-else type="success" :bordered="false">
-            授权要求已满足，导入后可直接启用。
+          <NAlert v-else-if="!isUpgrade" type="success" :bordered="false">
+            授权要求已满足，导入后默认停用，确认无误后手动启用。
           </NAlert>
         </div>
       </NSpin>
@@ -185,13 +245,13 @@ function readErrorMessage(error: unknown, fallback: string): string {
           取消
         </NButton>
         <NButton
+          v-if="hasPermission('plugin:manage')"
           type="primary"
           :disabled="!analysis"
           :loading="importing"
           @click="confirmImport"
-          v-if="hasPermission('plugin:manage')"
         >
-          确认导入
+          {{ isUpgrade ? '确认覆盖升级' : '确认导入' }}
         </NButton>
       </div>
     </template>

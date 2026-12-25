@@ -36,12 +36,12 @@ export function resolveMaxUploadBytes(): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_UPLOAD_LIMIT_BYTES
 }
 
-export function resolveUploadDirectory(uploadId: string): string {
-  return path.join(resolveSaveImportUploadRoot(), uploadId)
+export function resolveUploadDirectory(uploadId: string, root: string = resolveSaveImportUploadRoot()): string {
+  return path.join(root, uploadId)
 }
 
-export function resolveUploadExtractRoot(uploadId: string): string {
-  return path.join(resolveUploadDirectory(uploadId), 'extract')
+export function resolveUploadExtractRoot(uploadId: string, root: string = resolveSaveImportUploadRoot()): string {
+  return path.join(resolveUploadDirectory(uploadId, root), 'extract')
 }
 
 export function createUploadDirectory(root = resolveSaveImportUploadRoot()): { uploadId: string, uploadDir: string } {
@@ -53,9 +53,9 @@ export function createUploadDirectory(root = resolveSaveImportUploadRoot()): { u
 }
 
 /** 成功导入后清理上传记录；失败/过期场景由 TTL 清理兜底 */
-export function removeUploadDirectory(uploadId: string): void {
+export function removeUploadDirectory(uploadId: string, root: string = resolveSaveImportUploadRoot()): void {
   try {
-    fs.rmSync(resolveUploadDirectory(uploadId), { recursive: true, force: true, maxRetries: 1 })
+    fs.rmSync(resolveUploadDirectory(uploadId, root), { recursive: true, force: true, maxRetries: 1 })
   }
   catch {
     // best-effort
@@ -171,23 +171,30 @@ export async function unpackSaveImportArchive(archivePath: string, extractDir: s
 }
 
 /** 上传时记录原始文件名（仅用于展示与安全备份备注，不参与磁盘命名） */
-export function writeUploadMeta(uploadDir: string, sourceName: string): void {
+export function writeUploadMeta(uploadDir: string, sourceName: string, extra?: { ownerId?: string }): void {
   try {
-    fs.writeFileSync(path.join(uploadDir, 'meta.json'), JSON.stringify({ sourceName }), 'utf8')
+    fs.writeFileSync(path.join(uploadDir, 'meta.json'), JSON.stringify({ sourceName, ...(extra?.ownerId ? { ownerId: extra.ownerId } : {}) }), 'utf8')
   }
   catch {
     // best-effort：缺失时导入备注回退为集群目录名
   }
 }
 
-export function readUploadSourceName(uploadDir: string): string | undefined {
+export function readUploadMeta(uploadDir: string): { sourceName?: string, ownerId?: string } {
   try {
-    const parsed = JSON.parse(fs.readFileSync(path.join(uploadDir, 'meta.json'), 'utf8')) as { sourceName?: unknown }
-    return typeof parsed.sourceName === 'string' && parsed.sourceName.trim() ? parsed.sourceName : undefined
+    const parsed = JSON.parse(fs.readFileSync(path.join(uploadDir, 'meta.json'), 'utf8')) as { sourceName?: unknown, ownerId?: unknown }
+    return {
+      ...(typeof parsed.sourceName === 'string' && parsed.sourceName.trim() ? { sourceName: parsed.sourceName } : {}),
+      ...(typeof parsed.ownerId === 'string' && parsed.ownerId.trim() ? { ownerId: parsed.ownerId } : {}),
+    }
   }
   catch {
-    return undefined
+    return {}
   }
+}
+
+export function readUploadSourceName(uploadDir: string): string | undefined {
+  return readUploadMeta(uploadDir).sourceName
 }
 
 /**

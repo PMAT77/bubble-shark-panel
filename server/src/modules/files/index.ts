@@ -1,3 +1,4 @@
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -37,6 +38,7 @@ import {
 } from '../../infra/game-adapter/dst/instance-files'
 import { sendFileDownload } from '../../shared/http/file-download'
 import { businessError, success } from '../../shared/http/response'
+import { httpStatusForAuthError } from '../../shared/http/v1-response'
 import { authorizeInstance } from '../system/auth'
 
 const FILE_RESOLVE_MESSAGES = {
@@ -63,7 +65,7 @@ export function registerFilesModule(app: FastifyInstance) {
   app.get('/app/instance/files', async (request): Promise<ApiSuccessResponse<InstanceFileListDto> | ApiErrorResponse> => {
     const query = instanceFileListQuerySchema.safeParse(request.query ?? {})
     if (!query.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const authorized = await authorizeInstance(request, query.data.instanceId, 'file:read')
     if (authorized.error) {
@@ -91,7 +93,7 @@ export function registerFilesModule(app: FastifyInstance) {
   app.get('/app/instance/files/key-files', async (request): Promise<ApiSuccessResponse<InstanceKeyFileListDto> | ApiErrorResponse> => {
     const query = instanceKeyFileListQuerySchema.safeParse(request.query ?? {})
     if (!query.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const authorized = await authorizeInstance(request, query.data.instanceId, 'file:read')
     if (authorized.error) {
@@ -110,7 +112,7 @@ export function registerFilesModule(app: FastifyInstance) {
   app.get('/app/instance/files/content', async (request): Promise<ApiSuccessResponse<InstanceFileContentDto> | ApiErrorResponse> => {
     const query = instanceFileContentQuerySchema.safeParse(request.query ?? {})
     if (!query.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const authorized = await authorizeInstance(request, query.data.instanceId, 'file:read')
     if (authorized.error) {
@@ -140,7 +142,7 @@ export function registerFilesModule(app: FastifyInstance) {
   app.put('/app/instance/files/content', async (request): Promise<ApiSuccessResponse<InstanceFileWriteResult> | ApiErrorResponse> => {
     const body = instanceFileWritePayloadSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const payload = body.data
     const authorized = await authorizeInstance(request, payload.instanceId, 'file:write')
@@ -174,7 +176,7 @@ export function registerFilesModule(app: FastifyInstance) {
   app.post('/app/instance/files/delete', async (request): Promise<ApiSuccessResponse<InstanceFileDeleteResult> | ApiErrorResponse> => {
     const body = instanceFileDeletePayloadSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const payload = body.data
     const authorized = await authorizeInstance(request, payload.instanceId, 'file:delete')
@@ -207,12 +209,12 @@ export function registerFilesModule(app: FastifyInstance) {
   app.get('/app/instance/files/download', async (request, reply): Promise<void | FastifyReply> => {
     const query = instanceFileDownloadQuerySchema.safeParse(request.query ?? {})
     if (!query.success) {
-      reply.status(400).send(businessError('请求参数无效', request))
+      reply.status(400).send(businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS))
       return
     }
     const authorized = await authorizeInstance(request, query.data.instanceId, 'file:download')
     if (authorized.error) {
-      reply.status(403).send(authorized.error)
+      reply.status(httpStatusForAuthError(authorized.error)).send(authorized.error)
       return
     }
     const resolved = await resolveLocalDstInstance(query.data.instanceId, request, { messages: FILE_RESOLVE_MESSAGES })
@@ -236,7 +238,7 @@ export function registerFilesModule(app: FastifyInstance) {
   app.post('/app/instance/files/upload', { bodyLimit: maxUploadBytes }, async (request): Promise<ApiSuccessResponse<InstanceFileUploadResult> | ApiErrorResponse> => {
     const query = instanceFileUploadQuerySchema.safeParse(request.query ?? {})
     if (!query.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const { instanceId, fileName } = query.data
     const overwrite = query.data.overwrite === '1'
@@ -285,7 +287,7 @@ export function registerFilesModule(app: FastifyInstance) {
   app.post('/app/instance/files/rename', async (request): Promise<ApiSuccessResponse<InstanceFileRenameResult> | ApiErrorResponse> => {
     const body = instanceFileRenamePayloadSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const payload = body.data
     const authorized = await authorizeInstance(request, payload.instanceId, 'file:write')

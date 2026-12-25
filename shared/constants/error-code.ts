@@ -39,6 +39,22 @@ export const ErrorCode = {
   AI_RATE_LIMITED: 'AI_RATE_LIMITED',
   /** AI 上游模型或搜索服务调用失败 */
   AI_UPSTREAM_ERROR: 'AI_UPSTREAM_ERROR',
+  /** 插件不存在 */
+  PLUGIN_NOT_FOUND: 'PLUGIN_NOT_FOUND',
+  /** 插件已存在 */
+  PLUGIN_ALREADY_EXISTS: 'PLUGIN_ALREADY_EXISTS',
+  /** 插件权限或能力不足 */
+  PLUGIN_PERMISSION_DENIED: 'PLUGIN_PERMISSION_DENIED',
+  /** 插件签名无效或完整性校验失败 */
+  PLUGIN_SIGNATURE_INVALID: 'PLUGIN_SIGNATURE_INVALID',
+  /** 插件运行时或能力服务不可用 */
+  PLUGIN_RUNTIME_UNAVAILABLE: 'PLUGIN_RUNTIME_UNAVAILABLE',
+  /** 个人访问令牌无效 */
+  TOKEN_INVALID: 'TOKEN_INVALID',
+  /** 个人访问令牌已吊销或过期 */
+  TOKEN_REVOKED: 'TOKEN_REVOKED',
+  /** MCP 工具被禁止或无权限调用 */
+  MCP_TOOL_FORBIDDEN: 'MCP_TOOL_FORBIDDEN',
 } as const
 
 export type ErrorCodeValue = (typeof ErrorCode)[keyof typeof ErrorCode]

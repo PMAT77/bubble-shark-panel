@@ -1,3 +1,4 @@
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import type { FastifyInstance } from 'fastify'
 import type { PermissionKey } from '../../../../shared/constants/permissions'
 import { worldMaintenancePayloadSchema, worldMaintenanceQuerySchema, worldMaintenanceContinueSchema, type WorldMaintenanceAction } from '../../../../shared/contracts/world-maintenance'
@@ -14,7 +15,7 @@ export const maintenancePermission: Record<WorldMaintenanceAction, PermissionKey
 export function registerWorldMaintenanceRoutes(app: FastifyInstance): void {
   app.get('/app/instance/world-maintenance/options', async (request) => {
     const parsed = worldMaintenanceQuerySchema.safeParse(request.query)
-    if (!parsed.success) return businessError('请求参数无效', request)
+    if (!parsed.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     let auth = await authorizeInstance(request, parsed.data.instanceId, 'world:read')
     if (auth.error) auth = await authorizeInstance(request, parsed.data.instanceId, 'world:reset')
     if (auth.error) return auth.error
@@ -42,7 +43,7 @@ export function registerWorldMaintenanceRoutes(app: FastifyInstance): void {
   })
   app.get('/app/instance/world-maintenance', async (request) => {
     const parsed = worldMaintenanceQuerySchema.safeParse(request.query)
-    if (!parsed.success) return businessError('请求参数无效', request)
+    if (!parsed.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     // 先校验实例授权，再读取检查点；任务状态不依赖控制台读取权限。
     let authorized = await authorizeInstance(request, parsed.data.instanceId, 'world:read')
     if (authorized.error) {
@@ -67,7 +68,7 @@ export function registerWorldMaintenanceRoutes(app: FastifyInstance): void {
   })
   app.post('/app/instance/world-maintenance/continue', async (request) => {
     const parsed = worldMaintenanceContinueSchema.safeParse(request.body)
-    if (!parsed.success) return businessError('请求参数无效', request)
+    if (!parsed.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     let initialAuth = await authorizeInstance(request, parsed.data.instanceId, 'world:reset')
     if (initialAuth.error) initialAuth = await authorizeInstance(request, parsed.data.instanceId, 'world:rollback')
     if (initialAuth.error) return initialAuth.error
@@ -85,7 +86,7 @@ export function registerWorldMaintenanceRoutes(app: FastifyInstance): void {
   })
   app.post('/app/instance/world-maintenance/verify', async (request) => {
     const parsed = worldMaintenanceQuerySchema.safeParse(request.body)
-    if (!parsed.success || !parsed.data.operationId) return businessError('请求参数无效', request)
+    if (!parsed.success || !parsed.data.operationId) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     let initialAuth = await authorizeInstance(request, parsed.data.instanceId, 'world:reset')
     if (initialAuth.error) initialAuth = await authorizeInstance(request, parsed.data.instanceId, 'world:rollback')
     if (initialAuth.error) return initialAuth.error

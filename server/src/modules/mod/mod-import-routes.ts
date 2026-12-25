@@ -5,6 +5,7 @@ import { modImportCommitSchema, modInstanceParamsSchema, type ModItemDto } from 
 import { authorizeInstance } from '../system/auth'
 import { resolveLocalDstInstance } from '../../shared/dst/local-dst-instance'
 import { businessError, success } from '../../shared/http/response'
+import { httpStatusForAuthError } from '../../shared/http/v1-response'
 import { ModBlacklistedError } from './mod-blacklist-service'
 import { commitLocalMods, discardLocalMod, inspectLocalMod, modImportLimits } from './mod-import-service'
 
@@ -18,9 +19,9 @@ export function registerModImportRoutes(app: FastifyInstance, buildDto: (instanc
   })
   app.post('/app/instances/:instanceId/mods/import/inspect', { bodyLimit: modImportLimits().maxArchiveBytes }, async (request, reply) => {
     const parsed = modInstanceParamsSchema.safeParse(request.params)
-    if (!parsed.success) return businessError('实例参数无效', request)
+    if (!parsed.success) return businessError('实例参数无效', request, ErrorCode.INVALID_PARAMS)
     const auth = await authorizeInstance(request, parsed.data.instanceId, 'mod:install')
-    if (auth.error || !auth.context) return reply.status(403).send(auth.error)
+    if (auth.error || !auth.context) return reply.status(auth.error ? httpStatusForAuthError(auth.error) : 403).send(auth.error)
     const resolved = await resolveLocalDstInstance(parsed.data.instanceId, request, { ensureClusterDirectory: false })
     if (!resolved.ok) return resolved.error
     try {
@@ -33,7 +34,7 @@ export function registerModImportRoutes(app: FastifyInstance, buildDto: (instanc
   app.post('/app/instances/:instanceId/mods/import/commit', async (request) => {
     const params = modInstanceParamsSchema.safeParse(request.params)
     const body = modImportCommitSchema.safeParse(request.body)
-    if (!params.success || !body.success) return businessError('导入参数无效', request)
+    if (!params.success || !body.success) return businessError('导入参数无效', request, ErrorCode.INVALID_PARAMS)
     const auth = await authorizeInstance(request, params.data.instanceId, 'mod:install')
     if (auth.error || !auth.context) return auth.error
     const resolved = await resolveLocalDstInstance(params.data.instanceId, request, { ensureClusterDirectory: false })

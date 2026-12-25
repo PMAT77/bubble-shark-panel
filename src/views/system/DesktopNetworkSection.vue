@@ -29,6 +29,19 @@ const followSystemProxy = ref(true)
 const detectedProxy = ref<string | null>(null)
 const updateStatus = ref<DesktopUpdateStatus | null>(null)
 const checkingUpdate = ref(false)
+const downloadingUpdate = ref(false)
+const installingUpdate = ref(false)
+let unsubscribeUpdateStatus: (() => void) | null = null
+
+const isUpdateDownloading = computed(() =>
+  Boolean(downloadingUpdate.value || updateStatus.value?.stage === 'downloading' || updateStatus.value?.downloading),
+)
+const isUpdateDownloaded = computed(() =>
+  Boolean(updateStatus.value?.stage === 'downloaded' || updateStatus.value?.downloaded),
+)
+const isUpdateInstalling = computed(() =>
+  Boolean(installingUpdate.value || updateStatus.value?.stage === 'installing'),
+)
 
 async function loadDesktopControls() {
   if (!visible || !hasPermission('settings:read')) return
@@ -57,6 +70,21 @@ async function loadDesktopControls() {
 
 onMounted(() => {
   void loadDesktopControls()
+  if (bridge?.getUpdateStatus) {
+    void bridge.getUpdateStatus().then((status) => {
+      updateStatus.value = status
+    }).catch(() => {})
+  }
+  if (bridge?.onUpdateStatusChange) {
+    unsubscribeUpdateStatus = bridge.onUpdateStatusChange((next) => {
+      updateStatus.value = next
+    })
+  }
+})
+
+onBeforeUnmount(() => {
+  unsubscribeUpdateStatus?.()
+  unsubscribeUpdateStatus = null
 })
 
 async function handleSaveDesktopNetwork() {
@@ -110,19 +138,91 @@ async function handleToggleProxy(next: boolean) {
 }
 
 async function handleCheckDesktopUpdate() {
-  if (!bridge) return
+  if (!bridge || checkingUpdate.value) return
   checkingUpdate.value = true
   try {
     updateStatus.value = await bridge.checkAppUpdate()
+    if (updateStatus.value?.error) {
+      message.warning(updateStatus.value.error)
+    }
+  }
+  catch (err) {
+    message.error(err instanceof Error ? err.message : '检查桌面端更新失败')
   }
   finally {
     checkingUpdate.value = false
   }
 }
 
-async function handleInstallDesktopUpdate() {
+async function handleDownloadDesktopUpdate() {
+  if (!bridge || isUpdateDownloading.value) return
+  if (updateStatus.value?.isPortable) {
+    await handleOpenDesktopReleasePage()
+    return
+  }
+  downloadingUpdate.value = true
+  try {
+    if (bridge.downloadAppUpdate) {
+      const next = await bridge.downloadAppUpdate()
+      updateStatus.value = next
+      if (next.stage === 'error' && next.error) {
+        message.error(next.error)
+      }
+      else if (next.downloaded) {
+        message.success(`新版本 v${next.latestVersion ?? ''} 已下载完成`)
+      }
+    }
+    else {
+      await bridge.downloadAndInstallUpdate()
+    }
+  }
+  catch (err) {
+    message.error(err instanceof Error ? err.message : '下载桌面端更新失败')
+  }
+  finally {
+    downloadingUpdate.value = false
+  }
+}
+
+async function handleCancelDesktopDownload() {
+  if (!bridge?.cancelAppUpdateDownload) return
+  try {
+    updateStatus.value = await bridge.cancelAppUpdateDownload()
+    message.info('已取消更新下载')
+  }
+  catch (err) {
+    message.error(err instanceof Error ? err.message : '取消下载失败')
+  }
+}
+
+async function handleQuitAndInstallDesktopUpdate() {
+  if (!bridge || isUpdateInstalling.value) return
+  installingUpdate.value = true
+  try {
+    const res = bridge.quitAndInstallUpdate
+      ? await bridge.quitAndInstallUpdate()
+      : (await bridge.downloadAndInstallUpdate(), { ok: true })
+    if (!res.ok && !res.cancelled && res.error) {
+      message.error(res.error)
+    }
+  }
+  catch (err) {
+    message.error(err instanceof Error ? err.message : '启动安装程序失败')
+  }
+  finally {
+    installingUpdate.value = false
+  }
+}
+
+async function handleOpenDesktopReleasePage() {
   if (!bridge) return
-  await bridge.downloadAndInstallUpdate()
+  const url = updateStatus.value?.releaseUrl || 'https://github.com/PMAT77/bubble-shark-panel/releases/latest'
+  try {
+    await bridge.openExternalUrl(url)
+  }
+  catch (err) {
+    message.error(err instanceof Error ? err.message : '打开下载页面失败')
+  }
 }
 
 async function copyLanUrl(url: string) {
@@ -207,18 +307,51 @@ async function copyLanUrl(url: string) {
       </div>
 
       <div class="flex flex-wrap items-center gap-2 pt-2">
-        <NButton size="small" :loading="checkingUpdate" @click="handleCheckDesktopUpdate">
+        <NButton
+          v-if="!isUpdateDownloading && !isUpdateInstalling"
+          size="small"
+          :loading="checkingUpdate"
+          @click="handleCheckDesktopUpdate"
+        >
           检查桌面端更新
         </NButton>
         <NButton
-          v-if="updateStatus?.updateAvailable"
+          v-if="isUpdateDownloading"
+          size="small"
+          secondary
+          @click="handleCancelDesktopDownload"
+        >
+          取消下载（{{ updateStatus?.progressPercent ?? 0 }}%）
+        </NButton>
+        <NButton
+          v-else-if="isUpdateDownloaded && !updateStatus?.isPortable"
           size="small"
           type="primary"
-          @click="handleInstallDesktopUpdate"
+          :loading="isUpdateInstalling"
+          @click="handleQuitAndInstallDesktopUpdate"
         >
-          {{ updateStatus.isPortable ? `前往下载 ${updateStatus.latestVersion}` : `下载并安装 ${updateStatus.latestVersion}` }}
+          {{ isUpdateInstalling ? '准备安装…' : `重启并安装 ${updateStatus?.latestVersion ?? ''}`.trim() }}
         </NButton>
-        <span v-else-if="updateStatus && !updateStatus.checking && !updateStatus.error" class="text-xs text-muted-foreground">
+        <NButton
+          v-else-if="updateStatus?.updateAvailable"
+          size="small"
+          type="primary"
+          @click="handleDownloadDesktopUpdate"
+        >
+          {{ updateStatus.isPortable ? `前往下载 ${updateStatus.latestVersion}` : updateStatus.stage === 'error' ? '重试下载' : `下载更新 ${updateStatus.latestVersion}` }}
+        </NButton>
+        <NButton
+          v-if="updateStatus?.stage === 'error' && updateStatus.releaseUrl"
+          size="small"
+          secondary
+          @click="handleOpenDesktopReleasePage"
+        >
+          浏览器手动下载
+        </NButton>
+        <span v-else-if="isUpdateDownloaded" class="text-xs text-emerald-500">
+          v{{ updateStatus?.latestVersion }} 已下载完成，等待重启安装
+        </span>
+        <span v-else-if="updateStatus && !updateStatus.checking && !updateStatus.error && !updateStatus.updateAvailable" class="text-xs text-muted-foreground">
           已是最新版本 ({{ updateStatus.currentVersion }})
         </span>
         <span v-else-if="updateStatus?.error" class="text-xs text-amber-500">

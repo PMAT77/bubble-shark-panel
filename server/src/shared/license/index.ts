@@ -1,5 +1,5 @@
 import { readBrandEnv } from '../../../../shared/brand-env'
-import type { LicenseState } from '../../../../shared/contracts/license'
+import type { LicenseFile, LicenseState } from '../../../../shared/contracts/license'
 import fs from 'node:fs'
 import path from 'node:path'
 import { loadServerConfig } from '../config'
@@ -91,4 +91,47 @@ export function readLicenseState(options: { now?: Date } = {}): LicenseState {
 export function hasLicenseCapability(capability: string): boolean {
   const state = readLicenseState()
   return state.status === 'active' && state.capabilities.includes(capability as never)
+}
+
+export type WriteLicenseResult
+  = | { ok: true, filePath: string, state: LicenseState }
+    | { ok: false, message: string, state: LicenseState }
+
+/**
+ * 先完整验签与校验设备/到期，通过后再原子写入 `license.json` 并清缓存。
+ * 任何无效、篡改、过期或设备不匹配的许可都会被直接拒绝，**绝不覆盖已有有效许可**。
+ */
+export function writeLicenseFileAtomically(file: LicenseFile, options: { now?: Date } = {}): WriteLicenseResult {
+  const filePath = resolveLicenseFilePath()
+  const dataDir = path.dirname(filePath)
+  const inspection = inspectLicenseFile(file, { now: options.now, dataDir })
+  if (inspection.state.status !== 'active') {
+    return {
+      ok: false,
+      message: inspection.state.message,
+      state: inspection.state,
+    }
+  }
+
+  fs.mkdirSync(dataDir, { recursive: true })
+  const tempPath = path.join(dataDir, `.license.json.tmp.${process.pid}.${Date.now()}`)
+  try {
+    fs.writeFileSync(tempPath, `${JSON.stringify(file, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
+    fs.renameSync(tempPath, filePath)
+  }
+  catch (error) {
+    try {
+      fs.rmSync(tempPath, { force: true })
+    }
+    catch {
+      // 忽略临时文件清理异常
+    }
+    throw error
+  }
+  clearLicenseCache()
+  return {
+    ok: true,
+    filePath,
+    state: inspection.state,
+  }
 }

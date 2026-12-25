@@ -51,6 +51,18 @@ export const pluginCapabilitySchema = z.enum([
   'network:outbound',
   /** 读取面板的用户操作审计（谁在什么时候改了什么） */
   'operations:read',
+  /** 订阅面板事件总线（崩溃、备份、启停、玩家进出与聊天等） */
+  'events:subscribe',
+  /** 发送安全转义后的全服游戏公告 */
+  'console:announce',
+  /** 读取在线玩家名单 */
+  'players:read',
+  /** 踢出在线玩家（危险：会影响线上玩家） */
+  'players:kick',
+  /** 注册由宿主托管的周期调度任务 */
+  'scheduler:manage',
+  /** 挂载隔离的命名空间扩展路由（/api/v1/plugins/:id/ext/*） */
+  'http:route',
 ])
 export type PluginCapability = z.infer<typeof pluginCapabilitySchema>
 
@@ -58,6 +70,7 @@ export type PluginCapability = z.infer<typeof pluginCapabilitySchema>
 export const DANGEROUS_PLUGIN_CAPABILITIES: readonly PluginCapability[] = [
   'instances:lifecycle',
   'console:write',
+  'players:kick',
   'backups:write',
   'backups:delete',
   'network:outbound',
@@ -72,6 +85,73 @@ export const PLUGIN_ID_PATTERN = /^[a-z][a-z0-9-]{2,63}$/
 /** 语义化版本（允许预发布后缀），宿主与插件的兼容判断都基于它 */
 export const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
 
+/** L2 声明式配置字段类型 */
+export const pluginConfigFieldTypeSchema = z.enum([
+  'string',
+  'secret',
+  'number',
+  'boolean',
+  'select',
+  'multiselect',
+  'instanceSelect',
+  'textarea',
+])
+export type PluginConfigFieldType = z.infer<typeof pluginConfigFieldTypeSchema>
+
+export const pluginConfigOptionSchema = z.object({
+  label: z.string().trim().min(1).max(80),
+  value: z.union([z.string(), z.number()]),
+})
+export type PluginConfigOption = z.infer<typeof pluginConfigOptionSchema>
+
+export const pluginConfigFieldSchema = z.object({
+  key: z.string().regex(/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/, '配置字段键名须以字母开头，仅含字母、数字、下划线、点或连字符'),
+  label: z.string().trim().min(1).max(80),
+  type: pluginConfigFieldTypeSchema,
+  description: z.string().trim().max(300).optional(),
+  required: z.boolean().optional(),
+  placeholder: z.string().trim().max(160).optional(),
+  default: z.unknown().optional(),
+  min: z.number().finite().optional(),
+  max: z.number().finite().optional(),
+  step: z.number().positive().optional(),
+  options: z.array(pluginConfigOptionSchema).max(100).optional(),
+})
+export type PluginConfigField = z.infer<typeof pluginConfigFieldSchema>
+
+export const pluginConfigSchemaSpec = z.object({
+  title: z.string().trim().max(80).optional(),
+  description: z.string().trim().max(300).optional(),
+  fields: z.array(pluginConfigFieldSchema).max(60),
+})
+export type PluginConfigSchemaSpec = z.infer<typeof pluginConfigSchemaSpec>
+
+export const pluginActionSpecSchema = z.object({
+  id: z.string().regex(/^[a-z][a-z0-9-]{1,47}$/, '动作标识须为小写字母开头的短横线标识符'),
+  label: z.string().trim().min(1).max(40),
+  description: z.string().trim().max(200).optional(),
+  variant: z.enum(['default', 'primary', 'warning', 'error']).optional(),
+  confirmMessage: z.string().trim().max(240).optional(),
+})
+export type PluginActionSpec = z.infer<typeof pluginActionSpecSchema>
+
+export const pluginNetworkSpecSchema = z.object({
+  allowedHosts: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
+  allowLocal: z.boolean().optional(),
+})
+export type PluginNetworkSpec = z.infer<typeof pluginNetworkSpecSchema>
+
+export const pluginExtApiSpecSchema = z.object({
+  enabled: z.boolean(),
+  description: z.string().trim().max(240).optional(),
+})
+export type PluginExtApiSpec = z.infer<typeof pluginExtApiSpecSchema>
+
+export const pluginCommercialSpecSchema = z.object({
+  requiredLicense: licenseCapabilitySchema.nullable().optional(),
+})
+export type PluginCommercialSpec = z.infer<typeof pluginCommercialSpecSchema>
+
 export const pluginManifestSchema = z.object({
   id: z.string().regex(PLUGIN_ID_PATTERN, '插件标识需为小写字母、数字与连字符，且以字母开头'),
   name: z.string().trim().min(1).max(80),
@@ -81,13 +161,22 @@ export const pluginManifestSchema = z.object({
   kind: pluginKindSchema,
   /** 可执行入口，相对于插件目录；打包时由发布方写入 */
   entry: z.string().trim().min(1).max(200),
-  capabilities: z.array(pluginCapabilitySchema).max(16),
+  capabilities: z.array(pluginCapabilitySchema).max(24),
   description: z.string().trim().max(400).optional(),
   author: z.string().trim().max(120).optional(),
   /** 许可提示（例如「商业授权」），仅用于管理员界面显示 */
   license: z.string().trim().max(120).optional(),
   /** 插件自带的、需要宿主显示的说明（如「需要 Pro 授权」） */
   requiresLicense: z.boolean().optional(),
+  /** v2 可选元数据与 L2 声明式扩展 */
+  minPanelVersion: z.string().regex(SEMVER_PATTERN).optional(),
+  homepage: z.string().url().max(300).optional(),
+  repository: z.string().url().max(300).optional(),
+  network: pluginNetworkSpecSchema.optional(),
+  configSchema: pluginConfigSchemaSpec.optional(),
+  actions: z.array(pluginActionSpecSchema).max(16).optional(),
+  extApi: pluginExtApiSpecSchema.optional(),
+  commercial: pluginCommercialSpecSchema.optional(),
 })
 export type PluginManifest = z.infer<typeof pluginManifestSchema>
 
@@ -101,7 +190,8 @@ export type PluginManifest = z.infer<typeof pluginManifestSchema>
  * 递增规则：只在**破坏性**变更时 +1（移除或改变已有能力语义）。
  * 只增能力（新方法、新可选字段）时不递增，老插件继续可用。
  */
-export const PLUGIN_HOST_API_VERSION = 1
+export const PLUGIN_HOST_API_VERSION = 2
+export const PLUGIN_SUPPORTED_API_VERSIONS = [1, 2] as const
 
 export type PluginApiCompatibility
   = | { ok: true }
@@ -118,18 +208,21 @@ export function checkPluginApiCompatibility(
   manifestApiVersion: number,
   hostApiVersion: number = PLUGIN_HOST_API_VERSION,
 ): PluginApiCompatibility {
+  if (manifestApiVersion > hostApiVersion) {
+    return {
+      ok: false,
+      message: `插件需要的接口版本 ${manifestApiVersion} 高于当前面板的 ${hostApiVersion}：请先升级面板。`,
+    }
+  }
+  if (hostApiVersion >= 2 && (PLUGIN_SUPPORTED_API_VERSIONS as readonly number[]).includes(manifestApiVersion)) {
+    return { ok: true }
+  }
   if (manifestApiVersion === hostApiVersion) {
     return { ok: true }
   }
-  if (manifestApiVersion < hostApiVersion) {
-    return {
-      ok: false,
-      message: `插件面向的接口版本 ${manifestApiVersion} 低于当前面板的 ${hostApiVersion}：请更新插件。`,
-    }
-  }
   return {
     ok: false,
-    message: `插件需要的接口版本 ${manifestApiVersion} 高于当前面板的 ${hostApiVersion}：请先升级面板。`,
+    message: `插件面向的接口版本 ${manifestApiVersion} 低于当前面板的 ${hostApiVersion}：请更新插件。`,
   }
 }
 
@@ -140,12 +233,12 @@ export function checkPluginApiCompatibility(
 /**
  * 商业插件签名文件（`plugin.signature.json`）。
  *
- * 为什么签名对象是清单而不是整个压缩包：tar.gz 的字节会因打包工具与时间戳变化，
- * 对包体签名会让「同一份内容、两次打包」无法复现。而清单里已经包含 id、version、
- * apiVersion、capabilities 等**全部授权相关的字段**，签清单等价于签授权；
- * 包体完整性由发布方的 `.sha256` 负责（与面板自身的发布纪律一致）。
+ * - `version: 1`（历史旧格式，仅签清单，无代码文件哈希）：仅供识别旧包并给出「需重签」提示，宿主运行时拒绝装载；
+ * - `version: 2`（现行格式）：签名覆盖规范化清单 SHA-256 与插件包内全部文件的 SHA-256 清单，防止替换代码文件绕过验签。
  */
-export const pluginSignatureSchema = z.object({
+export const sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/, '须为 64 位小写十六进制 SHA-256')
+
+export const pluginSignatureV1Schema = z.object({
   version: z.literal(1),
   pluginId: z.string().regex(PLUGIN_ID_PATTERN),
   /** 发布方标识（例如 gsh-official），便于区分第三方签名 */
@@ -155,28 +248,66 @@ export const pluginSignatureSchema = z.object({
   /** 对规范化后的清单 JSON 的 Ed25519 签名（base64） */
   signature: z.string().trim().min(1),
 })
+export type PluginSignatureV1 = z.infer<typeof pluginSignatureV1Schema>
+
+export const pluginSignatureV2Schema = z.object({
+  version: z.literal(2),
+  pluginId: z.string().regex(PLUGIN_ID_PATTERN),
+  /** 发布方标识（例如 gsh-official / bsp-official），便于区分第三方签名 */
+  publisher: z.string().trim().min(1).max(80),
+  /** 签发时间（ISO 8601） */
+  signedAt: z.string().trim().min(1),
+  /** 规范化 `plugin.json` 的 SHA-256（hex） */
+  manifestSha256: sha256HexSchema,
+  /** 插件目录内全部受控文件的相对路径（POSIX `/`）→ SHA-256（hex） */
+  files: z.record(z.string().min(1).max(400), sha256HexSchema),
+  /** 对规范化签名载荷（不含 signature 字段）的 Ed25519 签名（base64） */
+  signature: z.string().trim().min(1),
+})
+export type PluginSignatureV2 = z.infer<typeof pluginSignatureV2Schema>
+
+export const pluginSignatureSchema = z.discriminatedUnion('version', [
+  pluginSignatureV1Schema,
+  pluginSignatureV2Schema,
+])
 export type PluginSignature = z.infer<typeof pluginSignatureSchema>
 
-/**
- * 清单的规范化形式，签名与验签共用。
- *
- * 与授权许可同一套做法（见 `shared/contracts/license.ts` 的 `canonicalizeLicensePayload`）：
- * 按键名排序、剔除 `undefined`，保证「同一份清单、两种字节、验签随机失败」不会发生。
- */
-export function canonicalizePluginManifest(manifest: PluginManifest): string {
-  const normalize = (value: unknown): unknown => {
-    if (Array.isArray(value)) {
-      return value.map(normalize)
+/** 规范化 JSON（按键名排序、剔除 undefined），供签名与验签共用 */
+function canonicalizeJson(value: unknown): string {
+  const normalize = (node: unknown): unknown => {
+    if (Array.isArray(node)) {
+      return node.map(normalize)
     }
-    if (value && typeof value === 'object') {
-      const entries = Object.entries(value as Record<string, unknown>)
+    if (node && typeof node === 'object') {
+      const entries = Object.entries(node as Record<string, unknown>)
         .filter(([, item]) => item !== undefined)
         .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
       return Object.fromEntries(entries.map(([key, item]) => [key, normalize(item)]))
     }
-    return value
+    return node
   }
-  return JSON.stringify(normalize(manifest))
+  return JSON.stringify(normalize(value))
+}
+
+/**
+ * 清单的规范化形式，签名与验签共用。
+ */
+export function canonicalizePluginManifest(manifest: PluginManifest): string {
+  return canonicalizeJson(manifest)
+}
+
+/**
+ * v2 签名载荷规范化形式：覆盖版本、插件 ID、发布方、签发时间、清单哈希与全部文件哈希清单。
+ */
+export function canonicalizePluginSignaturePayloadV2(input: Omit<PluginSignatureV2, 'signature'>): string {
+  return canonicalizeJson({
+    version: 2,
+    pluginId: input.pluginId,
+    publisher: input.publisher,
+    signedAt: input.signedAt,
+    manifestSha256: input.manifestSha256,
+    files: input.files,
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -258,6 +389,13 @@ export const pluginListItemSchema = z.object({
   author: z.string().nullable(),
   /** 插件目录名（相对插件根目录）；invalid 时也给出，便于人工排查 */
   directory: z.string(),
+  /** L2 声明式配置 Schema、测试动作与扩展路由元数据（均为可选） */
+  configSchema: pluginConfigSchemaSpec.nullable().optional(),
+  actions: z.array(pluginActionSpecSchema).optional(),
+  extApiEnabled: z.boolean().optional(),
+  homepage: z.string().nullable().optional(),
+  repository: z.string().nullable().optional(),
+  hasConfig: z.boolean().optional(),
   /** 进程运行状态；宿主未管理进程（如装载失败）时为 stopped */
   runtime: z.object({
     /**
@@ -346,6 +484,10 @@ export const pluginPackageAnalysisSchema = z.object({
   hasDangerousCapabilities: z.boolean(),
   /** 装完还缺哪项授权；null 表示不缺。命名用 gap 而不是 hasLicense，避免把「有包没许可」误读成错误 */
   requiredLicenseGap: z.string().nullable(),
+  /** 是否检测到已安装同名插件及当前版本（用于覆盖升级提示） */
+  existingInstalled: z.boolean().optional(),
+  existingVersion: z.string().nullable().optional(),
+  description: z.string().nullable().optional(),
 })
 export type PluginPackageAnalysis = z.infer<typeof pluginPackageAnalysisSchema>
 
@@ -358,6 +500,8 @@ export type PluginImportInspectResult = z.infer<typeof pluginImportInspectResult
 export const pluginImportRequestSchema = z.object({
   /** 第一步返回的 uploadId（服务端签发的 UUID） */
   uploadId: z.string().trim().min(1).max(64),
+  /** 是否覆盖升级已安装同名插件（保留 plugin-data/<id>） */
+  overwriteExisting: z.boolean().optional(),
 })
 export type PluginImportRequest = z.infer<typeof pluginImportRequestSchema>
 

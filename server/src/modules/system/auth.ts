@@ -8,11 +8,13 @@ import {
   findRoleKindByUserId,
   findUserByToken,
   hasInstanceGrant,
+  isApiTokenRaw,
   listGrantedInstanceIds,
+  lookupApiTokenStatusByRawToken,
   userMustChangePassword,
 } from '../../shared/db/index'
 import { businessError, unauthorized } from '../../shared/http/response'
-import { normalizeRequestToken } from '../../shared/http/token'
+import { resolveHeaderToken } from '../../shared/http/token'
 
 const FORCE_PASSWORD_CHANGE_ALLOWED_PATHS = new Set([
   '/app/account/password/edit',
@@ -31,7 +33,7 @@ const FORCE_PASSWORD_CHANGE_ALLOWED_PATHS = new Set([
 ])
 
 function getTokenByRequest(request: FastifyRequest): string | undefined {
-  const token = normalizeRequestToken(request.headers.token)
+  const token = resolveHeaderToken(request.headers)
   if (!token) {
     return undefined
   }
@@ -44,6 +46,8 @@ interface AuthOptions {
 
 export interface RequirePermissionOptions extends AuthOptions {
   permissions?: string | string[]
+  /** 是否允许个人访问令牌（PAT）访问；成员、角色、改密、PAT 管理等高敏接口传 false */
+  allowPat?: boolean
 }
 
 export interface AuthorizedUser {
@@ -51,10 +55,21 @@ export interface AuthorizedUser {
   account: string
 }
 
+export interface AuthorizedPatInfo {
+  id: string
+  name: string
+  mcpProfile: 'readonly' | 'safe-ops'
+  scopes: string[]
+  instanceScope: 'all' | 'selected'
+  instanceIds: string[]
+}
+
 export interface AuthorizedContext {
   token: string
   user: AuthorizedUser
   permissions: string[]
+  authMethod?: 'session' | 'pat'
+  pat?: AuthorizedPatInfo
 }
 
 function resolveToken(request: FastifyRequest, options?: AuthOptions): string | undefined {
@@ -88,6 +103,73 @@ export async function resolveAuthorizedContext(
   if (!token) {
     return { error: unauthorized(request) }
   }
+
+  const requiredPermissions = normalizeRequiredPermissions(options?.permissions)
+
+  if (isApiTokenRaw(token)) {
+    const lookup = await lookupApiTokenStatusByRawToken(token, { ip: request.ip })
+    if (lookup.status === 'invalid') {
+      return { error: businessError('个人访问令牌无效', request, ErrorCode.TOKEN_INVALID) }
+    }
+    if (lookup.status === 'revoked') {
+      return { error: businessError('个人访问令牌已吊销或已过期', request, ErrorCode.TOKEN_REVOKED) }
+    }
+    if (options?.allowPat === false) {
+      return { error: businessError('个人访问令牌无权执行该管理操作', request, ErrorCode.FORBIDDEN) }
+    }
+    if (await cachedRoleKind(request, lookup.user.id) === 'guest') {
+      return { error: businessError('只读游客账号不支持使用个人访问令牌', request, ErrorCode.FORBIDDEN) }
+    }
+    if (
+      userMustChangePassword(lookup.user)
+      && !FORCE_PASSWORD_CHANGE_ALLOWED_PATHS.has(request.url.split('?')[0] ?? '')
+    ) {
+      return {
+        error: businessError(
+          '首次登录须修改初始密码',
+          request,
+          ErrorCode.FORCE_PASSWORD_CHANGE,
+          { mustChangePassword: true },
+        ),
+      }
+    }
+
+    const userPermissions = await findPermissionsByUserId(lookup.user.id)
+    const patScopeSet = new Set(lookup.token.scopes)
+    const effectivePermissions = userPermissions.filter(permission => patScopeSet.has(permission))
+    const effectiveSet = new Set(effectivePermissions)
+    if (requiredPermissions.length > 0) {
+      const hasAllPermissions = requiredPermissions.every(permission => effectiveSet.has(permission))
+      if (!hasAllPermissions) {
+        return {
+          error: businessError('个人访问令牌无权限执行该操作', request, ErrorCode.FORBIDDEN, {
+            requiredPermissions,
+          }),
+        }
+      }
+    }
+
+    return {
+      context: {
+        token,
+        user: {
+          id: lookup.user.id,
+          account: lookup.user.account,
+        },
+        permissions: effectivePermissions,
+        authMethod: 'pat',
+        pat: {
+          id: lookup.token.id,
+          name: lookup.token.name,
+          mcpProfile: lookup.token.mcpProfile,
+          scopes: lookup.token.scopes,
+          instanceScope: lookup.token.instanceScope,
+          instanceIds: lookup.token.instanceIds,
+        },
+      },
+    }
+  }
+
   const user = await findUserByToken(token)
   if (!user) {
     return { error: unauthorized(request) }
@@ -107,7 +189,6 @@ export async function resolveAuthorizedContext(
     }
   }
 
-  const requiredPermissions = normalizeRequiredPermissions(options?.permissions)
   let permissions: string[] = []
   if (requiredPermissions.length > 0) {
     permissions = await findPermissionsByUserId(user.id)
@@ -151,6 +232,7 @@ export async function resolveAuthorizedContext(
         account: user.account,
       },
       permissions,
+      authMethod: 'session',
     },
   }
 }
@@ -196,13 +278,18 @@ export async function verifyAuthorized(request: FastifyRequest): Promise<ApiErro
 export async function resolveAnyReadPermission(
   request: FastifyRequest,
   permissions: readonly [ReadPermissionKey, ...ReadPermissionKey[]],
+  options?: Pick<RequirePermissionOptions, 'allowPat'>,
 ): Promise<{ error?: ApiErrorResponse, context?: AuthorizedContext }> {
-  const auth = await resolveAuthorizedContext(request)
+  const auth = await resolveAuthorizedContext(request, options)
   if (auth.error || !auth.context) {
     return { error: auth.error ?? unauthorized(request) }
   }
-  // resolveAuthorizedContext 只在传了权限点时才查权限表，这里需要完整集合，所以显式取一次
-  const granted = new Set(await findPermissionsByUserId(auth.context.user.id))
+  // PAT 在 resolveAuthorizedContext 里已完成「账号权限 ∩ 令牌作用域」计算；会话请求按需读取完整权限集合
+  const granted = new Set(
+    auth.context.authMethod === 'pat'
+      ? auth.context.permissions
+      : await findPermissionsByUserId(auth.context.user.id),
+  )
   if (permissions.some(permission => granted.has(permission))) {
     return { context: auth.context }
   }
@@ -222,8 +309,9 @@ export async function resolveAnyReadPermission(
 export async function requireAnyReadPermission(
   request: FastifyRequest,
   permissions: readonly [ReadPermissionKey, ...ReadPermissionKey[]],
+  options?: Pick<RequirePermissionOptions, 'allowPat'>,
 ): Promise<ApiErrorResponse | undefined> {
-  const auth = await resolveAnyReadPermission(request, permissions)
+  const auth = await resolveAnyReadPermission(request, permissions, options)
   return auth.error
 }
 
@@ -338,6 +426,13 @@ export async function authorizeInstance(
   if (!await cachedHasGrant(request, userId, instanceId)) {
     return { error: businessError('没有该实例的访问权限', request, ErrorCode.FORBIDDEN) }
   }
+  if (
+    auth.context.authMethod === 'pat'
+    && auth.context.pat?.instanceScope === 'selected'
+    && !auth.context.pat.instanceIds.includes(instanceId)
+  ) {
+    return { error: businessError('没有该实例的访问权限', request, ErrorCode.FORBIDDEN) }
+  }
 
   return { context: auth.context }
 }
@@ -357,8 +452,12 @@ export async function resolveInstanceScope(
   if (auth.error || !auth.context) {
     return { error: auth.error ?? unauthorized(request) }
   }
-  const instanceIds = await cachedVisibleInstanceIds(request, auth.context.user.id)
-  return { context: auth.context, instanceIds }
+  const grantedIds = await cachedVisibleInstanceIds(request, auth.context.user.id)
+  if (auth.context.authMethod === 'pat' && auth.context.pat?.instanceScope === 'selected') {
+    const allowedSet = new Set(auth.context.pat.instanceIds)
+    return { context: auth.context, instanceIds: grantedIds.filter(id => allowedSet.has(id)) }
+  }
+  return { context: auth.context, instanceIds: grantedIds }
 }
 
 /**

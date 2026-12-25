@@ -191,6 +191,7 @@ curl -fsSL "https://raw.githubusercontent.com/PMAT77/bubble-shark-panel/v1.3.9/s
 - [Windows 桌面端安装](docs/install-windows.md) · [NAS 单容器安装](docs/install-nas.md)
 - [Docker 模式安装](docs/install-docker.md)（含[国内服务器安装说明](docs/install-docker.md#安装国内服务器)） · [裸机 systemd 模式安装](docs/install-native.md)
 - [从其他面板或裸机迁入](docs/migrate-from-other-panel.md) · [参数速查](docs/reference.md) · [内存档位](docs/MEMORY.md) · [术语表](docs/GLOSSARY.md)
+- [插件开发指南](docs/plugin-development.md) · [MCP 接入指南](docs/mcp-guide.md)
 
 ## 当前限制与安全
 

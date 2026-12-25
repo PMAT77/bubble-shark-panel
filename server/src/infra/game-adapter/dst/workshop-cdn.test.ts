@@ -2,10 +2,13 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { EventEmitter } from 'node:events'
+import { createRequire } from 'node:module'
 import { afterEach, it } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { zipSync, strToU8 } from 'fflate'
-import { downloadWorkshopContent } from './workshop-cdn.mjs'
+import { createWorkshopSession, downloadWorkshopContent } from './workshop-cdn.mjs'
+const SteamUser = createRequire(import.meta.url)('steam-user')
 import { DownloadSlots, sha1, WorkshopChunkCache, pruneWorkshopCache } from './workshop-cache.mjs'
 
 const directories: string[] = []
@@ -180,4 +183,85 @@ it('evicts idle cache files to its configured budget without following symlinks'
   fs.utimesSync(path.join(f.cacheRoot, 'old'), new Date(0), new Date(0))
   assert.equal(pruneWorkshopCache(f.cacheRoot, 16), 16)
   assert.equal(fs.existsSync(path.join(f.cacheRoot, 'old')), false)
+})
+
+it('enables webCompatibilityMode on WebSocket Steam sessions and forwards proxy settings', async () => {
+  const f = fixture()
+  let receivedOptions: Record<string, unknown> | undefined
+  let loggedOff = false
+  const fakeClient = Object.assign(new EventEmitter(), {
+    logOn() { queueMicrotask(() => fakeClient.emit('loggedOn')) },
+    logOff() { loggedOff = true },
+  })
+  const session = createWorkshopSession({
+    cacheRoot: f.cacheRoot,
+    httpProxy: 'http://127.0.0.1:7890',
+    createClient(options) {
+      receivedOptions = options
+      return fakeClient
+    },
+  })
+  await session.ready
+  assert.equal(receivedOptions?.protocol, SteamUser.EConnectionProtocol.WebSocket)
+  assert.equal(receivedOptions?.webCompatibilityMode, true)
+  assert.equal(receivedOptions?.httpProxy, 'http://127.0.0.1:7890')
+  session.close()
+  assert.equal(loggedOff, true)
+})
+
+it('clears steam-user stale _connectionClosed flag on auth retry until session is closed', async () => {
+  const f = fixture()
+  const observedFlags: boolean[] = []
+  let attempts = 0
+  const fakeClient: any = Object.assign(new EventEmitter(), {
+    steamID: null,
+    _connectionClosed: false,
+    _doConnection() {
+      observedFlags.push(fakeClient._connectionClosed)
+      if (fakeClient._connectionClosed) return
+      attempts++
+      if (attempts === 1) {
+        // 复现 steam-user@5.3.0 认证期断连：先置 _connectionClosed=true，再调度下次 _doConnection
+        fakeClient._connectionClosed = true
+        queueMicrotask(() => fakeClient._doConnection())
+        return
+      }
+      fakeClient.steamID = { toString: () => 'anon' }
+      queueMicrotask(() => fakeClient.emit('loggedOn'))
+    },
+    logOn() { queueMicrotask(() => fakeClient._doConnection()) },
+    logOff() { fakeClient._connectionClosed = true },
+  })
+  const session = createWorkshopSession({ cacheRoot: f.cacheRoot, createClient: () => fakeClient })
+  await session.ready
+  assert.deepEqual(observedFlags, [false, false])
+  assert.equal(attempts, 2)
+
+  session.close()
+  fakeClient.steamID = null
+  fakeClient._connectionClosed = true
+  fakeClient._doConnection()
+  assert.equal(observedFlags[2], true)
+  assert.equal(attempts, 2)
+})
+
+it('aborts hung Steam login on connectTimeoutMs with connection stage and calls logOff', async () => {
+  const f = fixture()
+  let loggedOff = false
+  const fakeClient = Object.assign(new EventEmitter(), {
+    steamID: null,
+    logOn() {},
+    logOff() { loggedOff = true },
+  })
+  const session = createWorkshopSession({
+    cacheRoot: f.cacheRoot,
+    connectTimeoutMs: 40,
+    createClient: () => fakeClient,
+  })
+  await assert.rejects(
+    session.ready,
+    (error: any) => /超时/.test(error?.message ?? '') && error?.failureStage === 'connection',
+  )
+  assert.equal(session.signal.aborted, true)
+  assert.equal(loggedOff, true)
 })

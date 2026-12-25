@@ -1,0 +1,90 @@
+{
+  "id": "community-chat-webhook-demo",
+  "name": "社区示例：聊天联动与告警转发",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "kind": "community",
+  "entry": "plugin.mjs",
+  "capabilities": [
+    "events:subscribe",
+    "console:announce",
+    "network:outbound",
+    "storage:kv",
+    "http:route"
+  ],
+  "description": "演示社区插件完整用法：订阅游戏聊天、崩服与玩家进出事件，关键词触发全服公告，经宿主安全代理转发 Webhook，持久化 KV 统计并提供扩展查询路由。",
+  "author": "BubbleSharkPanel 社区示例",
+  "network": {
+    "allowedHosts": [],
+    "allowLocal": false
+  },
+  "configSchema": {
+    "title": "聊天联动与 Webhook 配置",
+    "description": "修改保存后立即热生效，无需重启插件。生产使用建议在 plugin.json 的 network.allowedHosts 中收紧目标域名。",
+    "fields": [
+      {
+        "key": "instanceId",
+        "label": "目标实例（留空监听全部）",
+        "type": "instanceSelect",
+        "description": "选择后仅对该实例响应关键词公告并转发事件。",
+        "default": ""
+      },
+      {
+        "key": "webhookUrl",
+        "label": "Webhook 接收地址",
+        "type": "string",
+        "placeholder": "https://example.com/webhook",
+        "default": ""
+      },
+      {
+        "key": "webhookSecret",
+        "label": "Webhook 密钥（可选）",
+        "type": "secret",
+        "placeholder": "会以 X-Webhook-Secret 请求头附加；留空保值"
+      },
+      {
+        "key": "triggerKeyword",
+        "label": "聊天触发关键词",
+        "type": "string",
+        "description": "玩家聊天包含该关键词时自动发送全服公告，留空关闭自动回复。",
+        "default": "!help"
+      },
+      {
+        "key": "replyMessage",
+        "label": "自动回复公告内容",
+        "type": "textarea",
+        "default": "欢迎游玩！输入 !help 查看帮助，请文明游戏。"
+      },
+      {
+        "key": "forwardCrashAlerts",
+        "label": "转发崩服异常事件",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "forwardPlayerEvents",
+        "label": "转发玩家进出事件",
+        "type": "boolean",
+        "default": false
+      }
+    ]
+  },
+  "actions": [
+    {
+      "id": "test-webhook",
+      "label": "发送测试 Webhook",
+      "description": "向当前配置的 Webhook 地址发送测试消息",
+      "variant": "primary"
+    },
+    {
+      "id": "reset-stats",
+      "label": "清零统计计数",
+      "variant": "warning",
+      "confirmMessage": "确认清零已累计的事件与触发统计吗？"
+    }
+  ],
+  "extApi": {
+    "enabled": true,
+    "description": "提供 GET /stats 查询事件转发与关键词触发统计"
+  }
+}

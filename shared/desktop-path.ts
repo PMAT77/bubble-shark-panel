@@ -105,6 +105,21 @@ export function isSameOrNestedWindowsPath(a: string, b: string): boolean {
   return normA.startsWith(prefixB) || normB.startsWith(prefixA)
 }
 
+/** 校验非便携模式下数据目录或世界目录是否误放入软件安装目录内，防止更新或重装时清空存档。 */
+export function validateDesktopDataPathAgainstInstallDir(
+  targetPath: string,
+  appInstallDir: string | null | undefined,
+  options: { isPortable?: boolean } = {},
+): string | undefined {
+  if (options.isPortable || !appInstallDir?.trim()) {
+    return undefined
+  }
+  if (isSameOrNestedWindowsPath(targetPath, appInstallDir)) {
+    return '不能将面板数据或世界目录放在软件安装目录内（更新或重装软件时会清空安装目录导致存档丢失），请选择独立目录（如 D:\\BubbleSharkData）'
+  }
+  return undefined
+}
+
 /** 拼接 Windows 路径并规范化分隔符。 */
 export function joinWindowsPath(base: string, ...segments: string[]): string {
   const cleanSegments = segments

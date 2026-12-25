@@ -1,13 +1,36 @@
 {
   "id": "example-audit-reporter",
   "name": "示例：调用记录播报",
-  "version": "1.0.0",
-  "apiVersion": 1,
+  "version": "2.0.0",
+  "apiVersion": 2,
   "kind": "community",
   "entry": "plugin.mjs",
   "capabilities": [
     "instances:read"
   ],
-  "description": "演示插件如何调用宿主能力：读取实例列表、读取自己的调用记录，并把结果写到插件目录。",
-  "author": "BubbleSharkPanel 示例"
+  "description": "演示 v2 插件如何读取表单配置、调用宿主能力（实例列表与自己的调用记录），并把结果写到插件独立数据目录。",
+  "author": "BubbleSharkPanel 示例",
+  "configSchema": {
+    "title": "播报参数",
+    "description": "配置输出摘要时读取的调用记录条数与筛选范围（保存在 plugin-data/example-audit-reporter/config.json）。",
+    "fields": [
+      {
+        "key": "auditLimit",
+        "label": "最近审计记录条数",
+        "type": "number",
+        "description": "读取自身最近多少条宿主能力调用记录写入 summary.json。",
+        "default": 20,
+        "min": 1,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "includeStopped",
+        "label": "包含已停止实例",
+        "type": "boolean",
+        "description": "关闭后 summary.json 中的 instanceCount 仅统计正在运行的实例。",
+        "default": true
+      }
+    ]
+  }
 }

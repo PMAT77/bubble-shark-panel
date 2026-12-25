@@ -6,6 +6,7 @@ import {
   buildDefaultDataRoot,
   DesktopConfigStore,
   detectLocalDrivesViaStatfs,
+  discoverExistingDataRoots,
   isPortableRuntime,
   pickRecommendedDrive,
   readDesktopNetworkConfig,
@@ -196,5 +197,71 @@ describe('desktop config-store', () => {
       { letter: 'C', rootPath: 'C:\\', freeGb: 100, totalGb: 250, isSystemDrive: false },
       { letter: 'D', rootPath: 'D:\\', freeGb: 400, totalGb: 500, isSystemDrive: true },
     ])
+  })
+
+  it('rejects dataRoot or defaultWorldRoot inside appInstallDir for non-portable installs only', () => {
+    const appRoot = makeTempDir()
+    const installedStore = new DesktopConfigStore({
+      appRoot,
+      isPortable: false,
+      appInstallDir: 'D:\\Apps\\BubbleSharkPanel',
+    })
+    expect(() => installedStore.setDataRoot('D:\\Apps\\BubbleSharkPanel\\data')).toThrow(/安装目录/)
+    expect(() => installedStore.updatePreferences({ defaultWorldRoot: 'D:\\Apps\\BubbleSharkPanel\\worlds' })).toThrow(/安装目录/)
+    expect(installedStore.setDataRoot('D:\\BubbleSharkData').dataRoot).toBe('D:\\BubbleSharkData')
+
+    const portableStore = new DesktopConfigStore({
+      appRoot: makeTempDir(),
+      isPortable: true,
+      appInstallDir: 'D:\\Apps\\BubbleSharkPanel',
+    })
+    expect(portableStore.setDataRoot('D:\\Apps\\BubbleSharkPanel\\portable-data\\game-data').dataRoot)
+      .toBe('D:\\Apps\\BubbleSharkPanel\\portable-data\\game-data')
+  })
+
+  it('auto-reuses a single discovered existing data root on fresh non-portable boot and skips ambiguous multi-matches', async () => {
+    const appRootSingle = makeTempDir()
+    const storeSingle = new DesktopConfigStore({ appRoot: appRootSingle, isPortable: false })
+    const drives = [
+      { letter: 'C', rootPath: 'C:\\', freeGb: 120, totalGb: 500, isSystemDrive: true },
+      { letter: 'E', rootPath: 'E:\\', freeGb: 900, totalGb: 1000, isSystemDrive: false },
+    ]
+    const reused = await storeSingle.ensureInitialDataRoot({
+      drives,
+      discoverCandidates: () => [{
+        path: 'D:\\BubbleSharkData',
+        source: 'drive-default',
+        instanceCount: 2,
+        instanceNames: ['w1', 'w2'],
+        backupCount: 1,
+        updatedAt: '2026-12-20T00:00:00.000Z',
+      }],
+    })
+    expect(reused).toBe('D:\\BubbleSharkData')
+
+    const appRootMulti = makeTempDir()
+    const storeMulti = new DesktopConfigStore({ appRoot: appRootMulti, isPortable: false })
+    const fallback = await storeMulti.ensureInitialDataRoot({
+      drives,
+      discoverCandidates: () => [
+        { path: 'D:\\BubbleSharkData', source: 'drive-default', instanceCount: 1, instanceNames: ['w1'], backupCount: 0, updatedAt: null },
+        { path: 'F:\\BubbleSharkData', source: 'drive-default', instanceCount: 1, instanceNames: ['w2'], backupCount: 0, updatedAt: null },
+      ],
+    })
+    expect(fallback).toBe('E:\\BubbleSharkData')
+
+    // discoverExistingDataRoots 应过滤掉空/无库候选并识别抢救目录
+    const localAppData = makeTempDir()
+    const recoveredDir = path.join(localAppData, 'BubbleSharkPanel-Recovered-Data')
+    fs.mkdirSync(path.join(recoveredDir, 'panel'), { recursive: true })
+    const fakeSqlite = Buffer.alloc(128)
+    Buffer.from('SQLite format 3\0', 'ascii').copy(fakeSqlite)
+    fs.writeFileSync(path.join(recoveredDir, 'panel', 'bubblesharkpanel.sqlite'), fakeSqlite)
+    const found = discoverExistingDataRoots([], {
+      localAppDataDir: localAppData,
+      validatePath: () => undefined,
+    })
+    expect(found).toHaveLength(1)
+    expect(found[0]?.source).toBe('recovered')
   })
 })

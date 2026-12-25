@@ -1,3 +1,4 @@
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import type { FastifyInstance } from 'fastify'
 import type { ApiErrorResponse, ApiSuccessResponse } from '../../../../shared/contracts/api'
 import {
@@ -42,7 +43,7 @@ import {
 export function registerRbacRoutes(app: FastifyInstance) {
   // ── 角色 ──────────────────────────────────────────────────────────────
   app.get('/app/system/roles', async (request): Promise<ApiSuccessResponse<RoleListItem[]> | ApiErrorResponse> => {
-    const auth = await resolveAuthorizedContext(request, { permissions: 'role:read' })
+    const auth = await resolveAuthorizedContext(request, { permissions: 'role:read', allowPat: false })
     if (auth.error || !auth.context) {
       return auth.error ?? unauthorized(request)
     }
@@ -57,7 +58,7 @@ export function registerRbacRoutes(app: FastifyInstance) {
    * 且只返回选中一个角色所需的最小字段（成员页用它把内置角色标成「只读」）。
    */
   app.get('/app/system/role-options', async (request): Promise<ApiSuccessResponse<RoleOptionItem[]> | ApiErrorResponse> => {
-    const authError = await requireAnyReadPermission(request, ['role:read', 'member:read'])
+    const authError = await requireAnyReadPermission(request, ['role:read', 'member:read'], { allowPat: false })
     if (authError) {
       return authError
     }
@@ -66,7 +67,7 @@ export function registerRbacRoutes(app: FastifyInstance) {
   })
 
   app.post('/app/system/roles/create', async (request): Promise<ApiSuccessResponse<RoleMutationResult> | ApiErrorResponse> => {
-    const auth = await resolveAuthorizedContext(request, { permissions: 'role:write' })
+    const auth = await resolveAuthorizedContext(request, { permissions: 'role:write', allowPat: false })
     if (auth.error || !auth.context) {
       return auth.error ?? unauthorized(request)
     }
@@ -82,13 +83,13 @@ export function registerRbacRoutes(app: FastifyInstance) {
   })
 
   app.post('/app/system/roles/update', async (request): Promise<ApiSuccessResponse<RoleMutationResult> | ApiErrorResponse> => {
-    const auth = await resolveAuthorizedContext(request, { permissions: 'role:write' })
+    const auth = await resolveAuthorizedContext(request, { permissions: 'role:write', allowPat: false })
     if (auth.error || !auth.context) {
       return auth.error ?? unauthorized(request)
     }
     const body = roleUpdatePayloadSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const result = await updateRole(body.data)
     if (!result.ok) {
@@ -98,13 +99,13 @@ export function registerRbacRoutes(app: FastifyInstance) {
   })
 
   app.post('/app/system/roles/delete', async (request): Promise<ApiSuccessResponse<RoleMutationResult> | ApiErrorResponse> => {
-    const auth = await resolveAuthorizedContext(request, { permissions: 'role:write' })
+    const auth = await resolveAuthorizedContext(request, { permissions: 'role:write', allowPat: false })
     if (auth.error || !auth.context) {
       return auth.error ?? unauthorized(request)
     }
     const body = roleDeletePayloadSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const result = await deleteRole(body.data.roleId)
     if (!result.ok) {
@@ -115,7 +116,7 @@ export function registerRbacRoutes(app: FastifyInstance) {
 
   // ── 成员 ──────────────────────────────────────────────────────────────
   app.get('/app/system/members', async (request): Promise<ApiSuccessResponse<MemberListItem[]> | ApiErrorResponse> => {
-    const auth = await resolveAuthorizedContext(request, { permissions: 'member:read' })
+    const auth = await resolveAuthorizedContext(request, { permissions: 'member:read', allowPat: false })
     if (auth.error || !auth.context) {
       return auth.error ?? unauthorized(request)
     }
@@ -123,7 +124,7 @@ export function registerRbacRoutes(app: FastifyInstance) {
   })
 
   app.post('/app/system/members/create', async (request): Promise<ApiSuccessResponse<MemberMutationResult> | ApiErrorResponse> => {
-    const auth = await resolveAuthorizedContext(request, { permissions: 'member:write' })
+    const auth = await resolveAuthorizedContext(request, { permissions: 'member:write', allowPat: false })
     if (auth.error || !auth.context) {
       return auth.error ?? unauthorized(request)
     }
@@ -139,13 +140,13 @@ export function registerRbacRoutes(app: FastifyInstance) {
   })
 
   app.post('/app/system/members/update', async (request): Promise<ApiSuccessResponse<MemberMutationResult> | ApiErrorResponse> => {
-    const auth = await resolveAuthorizedContext(request, { permissions: 'member:write' })
+    const auth = await resolveAuthorizedContext(request, { permissions: 'member:write', allowPat: false })
     if (auth.error || !auth.context) {
       return auth.error ?? unauthorized(request)
     }
     const body = memberUpdatePayloadSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const result = await updateMember(body.data, auth.context.user.id)
     if (!result.ok) {
@@ -155,7 +156,7 @@ export function registerRbacRoutes(app: FastifyInstance) {
   })
 
   app.post('/app/system/members/password', async (request): Promise<ApiSuccessResponse<MemberMutationResult> | ApiErrorResponse> => {
-    const auth = await resolveAuthorizedContext(request, { permissions: 'member:write' })
+    const auth = await resolveAuthorizedContext(request, { permissions: 'member:write', allowPat: false })
     if (auth.error || !auth.context) {
       return auth.error ?? unauthorized(request)
     }
@@ -171,13 +172,13 @@ export function registerRbacRoutes(app: FastifyInstance) {
   })
 
   app.post('/app/system/members/instances', async (request): Promise<ApiSuccessResponse<MemberMutationResult> | ApiErrorResponse> => {
-    const auth = await resolveAuthorizedContext(request, { permissions: 'member:write' })
+    const auth = await resolveAuthorizedContext(request, { permissions: 'member:write', allowPat: false })
     if (auth.error || !auth.context) {
       return auth.error ?? unauthorized(request)
     }
     const body = memberInstanceGrantPayloadSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const result = await setMemberInstanceGrants(body.data, auth.context.user.id)
     if (!result.ok) {
@@ -187,13 +188,13 @@ export function registerRbacRoutes(app: FastifyInstance) {
   })
 
   app.post('/app/system/members/delete', async (request): Promise<ApiSuccessResponse<MemberMutationResult> | ApiErrorResponse> => {
-    const auth = await resolveAuthorizedContext(request, { permissions: 'member:write' })
+    const auth = await resolveAuthorizedContext(request, { permissions: 'member:write', allowPat: false })
     if (auth.error || !auth.context) {
       return auth.error ?? unauthorized(request)
     }
     const body = memberDeletePayloadSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const result = await deleteMember(body.data.userId, auth.context.user.id)
     if (!result.ok) {

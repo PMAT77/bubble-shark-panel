@@ -130,7 +130,7 @@ export function registerModModule(app: FastifyInstance) {
     const parsedParams = modInstanceParamsSchema.safeParse(request.params)
     const parsedQuery = modListQuerySchema.safeParse(request.query)
     if (!parsedParams.success || !parsedQuery.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = parsedParams.data.instanceId
     const readList = async (allowCalibration: boolean) => {
@@ -166,7 +166,7 @@ export function registerModModule(app: FastifyInstance) {
     const parsedParams = modInstanceParamsSchema.safeParse(request.params)
     const parsedQuery = steamModListQuerySchema.safeParse(request.query)
     if (!parsedParams.success || !parsedQuery.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = parsedParams.data.instanceId
     const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })
@@ -213,7 +213,7 @@ export function registerModModule(app: FastifyInstance) {
     const parsedParams = modWorkshopParamsSchema.safeParse(request.params)
     const parsedQuery = steamModDetailQuerySchema.safeParse(request.query)
     if (!parsedParams.success || !parsedQuery.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = parsedParams.data.instanceId
     const workshopId = parsedParams.data.workshopId
@@ -255,7 +255,7 @@ export function registerModModule(app: FastifyInstance) {
     const parsedParams = modInstanceParamsSchema.safeParse(request.params)
     const parsedBody = modUpdateCheckPayloadSchema.safeParse(request.body ?? {})
     if (!parsedParams.success || !parsedBody.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = parsedParams.data.instanceId
     const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })
@@ -291,7 +291,7 @@ export function registerModModule(app: FastifyInstance) {
     const parsedParams = modItemParamsSchema.safeParse(request.params)
     const parsedBody = modUpdatePayloadSchema.safeParse(request.body ?? {})
     if (!parsedParams.success || !parsedBody.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = parsedParams.data.instanceId
     const modId = parsedParams.data.modId
@@ -355,7 +355,7 @@ export function registerModModule(app: FastifyInstance) {
     const parsedParams = modInstanceParamsSchema.safeParse(request.params)
     const parsedBody = modReorderPayloadSchema.safeParse(request.body ?? {})
     if (!parsedParams.success || !parsedBody.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = parsedParams.data.instanceId
     const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })
@@ -394,7 +394,7 @@ export function registerModModule(app: FastifyInstance) {
     }
     const parsedParams = modItemParamsSchema.safeParse(request.params)
     if (!parsedParams.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = parsedParams.data.instanceId
     const workshopId = parsedParams.data.modId
@@ -421,7 +421,7 @@ export function registerModModule(app: FastifyInstance) {
     const parsedParams = modItemParamsSchema.safeParse(request.params)
     const parsedBody = modConfigPayloadSchema.safeParse(request.body ?? {})
     if (!parsedParams.success || !parsedBody.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = parsedParams.data.instanceId
     const workshopId = parsedParams.data.modId
@@ -460,7 +460,7 @@ export function registerModModule(app: FastifyInstance) {
     }
     const parsedParams = modItemParamsSchema.safeParse(request.params)
     if (!parsedParams.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = parsedParams.data.instanceId
     const modId = parsedParams.data.modId

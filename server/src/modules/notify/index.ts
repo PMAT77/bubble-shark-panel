@@ -1,3 +1,4 @@
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { ApiErrorResponse, ApiSuccessResponse } from '../../../../shared/contracts/api'
 import type {
@@ -95,7 +96,7 @@ export function registerNotifyModule(app: FastifyInstance) {
     }
     const body = notifyChannelCreateRequestSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const { type, name, config } = body.data
     const requiredKeys = REQUIRED_CONFIG_KEYS[type]
@@ -127,11 +128,11 @@ export function registerNotifyModule(app: FastifyInstance) {
     }
     const body = notifyChannelUpdateRequestSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const channel = await getNotifyChannelById(body.data.channelId)
     if (!channel) {
-      return businessError('通知渠道不存在', request)
+      return businessError('通知渠道不存在', request, ErrorCode.NOT_FOUND)
     }
 
     // 配置合并：未提供的键保留原值；显式空字符串清除该键
@@ -177,11 +178,11 @@ export function registerNotifyModule(app: FastifyInstance) {
     }
     const body = notifyChannelIdRequestSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const removed = await deleteNotifyChannel(body.data.channelId)
     if (!removed) {
-      return businessError('通知渠道不存在', request)
+      return businessError('通知渠道不存在', request, ErrorCode.NOT_FOUND)
     }
     return success({ isSuccess: true }, request)
   })
@@ -193,7 +194,7 @@ export function registerNotifyModule(app: FastifyInstance) {
     }
     const body = notifyChannelIdRequestSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     try {
       await sendTestNotification(app, body.data.channelId)
@@ -225,7 +226,7 @@ export function registerNotifyModule(app: FastifyInstance) {
     }
     const body = notifySettingsSaveRequestSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     await saveNotifySettings(body.data)
     return success(body.data, request)

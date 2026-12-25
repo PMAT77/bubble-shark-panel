@@ -171,7 +171,7 @@ async function handleError(rawError: unknown) {
   const binaryRequest = isBinaryResponse(config, error.response?.data)
   const responseData = (binaryRequest
     ? await parseBinaryErrorPayload(error.response?.data)
-    : error.response?.data) as { code?: string, error?: string } | undefined
+    : error.response?.data) as { code?: string, error?: string, ok?: boolean } | undefined
   /** 二进制请求失败时把业务信封透出给调用方（含中文 error），其余仍是原来的 AxiosError */
   const rejectRequest = () => Promise.reject(binaryRequest ? (responseData ?? rawError) : rawError)
 
@@ -191,6 +191,11 @@ async function handleError(rawError: unknown) {
     void healStalePermissionSnapshot()
   }
   const showErrorToast = config?.suppressErrorToast !== true || responseData?.code === 'AUTH_FORBIDDEN'
+  // 标准 /api/v1/* 信封失败时优先展示后端中文原因，而不是 "Request failed with status code 4xx"
+  if (!binaryRequest && responseData?.ok === false && typeof responseData.error === 'string' && responseData.error) {
+    if (showErrorToast) toastBusinessErrorOnce(responseData.error)
+    return Promise.reject(responseData)
+  }
   // 下载失败时如实显示后端给的原因，而不是 "Request failed with status code 404"
   if (binaryRequest && typeof responseData?.error === 'string' && responseData.error) {
     if (showErrorToast) toastBusinessErrorOnce(responseData.error)
@@ -342,7 +347,30 @@ api.interceptors.response.use(
      * error 只有在请求出错时才会有值，表示错误信息
      * data 只有在请求成功时才会有值，表示请求返回的数据
      */
-    if (typeof response.data === 'object') {
+    if (typeof response.data === 'object' && response.data !== null) {
+      // 标准 /api/v1/* 信封：{ ok: boolean, code, data, error }
+      if ('ok' in response.data && typeof response.data.ok === 'boolean') {
+        if (response.data.ok) {
+          return Promise.resolve(response.data)
+        }
+        if (response.data.code === 'AUTH_FORCE_PASSWORD_CHANGE') {
+          useAppAccountStore().setMustChangePassword(true)
+          if (router.currentRoute.value.name !== 'forceChangePassword') {
+            void router.replace('/force-change-password')
+          }
+          return Promise.reject(response.data)
+        }
+        if (
+          response.data.error
+          && (response.config.suppressErrorToast !== true || response.data.code === 'AUTH_FORBIDDEN')
+        ) {
+          toastBusinessErrorOnce(response.data.error)
+        }
+        if (response.data.code === 'AUTH_FORBIDDEN') {
+          void healStalePermissionSnapshot()
+        }
+        return Promise.reject(response.data)
+      }
       if (response.data.status === 1) {
         if (response.data.error) {
           if (

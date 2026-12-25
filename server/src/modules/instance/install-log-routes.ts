@@ -1,3 +1,4 @@
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import type { FastifyInstance } from 'fastify'
 import fs from 'node:fs'
 import type { InstanceInstallLogPayload } from '../../../../shared/contracts/instance'
@@ -7,18 +8,19 @@ import { readInstallLogTail, resolveInstallLogFilePath } from '../../shared/inst
 import { formatInstallLogContent, summarizeInstallFailure } from '../../shared/instance-install/log-format'
 import { sendFileDownload } from '../../shared/http/file-download'
 import { businessError, success } from '../../shared/http/response'
+import { httpStatusForAuthError } from '../../shared/http/v1-response'
 import { authorizeInstance } from '../system/auth'
 import { getInstallLogsDirPath, getInstanceInstallProgress, isInstallJobActive, mapDbInstallLogStatusToResponse } from './install-service'
 
 export function registerInstanceInstallLogRoutes(app: FastifyInstance) {
   app.get('/app/instance/install-log', async (request) => {
     const query = instanceInstallLogQuerySchema.safeParse(request.query ?? {})
-    if (!query.success) return businessError('请求参数无效', request)
+    if (!query.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     const { id, view } = query.data
     const authorized = await authorizeInstance(request, id, 'instance.install-log:read')
     if (authorized.error) return authorized.error
     const instance = await getGameInstanceById(id)
-    if (!instance) return businessError('实例不存在', request)
+    if (!instance) return businessError('实例不存在', request, ErrorCode.NOT_FOUND)
     const dir = getInstallLogsDirPath()
     const progress = getInstanceInstallProgress(instance)
     const rawAvailable = fs.existsSync(resolveInstallLogFilePath(dir, id))
@@ -53,12 +55,12 @@ export function registerInstanceInstallLogRoutes(app: FastifyInstance) {
 
   app.get('/app/instance/install-log/download', async (request, reply) => {
     const query = instanceInstallLogQuerySchema.safeParse(request.query ?? {})
-    if (!query.success) return reply.status(400).send(businessError('请求参数无效', request))
+    if (!query.success) return reply.status(400).send(businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS))
     const { id } = query.data
     const authorized = await authorizeInstance(request, id, 'instance.install-log:read')
-    if (authorized.error) return reply.status(403).send(authorized.error)
+    if (authorized.error) return reply.status(httpStatusForAuthError(authorized.error)).send(authorized.error)
     const instance = await getGameInstanceById(id)
-    if (!instance) return reply.status(404).send(businessError('实例不存在', request))
+    if (!instance) return reply.status(404).send(businessError('实例不存在', request, ErrorCode.NOT_FOUND))
     const filePath = resolveInstallLogFilePath(getInstallLogsDirPath(), id)
     if (!fs.existsSync(filePath)) return reply.status(404).send(businessError('暂无可下载的安装日志', request))
     return sendFileDownload(reply, { filePath, contentType: 'text/plain; charset=utf-8', fileName: `${instance.name}-install.log` })

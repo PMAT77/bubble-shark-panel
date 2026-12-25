@@ -67,7 +67,7 @@ async function handleInstanceStartUnlocked(
 ): Promise<ApiSuccessResponse<{ isSuccess: boolean, taskId?: string }> | ApiErrorResponse> {
   const body = instanceActionBodySchema.safeParse(request.body ?? {})
   if (!body.success) {
-    return businessError('请求参数无效', request)
+    return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
   }
   const id = body.data.id
   if (!options?.skipAuth) {
@@ -85,7 +85,7 @@ async function handleInstanceStartUnlocked(
   }
   const current = await getGameInstanceById(id)
   if (!current) {
-    return businessError('实例不存在', request)
+    return businessError('实例不存在', request, ErrorCode.NOT_FOUND)
   }
   if (current.nodeId !== LOCAL_NODE_ID) {
     return businessError('当前仅支持本地节点执行实例命令', request)

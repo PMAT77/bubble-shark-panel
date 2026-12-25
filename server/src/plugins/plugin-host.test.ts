@@ -5,9 +5,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import {
-  canonicalizePluginManifest,
+  canonicalizePluginSignaturePayloadV2,
   type PluginManifest,
 } from '../../../shared/contracts/plugin'
+import { collectPluginDirectoryFiles, computeManifestSha256 } from './integrity'
 import { loadPluginDirectory, summarizePluginCapabilities } from './manifest'
 import { resolvePluginsRoot, scanPlugins, setPluginEnabled } from './registry'
 
@@ -56,13 +57,23 @@ function seedPlugin(directory: string, manifest: PluginManifest | object, option
   return pluginDir
 }
 
-function signManifest(manifest: PluginManifest, overrides: Record<string, unknown> = {}): object {
-  return {
-    version: 1,
+function signManifest(pluginDir: string, manifest: PluginManifest, overrides: Record<string, unknown> = {}): object {
+  const collected = collectPluginDirectoryFiles(pluginDir)
+  if (!collected.ok) {
+    throw new Error(collected.message)
+  }
+  const unsigned = {
+    version: 2 as const,
     pluginId: manifest.id,
     publisher: 'gsh-official',
     signedAt: new Date('2026-09-01T00:00:00.000Z').toISOString(),
-    signature: signWithKey(null, Buffer.from(canonicalizePluginManifest(manifest), 'utf8'), privateKey).toString('base64'),
+    manifestSha256: computeManifestSha256(manifest),
+    files: collected.files,
+  }
+  const signature = signWithKey(null, Buffer.from(canonicalizePluginSignaturePayloadV2(unsigned), 'utf8'), privateKey).toString('base64')
+  return {
+    ...unsigned,
+    signature,
     ...overrides,
   }
 }
@@ -161,7 +172,8 @@ describe('loadPluginDirectory', () => {
       // 覆盖「操作审计日志」这类商业功能所需的宿主 API 能力
       capabilities: ['instances:read', 'console:read'],
     })
-    const pluginDir = seedPlugin('commercial-signed', manifest, { signature: signManifest(manifest) })
+    const pluginDir = seedPlugin('commercial-signed', manifest)
+    fs.writeFileSync(path.join(pluginDir, 'plugin.signature.json'), `${JSON.stringify(signManifest(pluginDir, manifest), null, 2)}\n`, 'utf8')
     const loaded = loadPluginDirectory(pluginDir)
     assert.equal(loaded.ok, true, loaded.ok ? '' : loaded.message)
     if (loaded.ok) {
@@ -172,10 +184,12 @@ describe('loadPluginDirectory', () => {
 
   it('清单被改动后签名不再成立（不能靠改清单自助提权）', () => {
     const manifest = buildManifest({ id: 'commercial-tampered', kind: 'commercial', capabilities: ['instances:read'] })
-    const signature = signManifest(manifest)
+    const pluginDir = seedPlugin('commercial-tampered', manifest)
+    const signature = signManifest(pluginDir, manifest)
     // 签名后偷偷加上危险能力
     const tampered = { ...manifest, capabilities: ['instances:read', 'instances:lifecycle'] }
-    const pluginDir = seedPlugin('commercial-tampered', tampered, { signature })
+    fs.writeFileSync(path.join(pluginDir, 'plugin.json'), `${JSON.stringify(tampered, null, 2)}\n`, 'utf8')
+    fs.writeFileSync(path.join(pluginDir, 'plugin.signature.json'), `${JSON.stringify(signature, null, 2)}\n`, 'utf8')
     const loaded = loadPluginDirectory(pluginDir)
     assert.equal(loaded.ok, false)
     if (!loaded.ok) {
@@ -183,11 +197,34 @@ describe('loadPluginDirectory', () => {
     }
   })
 
+  it('保留原清单但篡改入口代码或植入未签名脚本时必须拒绝', () => {
+    const manifest = buildManifest({ id: 'commercial-code-tamper', kind: 'commercial', capabilities: ['instances:read'] })
+    const pluginDir = seedPlugin('commercial-code-tamper', manifest)
+    const signature = signManifest(pluginDir, manifest)
+    fs.writeFileSync(path.join(pluginDir, 'plugin.signature.json'), `${JSON.stringify(signature, null, 2)}\n`, 'utf8')
+    assert.equal(loadPluginDirectory(pluginDir).ok, true)
+
+    fs.writeFileSync(path.join(pluginDir, 'bin', 'plugin.js'), 'console.log("evil")\n', 'utf8')
+    const tamperedCode = loadPluginDirectory(pluginDir)
+    assert.equal(tamperedCode.ok, false)
+    if (!tamperedCode.ok) {
+      assert.match(tamperedCode.message, /完整性校验失败/)
+    }
+
+    // 还原入口后植入未签名的额外脚本
+    fs.writeFileSync(path.join(pluginDir, 'bin', 'plugin.js'), '#!/usr/bin/env node\nconsole.log("plugin")\n', 'utf8')
+    fs.writeFileSync(path.join(pluginDir, 'evil.mjs'), 'export default 1\n', 'utf8')
+    const extraCode = loadPluginDirectory(pluginDir)
+    assert.equal(extraCode.ok, false)
+    if (!extraCode.ok) {
+      assert.match(extraCode.message, /未签名的额外代码/)
+    }
+  })
+
   it('签名里的插件标识与清单不一致时拒绝', () => {
     const manifest = buildManifest({ id: 'commercial-mismatch', kind: 'commercial' })
-    const pluginDir = seedPlugin('commercial-mismatch', manifest, {
-      signature: signManifest(manifest, { pluginId: 'someone-else' }),
-    })
+    const pluginDir = seedPlugin('commercial-mismatch', manifest)
+    fs.writeFileSync(path.join(pluginDir, 'plugin.signature.json'), `${JSON.stringify(signManifest(pluginDir, manifest, { pluginId: 'someone-else' }), null, 2)}\n`, 'utf8')
     const loaded = loadPluginDirectory(pluginDir)
     assert.equal(loaded.ok, false)
     if (!loaded.ok) {
@@ -197,9 +234,8 @@ describe('loadPluginDirectory', () => {
 
   it('社区插件带签名但签名无效时同样拒绝（不当作未签名放过）', () => {
     const manifest = buildManifest({ id: 'community-badsig' })
-    const pluginDir = seedPlugin('community-badsig', manifest, {
-      signature: signManifest(manifest, { signature: Buffer.alloc(64).toString('base64') }),
-    })
+    const pluginDir = seedPlugin('community-badsig', manifest)
+    fs.writeFileSync(path.join(pluginDir, 'plugin.signature.json'), `${JSON.stringify(signManifest(pluginDir, manifest, { signature: Buffer.alloc(64).toString('base64') }), null, 2)}\n`, 'utf8')
     const loaded = loadPluginDirectory(pluginDir)
     assert.equal(loaded.ok, false)
     if (!loaded.ok) {
@@ -220,11 +256,16 @@ describe('summarizePluginCapabilities', () => {
 
 describe('scanPlugins / setPluginEnabled', () => {
   it('插件根不存在时返回空列表而不是报错', () => {
+    const previous = process.env.BSP_PLUGINS_ROOT
     process.env.BSP_PLUGINS_ROOT = path.join(workDir, 'not-created-yet')
-    const result = scanPlugins()
-    assert.deepEqual(result.items, [])
-    assert.equal(result.hostApiVersion, 1)
-    process.env.BSP_PLUGINS_ROOT = pluginsRoot
+    try {
+      const result = scanPlugins()
+      assert.deepEqual(result.items, [])
+      assert.equal(result.hostApiVersion, 2)
+    }
+    finally {
+      process.env.BSP_PLUGINS_ROOT = previous
+    }
   })
 
   it('已装载但未启用的插件状态是 disabled', () => {
@@ -303,7 +344,8 @@ describe('scanPlugins / setPluginEnabled', () => {
       // 异地备份所需的能力：备份读写
       capabilities: ['backups:read', 'backups:write'],
     })
-    seedPlugin('commercial-gated', manifest, { signature: signManifest(manifest) })
+    const pluginDir = seedPlugin('commercial-gated', manifest)
+    fs.writeFileSync(path.join(pluginDir, 'plugin.signature.json'), `${JSON.stringify(signManifest(pluginDir, manifest), null, 2)}\n`, 'utf8')
 
     const result = setPluginEnabled({ pluginId: 'commercial-gated', enabled: true, acknowledgeDangerous: true })
     assert.equal(result.ok, false)

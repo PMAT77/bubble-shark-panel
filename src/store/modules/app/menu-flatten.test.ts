@@ -107,7 +107,7 @@ describe('单栏菜单模式下的模块入口', () => {
     )
   })
 
-  it('其它模块逐项不变，暂时隐藏的「插件」模块仍然不出现在菜单里', () => {
+  it('其它模块逐项不变，已放开的「插件」模块正常出现在菜单里', () => {
     const menus = flattenForSingleMode()
     const visible = visibleTitles(menus)
 
@@ -124,8 +124,8 @@ describe('单栏菜单模式下的模块入口', () => {
 
     assert.equal(
       menus.some(menu => menu.path === FRONTEND_ROUTE_PATHS.plugins),
-      false,
-      '「插件」是模块级 menu: false 的暂时隐藏项，不该被平铺逻辑重新放出来',
+      true,
+      '「插件」模块已重新开放，single 模式下应当可见',
     )
     // 模块级过滤由菜单 store 执行，平铺夹具只模拟了这一步。
     const menuStore = readFileSync(new URL('./menu.ts', import.meta.url), 'utf8')

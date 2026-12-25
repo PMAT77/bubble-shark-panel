@@ -1,4 +1,4 @@
-import { integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core'
+import { index, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core'
 
 export const users = sqliteTable('users', {
   id: text('id').primaryKey(),
@@ -43,3 +43,23 @@ export const authSessions = sqliteTable('auth_sessions', {
   userAgent: text('user_agent'),
   revokedAt: text('revoked_at'),
 })
+
+/** 个人访问令牌（PAT）：仅保存前缀与 SHA-256 摘要，用于内置 MCP 与外部只读/受控运维脚本 */
+export const apiTokens = sqliteTable('api_tokens', {
+  id: text('id').primaryKey(),
+  userId: text('user_id').notNull(),
+  name: text('name').notNull(),
+  tokenPrefix: text('token_prefix').notNull(),
+  tokenHash: text('token_hash').notNull().unique(),
+  mcpProfile: text('mcp_profile').notNull().default('readonly'),
+  scopesJson: text('scopes_json').notNull(),
+  instanceScope: text('instance_scope').notNull().default('all'),
+  instanceIdsJson: text('instance_ids_json').notNull().default('[]'),
+  expiresAt: text('expires_at'),
+  lastUsedAt: text('last_used_at'),
+  lastUsedIp: text('last_used_ip'),
+  revokedAt: text('revoked_at'),
+  createdAt: text('created_at').notNull(),
+}, table => [
+  index('api_tokens_user_id_idx').on(table.userId),
+])

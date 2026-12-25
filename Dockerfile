@@ -30,9 +30,12 @@ COPY shared ./shared
 COPY scripts ./scripts
 COPY vite ./vite
 COPY public ./public
+COPY examples/plugins/audit-reporter ./examples/plugins/audit-reporter
 COPY index.html loading.html .env.production.example ./
 COPY tsconfig.json tsconfig.app.json tsconfig.node.json ./
 COPY vite.config.ts vitest.config.ts uno.config.ts postcss.config.js components.json ./
+ARG BSP_BUILTIN_LICENSE_PUBLIC_KEY=
+ARG BSP_BUILTIN_PLUGIN_PUBLIC_KEY=
 RUN cp .env.production.example .env.production && pnpm run build && pnpm run build:server
 
 # 运行层不再复用 deps：服务端由 esbuild 全量自包含打包（与 build-native-release.mjs

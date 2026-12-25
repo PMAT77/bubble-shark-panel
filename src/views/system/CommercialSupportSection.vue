@@ -4,12 +4,15 @@ import { NAlert, NButton, NSpin, NTag } from 'naive-ui'
 import { computed, onMounted, ref } from 'vue'
 import apiSystem from '@/api/modules/system'
 import { copyTextToClipboard } from '@/utils/copyToClipboard'
+import PluginLicenseDialog from './components/PluginLicenseDialog.vue'
 
 defineOptions({
   name: 'SystemCommercialSupportSection',
 })
 
+const { auth: hasPermission } = useAppAuth()
 const loading = ref(false)
+const licenseVisible = ref(false)
 const support = ref<CommercialSupport | null>(null)
 const errorMessage = ref<string | null>(null)
 
@@ -68,8 +71,16 @@ onMounted(loadSupport)
         </div>
 
         <div class="rounded-md border px-3 py-2 text-sm">
-          <div class="font-medium">
-            授权状态
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="font-medium">授权状态</span>
+            <NButton
+              v-if="hasPermission('plugin:manage')"
+              size="tiny"
+              secondary
+              @click="licenseVisible = true"
+            >
+              激活授权
+            </NButton>
           </div>
           <p class="mt-1 text-muted-foreground">
             {{ support.license.message }}
@@ -135,5 +146,7 @@ onMounted(loadSupport)
         </div>
       </div>
     </NSpin>
+
+    <PluginLicenseDialog v-model:show="licenseVisible" @activated="loadSupport" />
   </div>
 </template>

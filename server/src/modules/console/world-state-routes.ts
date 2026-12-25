@@ -1,3 +1,4 @@
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { randomUUID } from 'node:crypto'
 import type { ApiErrorResponse, ApiSuccessResponse } from '../../../../shared/contracts/api'
@@ -25,7 +26,7 @@ async function resolveRunningInstance(instanceId: string, request: FastifyReques
   }
   const instance = await getGameInstanceById(instanceId)
   if (!instance) {
-    return { ok: false as const, error: businessError('实例不存在', request) }
+    return { ok: false as const, error: businessError('实例不存在', request, ErrorCode.NOT_FOUND) }
   }
   if (instance.nodeId !== LOCAL_NODE_ID) {
     return { ok: false as const, error: businessError('当前仅支持本地节点实例世界状态查询', request) }
@@ -50,7 +51,7 @@ export function registerWorldStateRoutes(app: FastifyInstance) {
   app.get('/app/instance/world-state', async (request): Promise<ApiSuccessResponse<InstanceWorldStateDto> | ApiErrorResponse> => {
     const query = instanceWorldStateQuerySchema.safeParse(request.query)
     if (!query.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const { instanceId } = query.data
     const shard = query.data.worldId ?? query.data.shard!

@@ -35,6 +35,10 @@ await build({
   target: 'node22',
   packages: 'bundle',
   external: ['cpu-features'],
+  define: {
+    __BSP_BUILTIN_LICENSE_PUBLIC_KEY__: JSON.stringify(process.env.BSP_BUILTIN_LICENSE_PUBLIC_KEY?.trim() ?? ''),
+    __BSP_BUILTIN_PLUGIN_PUBLIC_KEY__: JSON.stringify(process.env.BSP_BUILTIN_PLUGIN_PUBLIC_KEY?.trim() ?? ''),
+  },
   plugins: [steamCdnBundlePlugin()],
   banner: {
     js: [
@@ -49,4 +53,12 @@ await build({
   sourcemap: false,
   logLevel: 'info',
 })
+
+// 同步随面板附带的社区示例插件至 dist-server/bundled-plugins/（Docker 统一镜像与桌面端均会整体打包 dist-server）
+const bundledAuditSrc = path.join(repoRoot, 'examples/plugins/audit-reporter')
+const bundledAuditDest = path.join(outdir, 'bundled-plugins/audit-reporter')
+fs.mkdirSync(bundledAuditDest, { recursive: true })
+for (const fileName of ['plugin.json', 'plugin.mjs', 'README.md']) {
+  fs.copyFileSync(path.join(bundledAuditSrc, fileName), path.join(bundledAuditDest, fileName))
+}
 

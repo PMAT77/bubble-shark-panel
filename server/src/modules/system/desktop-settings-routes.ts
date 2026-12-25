@@ -1,3 +1,4 @@
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -83,7 +84,7 @@ export function registerDesktopSettingsRoutes(app: FastifyInstance): void {
     }
     const parsed = desktopNetworkSettingsUpdateRequestSchema.safeParse(request.body ?? {})
     if (!parsed.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
 
     const existing = await getSystemDesktopNetworkConfig()

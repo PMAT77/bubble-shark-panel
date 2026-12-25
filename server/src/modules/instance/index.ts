@@ -1,3 +1,4 @@
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import process from 'node:process'
 import type { FastifyInstance } from 'fastify'
 import type { ApiErrorResponse, ApiSuccessResponse } from '../../../../shared/contracts/api'
@@ -56,7 +57,7 @@ function registerInstanceRouteHandlers(app: FastifyInstance) {
 
   app.post('/app/instance/start', async (request): Promise<ApiSuccessResponse<{ isSuccess: boolean, taskId?: string }> | ApiErrorResponse> => {
     const body = instanceActionBodySchema.safeParse(request.body ?? {})
-    if (!body.success) return businessError('请求参数无效', request)
+    if (!body.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     const authorized = await authorizeInstance(request, body.data.id, 'instance:lifecycle')
     if (authorized.error) return authorized.error
     try {
@@ -71,7 +72,7 @@ function registerInstanceRouteHandlers(app: FastifyInstance) {
 
   app.post('/app/instance/shards/start', async (request) => {
     const body = shardStartPayloadSchema.safeParse(request.body ?? {})
-    if (!body.success) return businessError('请求参数无效', request)
+    if (!body.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     const authorized = await authorizeInstance(request, body.data.instanceId, 'instance:lifecycle')
     if (authorized.error) return authorized.error
     request.body = { ...body.data, id: body.data.instanceId }
@@ -80,14 +81,14 @@ function registerInstanceRouteHandlers(app: FastifyInstance) {
 
   app.post('/app/instance/stop', async (request): Promise<ApiSuccessResponse<{ isSuccess: boolean }> | ApiErrorResponse> => {
     const body = instanceActionBodySchema.safeParse(request.body ?? {})
-    if (!body.success) return businessError('请求参数无效', request)
+    if (!body.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     const id = body.data.id
     if (!id) return businessError('实例 ID 不能为空', request)
     const authorized = await authorizeInstance(request, id, 'instance:lifecycle')
     if (authorized.error) return authorized.error
     await cancelScheduledUpdate(id)
     const current = await getGameInstanceById(id)
-    if (!current) return businessError('实例不存在', request)
+    if (!current) return businessError('实例不存在', request, ErrorCode.NOT_FOUND)
     if (current.nodeId !== LOCAL_NODE_ID) return businessError('当前仅支持本地节点执行实例命令', request)
     if (current.status === 'pending_install' || current.status === 'installing' || isInstallJobActive(id)) {
       try { await cancelInstallJob(id) }
@@ -111,7 +112,7 @@ function registerInstanceRouteHandlers(app: FastifyInstance) {
 
   app.post('/app/instance/restart', async (request): Promise<ApiSuccessResponse<{ isSuccess: boolean }> | ApiErrorResponse> => {
     const body = instanceActionBodySchema.safeParse(request.body ?? {})
-    if (!body.success) return businessError('请求参数无效', request)
+    if (!body.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     const id = body.data.id
     const authorized = await authorizeInstance(request, id, 'instance:lifecycle')
     if (authorized.error) return authorized.error

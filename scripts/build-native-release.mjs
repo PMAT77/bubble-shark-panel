@@ -57,6 +57,10 @@ await build({
   target: 'node22',
   packages: 'bundle',
   external: ['cpu-features'],
+  define: {
+    __BSP_BUILTIN_LICENSE_PUBLIC_KEY__: JSON.stringify(process.env.BSP_BUILTIN_LICENSE_PUBLIC_KEY?.trim() ?? ''),
+    __BSP_BUILTIN_PLUGIN_PUBLIC_KEY__: JSON.stringify(process.env.BSP_BUILTIN_PLUGIN_PUBLIC_KEY?.trim() ?? ''),
+  },
   plugins: [steamCdnBundlePlugin()],
   banner: {
     js: [
@@ -72,6 +76,15 @@ await build({
 
 copyRequired(path.join(repoRoot, 'dist'), path.join(outputRoot, 'dist'))
 copyRequired(path.join(repoRoot, 'server', 'drizzle'), path.join(outputRoot, 'server', 'drizzle'))
+// 同步随面板附带的社区示例插件（Native 启动时会自动复制到数据目录 plugins/）
+const bundledAuditDest = path.join(outputRoot, 'server', 'dist', 'bundled-plugins', 'audit-reporter')
+fs.mkdirSync(bundledAuditDest, { recursive: true })
+for (const fileName of ['plugin.json', 'plugin.mjs', 'README.md']) {
+  copyRequired(
+    path.join(repoRoot, 'examples', 'plugins', 'audit-reporter', fileName),
+    path.join(bundledAuditDest, fileName),
+  )
+}
 for (const filename of ['LICENSE', 'NOTICE']) {
   copyRequired(path.join(repoRoot, filename), path.join(outputRoot, filename))
 }

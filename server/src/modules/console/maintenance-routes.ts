@@ -1,3 +1,4 @@
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { ApiErrorResponse, ApiSuccessResponse } from '../../../../shared/contracts/api'
 import type {
@@ -56,17 +57,14 @@ export async function sendMaintenanceAnnounce(instance: DbGameInstance, command:
 const LOCAL_NODE_ID = 'local-node'
 
 /**
- * 维护公告的鉴权。
- *
- * `allowQueryToken` 是这三个接口特有的：公告里的图片与链接由浏览器直接发起请求，
- * 带不上自定义头，只能把令牌放进查询参数。例外仅限这三条，别扩散到别的接口。
+ * 维护公告的鉴权：严格走请求头令牌（禁止将令牌放在 URL 查询参数中泄露）。
  */
 async function verifyAuthorizedUser(
   request: FastifyRequest,
   instanceId: string,
   permission: PermissionKey,
 ) {
-  const authorized = await authorizeInstance(request, instanceId, permission, { allowQueryToken: true })
+  const authorized = await authorizeInstance(request, instanceId, permission)
   if (authorized.error || !authorized.context) {
     return { error: authorized.error as ApiErrorResponse }
   }
@@ -79,7 +77,7 @@ async function resolveLocalInstance(instanceId: string, request: FastifyRequest)
   }
   const instance = await getGameInstanceById(instanceId)
   if (!instance) {
-    return { ok: false as const, error: businessError('实例不存在', request) }
+    return { ok: false as const, error: businessError('实例不存在', request, ErrorCode.NOT_FOUND) }
   }
   if (instance.nodeId !== LOCAL_NODE_ID) {
     return { ok: false as const, error: businessError('当前仅支持本地节点实例维护公告', request) }
@@ -91,7 +89,7 @@ export function registerMaintenanceAnnounceRoutes(app: FastifyInstance) {
   app.get('/app/instance/maintenance/announce', async (request): Promise<ApiSuccessResponse<InstanceMaintenanceAnnounceStateDto> | ApiErrorResponse> => {
     const parsedQuery = maintenanceInstanceQuerySchema.safeParse(request.query)
     if (!parsedQuery.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = parsedQuery.data.instanceId
     const auth = await verifyAuthorizedUser(request, instanceId, 'instance.console:read')
@@ -110,7 +108,7 @@ export function registerMaintenanceAnnounceRoutes(app: FastifyInstance) {
   app.put('/app/instance/maintenance/announce', async (request): Promise<ApiSuccessResponse<InstanceMaintenanceAnnounceStateDto> | ApiErrorResponse> => {
     const parsedBody = maintenanceDraftPayloadSchema.safeParse(request.body ?? {})
     if (!parsedBody.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = parsedBody.data.instanceId
     const auth = await verifyAuthorizedUser(request, instanceId, 'maintenance:write')
@@ -134,7 +132,7 @@ export function registerMaintenanceAnnounceRoutes(app: FastifyInstance) {
   app.post('/app/instance/maintenance/announce/push', async (request): Promise<ApiSuccessResponse<InstanceMaintenancePushResultDto> | ApiErrorResponse> => {
     const parsedBody = maintenancePushPayloadSchema.safeParse(request.body ?? {})
     if (!parsedBody.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = parsedBody.data.instanceId
     const auth = await verifyAuthorizedUser(request, instanceId, 'maintenance:write')

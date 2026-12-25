@@ -5,9 +5,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import {
-  canonicalizePluginManifest,
+  canonicalizePluginSignaturePayloadV2,
   type PluginManifest,
 } from '../../../../shared/contracts/plugin'
+import { collectPluginDirectoryFiles, computeManifestSha256 } from '../../plugins/integrity'
 import {
   canonicalizeLicensePayload,
   licenseFileSchema,
@@ -78,16 +79,25 @@ function seedSignedPlugin(directory: string, signWith: 'plugin' | 'license' | 'r
     : signWith === 'license'
       ? licenseKeypair.privateKey
       : rotatedKeypair.privateKey
-  const signature = signWithKey(
-    null,
-    Buffer.from(canonicalizePluginManifest(manifest), 'utf8'),
-    privateKey,
-  ).toString('base64')
-  fs.writeFileSync(path.join(pluginDir, 'plugin.signature.json'), `${JSON.stringify({
-    version: 1,
+  const collected = collectPluginDirectoryFiles(pluginDir)
+  if (!collected.ok) {
+    throw new Error(collected.message)
+  }
+  const unsigned = {
+    version: 2 as const,
     pluginId: manifest.id,
     publisher: 'test',
     signedAt: new Date().toISOString(),
+    manifestSha256: computeManifestSha256(manifest),
+    files: collected.files,
+  }
+  const signature = signWithKey(
+    null,
+    Buffer.from(canonicalizePluginSignaturePayloadV2(unsigned), 'utf8'),
+    privateKey,
+  ).toString('base64')
+  fs.writeFileSync(path.join(pluginDir, 'plugin.signature.json'), `${JSON.stringify({
+    ...unsigned,
     signature,
   }, null, 2)}\n`, 'utf8')
   return pluginDir

@@ -109,7 +109,7 @@ export function registerInstanceCrudRoutes(app: FastifyInstance) {
     }
     const parsed = offlinePackageInspectBodySchema.safeParse(request.body ?? {})
     if (!parsed.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const inspected = await inspectOfflinePackage(parsed.data.packagePath, { appId: DST_APP_ID })
     if (!inspected.ok) {
@@ -126,7 +126,7 @@ export function registerInstanceCrudRoutes(app: FastifyInstance) {
     const creatorUserId = createAuth.context.user.id
     const parsed = createInstanceBodySchema.safeParse(request.body ?? {})
     if (!parsed.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const body = parsed.data
     const nodeId = body.nodeId
@@ -287,7 +287,7 @@ export function registerInstanceCrudRoutes(app: FastifyInstance) {
 
   app.post('/app/instance/check-updates', async (request): Promise<ApiSuccessResponse<InstanceUpdateCheckJobStatus> | ApiErrorResponse> => {
     const body = instanceIdsBodySchema.safeParse(request.body ?? {})
-    if (!body.success) return businessError('请求参数无效', request)
+    if (!body.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     const scope = await resolveInstanceScope(request, 'instance:update')
     if (scope.error || !scope.instanceIds) return scope.error ?? businessError('无法确定可见实例范围', request)
     const requested = body.data.ids
@@ -333,13 +333,13 @@ export function registerInstanceCrudRoutes(app: FastifyInstance) {
 
   async function handleInstanceUpdate(request: FastifyRequest): Promise<ApiSuccessResponse<{ isSuccess: boolean, taskId?: string }> | ApiErrorResponse> {
     const body = instanceActionBodySchema.safeParse(request.body ?? {})
-    if (!body.success) return businessError('请求参数无效', request)
+    if (!body.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     const id = body.data.id
     if (!id) return businessError('实例 ID 不能为空', request)
     const authorized = await authorizeInstance(request, id, 'instance:update')
     if (authorized.error) return authorized.error
     const current = await getGameInstanceById(id)
-    if (!current) return businessError('实例不存在', request)
+    if (!current) return businessError('实例不存在', request, ErrorCode.NOT_FOUND)
     if (current.nodeId !== LOCAL_NODE_ID) return businessError('当前仅支持本地节点执行实例命令', request)
     if (current.status === 'running') return businessError('请先停止实例后再更新服务端', request)
     if (current.status === 'pending_install' || current.status === 'installing' || isInstallJobActive(id)) {
@@ -446,13 +446,13 @@ export function registerInstanceCrudRoutes(app: FastifyInstance) {
 
   app.post('/app/instance/allocate-ports', async (request): Promise<ApiSuccessResponse<{ gamePort: number }> | ApiErrorResponse> => {
     const body = instanceActionBodySchema.safeParse(request.body ?? {})
-    if (!body.success) return businessError('请求参数无效', request)
+    if (!body.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     const id = body.data.id
     if (!id) return businessError('实例 ID 不能为空', request)
     const authorized = await authorizeInstance(request, id, 'instance:ports')
     if (authorized.error) return authorized.error
     const current = await getGameInstanceById(id)
-    if (!current) return businessError('实例不存在', request)
+    if (!current) return businessError('实例不存在', request, ErrorCode.NOT_FOUND)
     if (current.nodeId !== LOCAL_NODE_ID) return businessError('当前仅支持本地节点执行实例命令', request)
     if (current.gameCode.trim() !== DST_APP_ID) return businessError('当前仅支持饥荒（343050）实例自动分配端口', request)
     const installPath = normalizeInstallPath(current.installPath ?? undefined) || await getDefaultSteamInstallPath(current.gameCode, current.id)
@@ -465,28 +465,28 @@ export function registerInstanceCrudRoutes(app: FastifyInstance) {
 
   app.post('/app/instance/auto-start', async (request): Promise<ApiSuccessResponse<{ isSuccess: boolean, autoStart: boolean }> | ApiErrorResponse> => {
     const body = instanceAutoStartBodySchema.safeParse(request.body ?? {})
-    if (!body.success) return businessError('请求参数无效', request)
+    if (!body.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     const { id, autoStart } = body.data
     const authorized = await authorizeInstance(request, id, 'instance:lifecycle')
     if (authorized.error) return authorized.error
     const current = await getGameInstanceById(id)
-    if (!current) return businessError('实例不存在', request)
+    if (!current) return businessError('实例不存在', request, ErrorCode.NOT_FOUND)
     if (current.nodeId !== LOCAL_NODE_ID) return businessError('当前仅支持本地节点执行实例命令', request)
     const updated = await updateGameInstanceAutoStart(id, autoStart)
-    if (!updated) return businessError('实例不存在', request)
+    if (!updated) return businessError('实例不存在', request, ErrorCode.NOT_FOUND)
     return success({ isSuccess: true, autoStart: updated.autoStart }, request)
   })
 
   app.post('/app/instance/delete', async (request): Promise<ApiSuccessResponse<{ isSuccess: boolean }> | ApiErrorResponse> => {
     const body = instanceActionBodySchema.safeParse(request.body ?? {})
-    if (!body.success) return businessError('请求参数无效', request)
+    if (!body.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     const id = body.data.id
     if (!id) return businessError('实例 ID 不能为空', request)
     const authorized = await authorizeInstance(request, id, 'instance:delete')
     if (authorized.error) return authorized.error
     if (isScheduledUpdateActive(id)) return businessError('实例正在执行定时更新，请先停止实例以取消更新', request)
     const current = await getGameInstanceById(id)
-    if (!current) return businessError('实例不存在', request)
+    if (!current) return businessError('实例不存在', request, ErrorCode.NOT_FOUND)
     if (current.nodeId !== LOCAL_NODE_ID) return businessError('当前仅支持本地节点执行实例命令', request)
     if (current.status === 'pending_install' || current.status === 'installing' || isInstallJobActive(id)) {
       try { await cancelInstallJob(id) }
@@ -526,7 +526,7 @@ export function registerInstanceCrudRoutes(app: FastifyInstance) {
       else app.log.warn({ instanceId: id, message: backupResult.message }, '删除前自动备份失败，继续执行删除')
     }
     const deleted = await deleteGameInstanceById(id)
-    if (!deleted) return businessError('实例不存在', request)
+    if (!deleted) return businessError('实例不存在', request, ErrorCode.NOT_FOUND)
     const remainingOnNode = await listGameInstances({ nodeId: current.nodeId })
     if (hasProtectedInstallPathReference(installPath, remainingOnNode, { excludeInstanceId: id })) {
       app.log.warn({ instanceId: id, installPath }, '检测到其他实例仍共享该安装目录，已跳过物理目录删除以保护现有存档')

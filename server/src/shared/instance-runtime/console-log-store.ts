@@ -25,13 +25,24 @@ export interface ConsoleLogSink {
   remove: (instanceId: string) => void
 }
 
+type GlobalLogListener = (instanceId: string, line: ConsoleLogLine) => void
+
 const MAX_LOG_LINES = 2000
 
 class InstanceConsoleLogStore {
   private readonly logs = new Map<string, ConsoleLogLine[]>()
   private readonly listeners = new Map<string, Set<LogListener>>()
+  private readonly globalListeners = new Set<GlobalLogListener>()
   private sink: ConsoleLogSink | null = null
   private seq = 0
+
+  /** 订阅所有实例的实时日志行（供 DST 实时事件桥接或插件日志流使用） */
+  subscribeAll(listener: GlobalLogListener): () => void {
+    this.globalListeners.add(listener)
+    return () => {
+      this.globalListeners.delete(listener)
+    }
+  }
 
   setSink(sink: ConsoleLogSink | null) {
     this.sink = sink
@@ -111,7 +122,22 @@ class InstanceConsoleLogStore {
     const set = this.listeners.get(instanceId)
     if (set) {
       for (const listener of set) {
-        listener(line)
+        try {
+          listener(line)
+        }
+        catch {
+          // 单个订阅者异常不影响主日志链路
+        }
+      }
+    }
+    if (this.globalListeners.size > 0) {
+      for (const listener of this.globalListeners) {
+        try {
+          listener(instanceId, line)
+        }
+        catch {
+          // 全局事件桥异常不影响主日志链路
+        }
       }
     }
     this.sink?.append(instanceId, line)

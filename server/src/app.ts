@@ -19,6 +19,7 @@ import { registerBackupModule } from './modules/backup'
 import { registerScheduleModule } from './modules/schedule'
 import { registerNotifyModule } from './modules/notify'
 import { registerAiModule } from './modules/ai'
+import { registerMcpModule } from './modules/mcp'
 import { getCachedDockerStatus } from './infra/docker'
 import { getCachedRuntimeStatus, isSteamcmdRuntimeReady } from './infra/runtime'
 import { success } from './shared/http/response'
@@ -49,7 +50,8 @@ export async function createServerApp(config: Pick<ServerConfig, 'mode' | 'logLe
   await app.register(cors, {
     origin: config.corsOrigin,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'token', 'Token', 'Accept-Language'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'token', 'Token', 'Accept-Language', 'Mcp-Session-Id', 'MCP-Protocol-Version'],
+    exposedHeaders: ['Mcp-Session-Id', 'MCP-Protocol-Version'],
     // 反射任意 Origin（CORS_ORIGIN=true/*）时必须禁用凭据，
     // 否则等于允许任意站点携带凭据跨域调用全部 API。
     credentials: config.corsOrigin !== true,
@@ -151,6 +153,7 @@ export async function createServerApp(config: Pick<ServerConfig, 'mode' | 'logLe
   registerScheduleModule(app)
   registerNotifyModule(app)
   registerAiModule(app)
+  registerMcpModule(app)
 
   if (config.mode === 'production') {
     // 打包后 bundle 位于 dist-server/，改从仓库根定位前端产物

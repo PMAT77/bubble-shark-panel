@@ -1,11 +1,18 @@
+import path from 'node:path'
 import { readBrandEnv } from '../../../../shared/brand-env'
 import type { FastifyInstance } from 'fastify'
+import { z } from 'zod'
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import type { ApiErrorResponse, ApiSuccessResponse } from '../../../../shared/contracts/api'
 import type { CommercialSupport } from '../../../../shared/contracts/commercial'
+import { decodeLicenseInput } from '../../../../shared/contracts/license'
+import type { PluginRuntime } from '../../plugins/host'
 import { loadServerConfig } from '../../shared/config'
-import { readLicenseState } from '../../shared/license'
+import { readLicenseState, resolveLicenseFilePath, writeLicenseFileAtomically } from '../../shared/license'
+import { hasConfiguredLicensePublicKey, resolveMachineFingerprintForLicense } from '../../shared/license/verify'
 import { success } from '../../shared/http/response'
-import { requirePermission } from './auth'
+import { v1Fail, v1FromAuthError, v1Ok } from '../../shared/http/v1-response'
+import { requirePermission, resolveAnyReadPermission, resolveAuthorizedContext } from './auth'
 
 /**
  * Pro 能力的真实状态。界面文案由这里统一给，避免各处自己写。
@@ -90,8 +97,24 @@ function resolveContact(): CommercialSupportOptions {
   }
 }
 
-/** 只读的商业支持与 Pro 说明，任何已登录且具备只读权限的账号都能看 */
-export function registerCommercialSupportRoutes(app: FastifyInstance): void {
+const activateLicenseBodySchema = z.object({
+  input: z.string().trim().min(1, '请粘贴激活码或 license.json 内容').max(65_536, '授权内容过长'),
+})
+
+function buildLicenseStatusPayload(licenseOverride?: ReturnType<typeof readLicenseState>) {
+  const dataDir = path.dirname(resolveLicenseFilePath())
+  return {
+    license: licenseOverride ?? readLicenseState(),
+    fingerprint: resolveMachineFingerprintForLicense(dataDir),
+    publicKeyConfigured: hasConfiguredLicensePublicKey(),
+  }
+}
+
+/** 只读的商业支持与 Pro 说明，以及授权状态查询/在线激活码导入接口 */
+export function registerCommercialSupportRoutes(
+  app: FastifyInstance,
+  getRuntime?: () => PluginRuntime | null,
+): void {
   app.get('/app/system/commercial', async (request): Promise<ApiSuccessResponse<CommercialSupport> | ApiErrorResponse> => {
     const authError = await requirePermission(request, 'license:read')
     if (authError) {
@@ -117,5 +140,46 @@ export function registerCommercialSupportRoutes(app: FastifyInstance): void {
       },
       sponsorNote: SPONSOR_NOTE,
     }, request)
+  })
+
+  app.get('/api/v1/license/status', async (request, reply) => {
+    const auth = await resolveAnyReadPermission(request, ['plugin:read', 'license:read'])
+    if (auth.error || !auth.context) {
+      return v1FromAuthError(reply, auth.error!, request)
+    }
+    return v1Ok(reply, buildLicenseStatusPayload(), request)
+  })
+
+  app.post('/api/v1/license/activate', async (request, reply) => {
+    const auth = await resolveAuthorizedContext(request, { permissions: 'plugin:manage', allowPat: false })
+    if (auth.error || !auth.context) {
+      return v1FromAuthError(reply, auth.error!, request)
+    }
+    const parsedBody = activateLicenseBodySchema.safeParse(request.body ?? {})
+    if (!parsedBody.success) {
+      return v1Fail(
+        reply,
+        parsedBody.error.issues[0]?.message ?? '请求参数无效',
+        ErrorCode.INVALID_PARAMS,
+        request,
+        400,
+      )
+    }
+    const decoded = decodeLicenseInput(parsedBody.data.input)
+    if (!decoded.ok) {
+      return v1Fail(reply, decoded.message, ErrorCode.INVALID_PARAMS, request, 400)
+    }
+    const written = writeLicenseFileAtomically(decoded.file)
+    if (!written.ok) {
+      return v1Fail(reply, written.message, ErrorCode.BUSINESS_RULE_VIOLATION, request, 400)
+    }
+    try {
+      getRuntime?.()?.sync()
+    }
+    catch (error) {
+      app.log.warn({ error }, '激活授权后同步插件进程失败')
+    }
+    app.log.info({ customer: written.state.customer, capabilities: written.state.capabilities }, '已激活商业授权')
+    return v1Ok(reply, buildLicenseStatusPayload(written.state), request)
   })
 }

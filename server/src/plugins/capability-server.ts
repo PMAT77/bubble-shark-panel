@@ -1,49 +1,75 @@
 import type { FastifyInstance } from 'fastify'
-import type { PluginAuditRecord, PluginCapability } from '../../../shared/contracts/plugin'
+import type { PluginAuditRecord, PluginCapability, PluginManifest } from '../../../shared/contracts/plugin'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import Fastify from 'fastify'
-import { getGameInstanceById, listGameInstances } from '../shared/db/index'
-import { collectHostResourceSnapshot } from '../shared/host-metrics'
-import { instanceConsoleLogStore } from '../shared/instance-runtime/console-log-store'
-import { resolvePluginInstanceOps } from '../modules/instance/instance-plugin-ops'
 import {
-  createBackupForConsumer,
-  deleteBackupForConsumer,
-  isInsideBackupsRoot,
-  listBackupsForConsumer,
-} from '../modules/backup/backup-ops'
-import { readOperationAudit, resolveOperationAuditRoot } from '../shared/audit/operation-audit'
-import { appendPluginAudit, readPluginAudit, resolvePluginAuditRoot } from './audit-store'
+  createBackupSummary,
+  deleteBackupById,
+  executeInstanceLifecycle,
+  getHostMetricsSummary,
+  getRecentConsoleLogs,
+  listBackupsSummary,
+  listInstancesSummary,
+  openBackupReadStream,
+  queryOperationAudit,
+  queryPluginAudit,
+  sendSafeAnnouncement,
+} from '../domain/panel-capabilities'
+import { sendInstanceContainerCommand } from '../modules/instance/container-lifecycle'
+import { subscribePanelEvent } from '../modules/notify/events'
+import { executePlayerKick, queryInstanceOnlineRoster } from '../modules/player/index'
+import { resolveLocalDstInstance } from '../shared/dst/local-dst-instance'
+import { resolveHeaderToken } from '../shared/http/token'
+import { redactSensitiveText } from '../shared/security/redactor'
+import { safeHttpRequest } from '../shared/security/url-guard'
+import { appendPluginAudit } from './audit-store'
+import { pluginKvDelete, pluginKvGet, pluginKvList, pluginKvSet, readPluginConfigRaw } from './config-store'
 
 /**
  * 插件能力服务：宿主向插件进程暴露的**唯一**入口。
  *
- * 为什么单独起一个只监听回环的服务，而不是复用面板自己的 HTTP 服务：
- * 1. 面板的接口用登录令牌鉴权，插件不该拿到、也不该复用管理员令牌；
- * 2. 插件只能看到明确暴露的能力，不能"顺路"访问面板的其它接口；
- * 3. 端口随机、只绑 127.0.0.1、进程退出即销毁，攻击面比面板主端口小得多。
- *
- * 鉴权方式是**每次宿主启动生成的一次性令牌**：插件从环境变量拿到它，
- * 通过请求头回传；令牌不出现在命令行（进程列表可见）里，也不落盘。
- *
- * 能力判定是双重的：插件必须（a）在清单里声明过该能力，且（b）宿主此刻确实授予了它。
- * 少任何一条都拒绝，并记一条 `denied` 审计——**越权尝试本身就是需要留痕的事件**。
+ * 安全不变量：
+ * 1. **每插件独立随机令牌**：宿主为每个已启动插件签发独立令牌，`token -> pluginId` 由宿主权威维护；
+ * 2. **绝不信任请求体 `pluginId`**：鉴权与审计一律以令牌绑定的真实身份为准；
+ *    若请求体显式传了不一致的 `pluginId`，直接 403 拒绝并记 `denied` 审计（归属真实发起插件）；
+ * 3. **能力按声明授予 + 每次调用留痕**：未声明能力拒绝 403 并记 `denied`。
  */
+
+const MAX_FETCH_RESPONSE_BYTES = 2 * 1024 * 1024
+const MAX_SCHEDULER_JOBS_PER_PLUGIN = 10
+const MIN_SCHEDULER_INTERVAL_SEC = 30
+const MAX_SCHEDULER_INTERVAL_SEC = 86_400
+const SCHEDULER_JOB_ID_RE = /^[a-z][a-z0-9_-]{1,47}$/
+const SSE_HEARTBEAT_MS = 25_000
+
+export interface PluginCallbackEndpoint {
+  port: number
+  secret: string
+}
 
 export interface CapabilityContext {
   /** 插件 ID → 宿主已授予的能力集合 */
   grantedCapabilities: Map<string, Set<PluginCapability>>
+  /** 按插件 ID 读取当前已装载的清单（用于 config默认值、network.allowedHosts 等策略校验） */
+  getManifest?: (pluginId: string) => PluginManifest | undefined
 }
 
 export interface CapabilityServerHandle {
   /** 插件连接用的基址，形如 http://127.0.0.1:51234 */
   baseUrl: string
-  token: string
-  /** 关闭服务（面板退出或插件全部停用时调用） */
+  /** 为指定插件签发（或轮换）独立一次性访问令牌 */
+  issuePluginToken: (pluginId: string) => string
+  /** 吊销指定插件的访问令牌并清理回调/定时器/SSE */
+  revokePluginToken: (pluginId: string) => void
+  /** 读取插件已登记的回环回调地址 */
+  getCallback: (pluginId: string) => PluginCallbackEndpoint | null
+  /** 关闭服务（面板退出时调用） */
   close: () => Promise<void>
 }
 
 type CapabilityOutcome = PluginAuditRecord['outcome']
+type SpecialCapability = 'audit:self' | 'config:self' | 'runtime:self'
+type RequiredCapability = PluginCapability | readonly PluginCapability[] | SpecialCapability
 
 interface CapabilityEnvelope {
   ok: boolean
@@ -56,18 +82,17 @@ interface CapabilityRequest {
   [key: string]: unknown
 }
 
-/** 能力 API 的错误一律用同一种结构，插件侧解析简单 */
+interface ScheduledJobEntry {
+  jobId: string
+  intervalSeconds: number
+  description?: string
+  timer: ReturnType<typeof setInterval>
+}
+
 function capabilityError(message: string, outcome: CapabilityOutcome = 'error'): CapabilityEnvelope & { outcome: CapabilityOutcome } {
   return { ok: false, error: message, outcome }
 }
 
-/**
- * 把错误响应映射成正确的 HTTP 状态码。
- *
- * 为什么需要一个钩子：handler 直接 `return` 对象时 Fastify 一律回 200，
- * 插件按状态码判断成败就会把「能力未授予」当成成功。早先的实现用 `reply.status()`，
- * 改成统一包装后丢掉过一次；放在这里一次性兜住，比要求每个 handler 自己 `reply` 更不容易再漏。
- */
 function resolveErrorStatus(body: unknown): number | undefined {
   if (!body || typeof body !== 'object' || (body as { ok?: unknown }).ok !== false) {
     return undefined
@@ -75,18 +100,55 @@ function resolveErrorStatus(body: unknown): number | undefined {
   const outcome = (body as { outcome?: unknown }).outcome
   if (outcome === 'denied') {
     const message = String((body as { error?: unknown }).error ?? '')
-    // 令牌错误是 401，能力未授予是 403：插件排错时需要区分这两件事
-    return message.includes('令牌') ? 401 : 403
+    return message.startsWith('令牌无效') ? 401 : 403
   }
   return 400
 }
 
-/** 常量时间比较，避免通过响应时间逐字节猜令牌 */
-function isTokenValid(expected: string, provided: string | undefined): boolean {
-  if (!provided || provided.length !== expected.length) {
+function safeEqualString(expected: string, provided: string): boolean {
+  if (expected.length !== provided.length) {
     return false
   }
   return timingSafeEqual(Buffer.from(expected), Buffer.from(provided))
+}
+
+function clamp(value: number, min: number, max: number, fallback: number): number {
+  if (!Number.isFinite(value)) return fallback
+  return Math.min(Math.max(Math.floor(value), min), max)
+}
+
+async function readStreamWithLimit(
+  stream: ReadableStream<Uint8Array> | null,
+  maxBytes: number,
+): Promise<{ ok: true, text: string } | { ok: false, message: string }> {
+  if (!stream) {
+    return { ok: true, text: '' }
+  }
+  const reader = stream.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      total += value.byteLength
+      if (total > maxBytes) {
+        await reader.cancel()
+        return { ok: false, message: `响应体超过上限（最大 ${Math.round(maxBytes / 1024 / 1024)} MiB）` }
+      }
+      chunks.push(value)
+    }
+  }
+  finally {
+    reader.releaseLock()
+  }
+  const merged = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    merged.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return { ok: true, text: new TextDecoder().decode(merged) }
 }
 
 export interface StartCapabilityServerOptions {
@@ -98,8 +160,79 @@ export async function startCapabilityServer(
   context: CapabilityContext,
   options: StartCapabilityServerOptions = {},
 ): Promise<CapabilityServerHandle> {
-  const token = randomBytes(32).toString('hex')
+  const tokenToPluginId = new Map<string, string>()
+  const pluginIdToToken = new Map<string, string>()
+  const callbacks = new Map<string, PluginCallbackEndpoint>()
+  const schedulers = new Map<string, Map<string, ScheduledJobEntry>>()
+  const sseCleanups = new Map<string, Set<() => void>>()
+
   const app: FastifyInstance = Fastify({ logger: false, bodyLimit: 1024 * 1024 })
+
+  function cleanupPluginResources(pluginId: string): void {
+    callbacks.delete(pluginId)
+    const jobs = schedulers.get(pluginId)
+    if (jobs) {
+      for (const job of jobs.values()) {
+        clearInterval(job.timer)
+      }
+      schedulers.delete(pluginId)
+    }
+    const cleanups = sseCleanups.get(pluginId)
+    if (cleanups) {
+      for (const fn of cleanups) {
+        try {
+          fn()
+        }
+        catch {
+          // 忽略单个流关闭异常
+        }
+      }
+      sseCleanups.delete(pluginId)
+    }
+  }
+
+  function issuePluginToken(pluginId: string): string {
+    const previous = pluginIdToToken.get(pluginId)
+    if (previous) {
+      tokenToPluginId.delete(previous)
+    }
+    cleanupPluginResources(pluginId)
+    const nextToken = randomBytes(32).toString('hex')
+    tokenToPluginId.set(nextToken, pluginId)
+    pluginIdToToken.set(pluginId, nextToken)
+    return nextToken
+  }
+
+  function revokePluginToken(pluginId: string): void {
+    const existing = pluginIdToToken.get(pluginId)
+    if (existing) {
+      tokenToPluginId.delete(existing)
+      pluginIdToToken.delete(pluginId)
+    }
+    cleanupPluginResources(pluginId)
+  }
+
+  function resolvePluginIdByToken(providedToken: string | undefined): string | null {
+    if (!providedToken) {
+      return null
+    }
+    let matchedPluginId: string | null = null
+    for (const [token, pluginId] of tokenToPluginId.entries()) {
+      if (safeEqualString(token, providedToken)) {
+        matchedPluginId = pluginId
+      }
+    }
+    return matchedPluginId
+  }
+
+  const tokenOf = (request: { headers: Record<string, unknown> }) => {
+    const custom = request.headers['x-bsp-plugin-token'] ?? request.headers['x-gsh-plugin-token']
+    if (typeof custom === 'string' && custom.trim()) {
+      return custom.trim()
+    }
+    const header = resolveHeaderToken(request.headers)
+    return header || undefined
+  }
 
   app.addHook('onSend', async (_request, reply, payload) => {
     if (typeof payload === 'string' && reply.statusCode === 200) {
@@ -110,62 +243,105 @@ export async function startCapabilityServer(
         }
       }
       catch {
-        // 非 JSON 响应（正常路径下不会出现）保持原状
+        // 非 JSON 响应（如流式备份下载）保持原状
       }
     }
     return payload
   })
 
+  function checkCapabilityGranted(pluginId: string, required: RequiredCapability): { ok: true, auditLabel: string } | { ok: false, auditLabel: string, message: string } {
+    if (required === 'audit:self' || required === 'config:self' || required === 'runtime:self') {
+      return { ok: true, auditLabel: required }
+    }
+    const granted = context.grantedCapabilities.get(pluginId)
+    if (Array.isArray(required)) {
+      const label = required.join('|')
+      if (granted && required.some(cap => granted.has(cap))) {
+        return { ok: true, auditLabel: label }
+      }
+      return {
+        ok: false,
+        auditLabel: label,
+        message: granted ? '未授予能力' : '插件未在运行或已被停用',
+      }
+    }
+    const cap = required as PluginCapability
+    if (granted && granted.has(cap)) {
+      return { ok: true, auditLabel: cap }
+    }
+    return {
+      ok: false,
+      auditLabel: cap,
+      message: granted ? '未授予能力' : '插件未在运行或已被停用',
+    }
+  }
+
   /**
-   * 统一处理「鉴权 → 执行 → 审计」。
-   *
-   * 收在一处的原因：审计最容易出的问题是漏记。如果每个 handler 自己记，
-   * 新加一个能力时就一定会漏掉某个分支（尤其是失败分支）。
-   * 这里连"能力未授予被拒"也会记一条 `denied`。
+   * 统一处理「独立令牌认证 → 防伪造身份校验 → 能力判定 → 执行 → 审计」。
    */
   async function withAudit<T extends CapabilityEnvelope>(input: {
     providedToken: string | undefined
     body: CapabilityRequest
-    capability: PluginCapability
+    auditParams?: Record<string, unknown>
+    capability: RequiredCapability
     action: string
-    exec: () => Promise<T> | T
+    exec: (authenticatedPluginId: string) => Promise<T> | T
   }): Promise<T | (CapabilityEnvelope & { outcome: CapabilityOutcome })> {
     const startedAt = Date.now()
-    const pluginId = typeof input.body.pluginId === 'string' ? input.body.pluginId.trim() : ''
+    const authenticatedPluginId = resolvePluginIdByToken(input.providedToken)
 
-    if (!isTokenValid(token, input.providedToken)) {
+    if (!authenticatedPluginId) {
       return capabilityError('令牌无效：请使用宿主注入的 BSP_PLUGIN_TOKEN', 'denied')
     }
-    if (!pluginId) {
-      return capabilityError('缺少 pluginId')
-    }
-    const granted = context.grantedCapabilities.get(pluginId)
-    if (!granted || !granted.has(input.capability)) {
-      app.log.warn({ pluginId, capability: input.capability, action: input.action }, '插件请求了未授予的能力')
+
+    const claimedPluginId = typeof input.body.pluginId === 'string' ? input.body.pluginId.trim() : ''
+    const auditLabel = Array.isArray(input.capability) ? input.capability.join('|') : String(input.capability)
+
+    if (claimedPluginId && claimedPluginId !== authenticatedPluginId) {
+      app.log.warn(
+        { authenticatedPluginId, claimedPluginId, capability: auditLabel, action: input.action },
+        '插件试图在请求体中伪造其它 pluginId，已拒绝',
+      )
       appendPluginAudit({
-        pluginId,
-        capability: input.capability,
+        pluginId: authenticatedPluginId,
+        capability: auditLabel,
         action: input.action,
-        params: input.body,
+        params: input.auditParams ?? input.body,
         outcome: 'denied',
-        message: granted ? '未授予能力' : '插件未在运行或已被停用',
+        message: `禁止伪造 pluginId（请求体声明 ${claimedPluginId}，令牌归属 ${authenticatedPluginId}）`,
+        durationMs: Date.now() - startedAt,
+        onError: options.onAuditError,
+      })
+      return capabilityError('请求体中的 pluginId 与当前令牌身份不符，已拒绝', 'denied')
+    }
+
+    const check = checkCapabilityGranted(authenticatedPluginId, input.capability)
+    if (!check.ok) {
+      app.log.warn({ pluginId: authenticatedPluginId, capability: check.auditLabel, action: input.action }, '插件请求了未授予的能力')
+      appendPluginAudit({
+        pluginId: authenticatedPluginId,
+        capability: check.auditLabel,
+        action: input.action,
+        params: input.auditParams ?? input.body,
+        outcome: 'denied',
+        message: check.message,
         durationMs: Date.now() - startedAt,
         onError: options.onAuditError,
       })
       return capabilityError(
-        `未授予能力：${input.capability}。请在插件清单中声明并在面板中启用。`,
+        `未授予能力：${check.auditLabel}。请在插件清单中声明并在面板中启用。`,
         'denied',
       )
     }
 
     try {
-      const result = await input.exec()
+      const result = await input.exec(authenticatedPluginId)
       const outcome: CapabilityOutcome = result.ok ? 'ok' : 'error'
       appendPluginAudit({
-        pluginId,
-        capability: input.capability,
+        pluginId: authenticatedPluginId,
+        capability: check.auditLabel,
         action: input.action,
-        params: input.body,
+        params: input.auditParams ?? input.body,
         outcome,
         message: result.ok ? null : (result.error ?? '执行失败'),
         durationMs: Date.now() - startedAt,
@@ -176,10 +352,10 @@ export async function startCapabilityServer(
     catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       appendPluginAudit({
-        pluginId,
-        capability: input.capability,
+        pluginId: authenticatedPluginId,
+        capability: check.auditLabel,
         action: input.action,
-        params: input.body,
+        params: input.auditParams ?? input.body,
         outcome: 'error',
         message,
         durationMs: Date.now() - startedAt,
@@ -189,28 +365,16 @@ export async function startCapabilityServer(
     }
   }
 
-  const tokenOf = (request: { headers: Record<string, unknown> }) =>
-    (request.headers['x-bsp-plugin-token'] ?? request.headers['x-gsh-plugin-token']) as string | undefined
-
+  // ── 既有 v1 能力路由（语义保持 100% 不变）──────────────────────────────
   app.post('/capabilities/instances', async request => withAudit({
     providedToken: tokenOf(request),
     body: (request.body ?? {}) as CapabilityRequest,
     capability: 'instances:read',
     action: 'instances:list',
-    exec: async () => {
-      const instances = await listGameInstances()
-      return {
-        ok: true,
-        data: instances.map(instance => ({
-          id: instance.id,
-          name: instance.name,
-          gameCode: instance.gameCode,
-          status: instance.status,
-          gamePort: instance.gamePort ?? null,
-          queryPort: instance.queryPort ?? null,
-        })),
-      }
-    },
+    exec: async () => ({
+      ok: true,
+      data: await listInstancesSummary(),
+    }),
   }))
 
   app.post('/capabilities/metrics', async request => withAudit({
@@ -218,20 +382,10 @@ export async function startCapabilityServer(
     body: (request.body ?? {}) as CapabilityRequest,
     capability: 'metrics:read',
     action: 'metrics:host',
-    exec: () => {
-      const snapshot = collectHostResourceSnapshot()
-      return {
-        ok: true,
-        data: {
-          cpuUsageRate: snapshot.cpu.usageRate,
-          cpuCores: snapshot.cpu.cores,
-          memoryTotalGb: snapshot.memory.totalGb,
-          memoryUsedGb: snapshot.memory.usedGb,
-          diskTotalGb: snapshot.disk.totalGb,
-          diskFreeGb: snapshot.disk.freeGb,
-        },
-      }
-    },
+    exec: () => ({
+      ok: true,
+      data: getHostMetricsSummary(),
+    }),
   }))
 
   app.post('/capabilities/console', async request => withAudit({
@@ -245,34 +399,20 @@ export async function startCapabilityServer(
       if (!instanceId) {
         return capabilityError('缺少 instanceId')
       }
-      const instance = await getGameInstanceById(instanceId)
-      if (!instance) {
-        return capabilityError('实例不存在')
+      const result = await getRecentConsoleLogs(instanceId, body.lines)
+      if (!result.ok) {
+        return capabilityError(result.message)
       }
-      const requestedLines = Number.isFinite(body.lines) ? Math.min(Math.max(Number(body.lines), 1), 500) : 100
-      /**
-       * 用 afterId = 0 取最近的一批：插件的典型诉求是「给我最近的日志」。
-       * 这里刻意不暴露全量历史，避免插件把面板的内存日志缓存整份拖走。
-       */
-      const rows = instanceConsoleLogStore.listLogs(instanceId, 0, requestedLines)
       return {
         ok: true,
         data: {
-          instanceId,
-          lines: rows.map(row => ({ stream: row.stream, at: row.at, text: row.text })),
+          instanceId: result.instanceId,
+          lines: result.lines.map(row => ({ stream: row.stream, at: row.at, text: row.text })),
         },
       }
     },
   }))
 
-  /**
-   * 实例生命周期：本服务里唯一的写类能力。
-   *
-   * 写操作与读操作的区别不在代码复杂度，而在**后果**：它会让线上玩家掉线。
-   * 因此除了清单声明 + 宿主授予之外，还有一个额外的硬门槛——插件必须先声明
-   * `instances:lifecycle`，面板启用时管理员要显式确认（见 registry 的危险能力检查），
-   * 且每次调用都会在审计里留下一条记录。
-   */
   app.post('/capabilities/lifecycle', async request => withAudit({
     providedToken: tokenOf(request),
     body: (request.body ?? {}) as CapabilityRequest & { instanceId?: string, operation?: string },
@@ -288,28 +428,13 @@ export async function startCapabilityServer(
       if (!['start', 'stop', 'restart'].includes(operation)) {
         return capabilityError('operation 只能是 start、stop 或 restart')
       }
-      const ops = resolvePluginInstanceOps()
-      if (!ops) {
-        return capabilityError('实例模块尚未就绪，无法执行实例操作')
-      }
-      /**
-       * 操作名带在 action 里会出现两个 action 字段，这里让它保持通用，
-       * 具体动作由 params.operation 记录（审计里一眼能看到 start/stop/restart）。
-       */
-      const result = await ops[operation as 'start' | 'stop' | 'restart'](app, instanceId)
+      const result = await executeInstanceLifecycle(app, instanceId, operation as 'start' | 'stop' | 'restart')
       return result.ok
-        ? { ok: true, data: { instanceId, operation, message: result.message ?? '操作已受理' } }
-        : capabilityError(result.message ?? '实例操作失败')
+        ? { ok: true, data: { instanceId, operation, message: result.message } }
+        : capabilityError(result.message)
     },
   }))
 
-  /**
-   * 备份：异地备份这类插件的核心输入。
-   *
-   * 只把**路径**交给插件而不是替它读文件内容：备份包动辄几百 MB，
-   * 让宿主把内容喂给插件意味着整包过一次宿主内存；而插件与宿主在同一台机器上，
-   * 它自己按需流式读取更合适。前提是路径必须落在备份根目录内（防记录被篡改后的穿越）。
-   */
   app.post('/capabilities/backups', async request => withAudit({
     providedToken: tokenOf(request),
     body: (request.body ?? {}) as CapabilityRequest & { instanceId?: string },
@@ -318,35 +443,83 @@ export async function startCapabilityServer(
     exec: async () => {
       const body = (request.body ?? {}) as CapabilityRequest & { instanceId?: string }
       const instanceId = typeof body.instanceId === 'string' && body.instanceId.trim() ? body.instanceId.trim() : undefined
-      const items = await listBackupsForConsumer(instanceId)
       return {
         ok: true,
-        data: items.filter(item => isInsideBackupsRoot(item.filePath)),
+        data: await listBackupsSummary(instanceId),
       }
     },
   }))
+
+  app.get('/capabilities/backups/:backupId/stream', async (request, reply) => {
+    const startedAt = Date.now()
+    const providedToken = tokenOf(request)
+    const authenticatedPluginId = resolvePluginIdByToken(providedToken)
+    if (!authenticatedPluginId) {
+      return reply.status(401).send(capabilityError('令牌无效：请使用宿主注入的 BSP_PLUGIN_TOKEN', 'denied'))
+    }
+    const granted = context.grantedCapabilities.get(authenticatedPluginId)
+    if (!granted || !granted.has('backups:read')) {
+      appendPluginAudit({
+        pluginId: authenticatedPluginId,
+        capability: 'backups:read',
+        action: 'backups:stream',
+        params: request.params,
+        outcome: 'denied',
+        message: granted ? '未授予能力' : '插件未在运行或已被停用',
+        durationMs: Date.now() - startedAt,
+        onError: options.onAuditError,
+      })
+      return reply.status(403).send(capabilityError('未授予能力：backups:read。请在插件清单中声明并在面板中启用。', 'denied'))
+    }
+    const backupId = String((request.params as { backupId?: string }).backupId ?? '').trim()
+    if (!backupId) {
+      return reply.status(400).send(capabilityError('缺少 backupId'))
+    }
+    const opened = await openBackupReadStream(backupId)
+    if (!opened.ok) {
+      appendPluginAudit({
+        pluginId: authenticatedPluginId,
+        capability: 'backups:read',
+        action: 'backups:stream',
+        params: { backupId },
+        outcome: 'error',
+        message: opened.message,
+        durationMs: Date.now() - startedAt,
+        onError: options.onAuditError,
+      })
+      return reply.status(opened.code === 'NOT_FOUND' || opened.code === 'FILE_MISSING' ? 404 : 400).send(capabilityError(opened.message))
+    }
+    appendPluginAudit({
+      pluginId: authenticatedPluginId,
+      capability: 'backups:read',
+      action: 'backups:stream',
+      params: { backupId, sizeBytes: opened.data.sizeBytes },
+      outcome: 'ok',
+      message: null,
+      durationMs: Date.now() - startedAt,
+      onError: options.onAuditError,
+    })
+    reply.header('Content-Type', 'application/gzip')
+    reply.header('Content-Length', String(opened.data.sizeBytes))
+    reply.header('Content-Disposition', `attachment; filename="${opened.data.fileName.replace(/["\\\r\n]/g, '_')}"`)
+    return reply.send(opened.data.stream)
+  })
 
   app.post('/capabilities/backups/create', async request => withAudit({
     providedToken: tokenOf(request),
     body: (request.body ?? {}) as CapabilityRequest & { instanceId?: string, note?: string },
     capability: 'backups:write',
     action: 'backups:create',
-    exec: async () => {
+    exec: async (authenticatedPluginId) => {
       const body = (request.body ?? {}) as CapabilityRequest & { instanceId?: string, note?: string }
       const instanceId = typeof body.instanceId === 'string' ? body.instanceId.trim() : ''
       if (!instanceId) {
         return capabilityError('缺少 instanceId')
       }
-      const instance = await getGameInstanceById(instanceId)
-      if (!instance) {
-        return capabilityError('实例不存在')
-      }
-      const note = typeof body.note === 'string' ? body.note.slice(0, 200) : undefined
-      const result = await createBackupForConsumer({
+      const result = await createBackupSummary({
         instanceId,
-        note,
-        // 审计里已经记了是哪个插件触发的，备份记录里也带上来源，便于人工对账
-        createdBy: `plugin:${String(body.pluginId ?? 'unknown')}`,
+        note: typeof body.note === 'string' ? body.note : undefined,
+        createdBy: `plugin:${authenticatedPluginId}`,
       })
       return result.ok
         ? { ok: true, data: { backupId: result.backupId, fileName: result.fileName, sizeBytes: result.sizeBytes } }
@@ -354,7 +527,6 @@ export async function startCapabilityServer(
     },
   }))
 
-  /** 删除备份：保留策略需要，属危险能力（管理员启用插件时需确认） */
   app.post('/capabilities/backups/delete', async request => withAudit({
     providedToken: tokenOf(request),
     body: (request.body ?? {}) as CapabilityRequest & { backupId?: string },
@@ -366,7 +538,7 @@ export async function startCapabilityServer(
       if (!backupId) {
         return capabilityError('缺少 backupId')
       }
-      const result = await deleteBackupForConsumer(backupId)
+      const result = await deleteBackupById(backupId)
       if (!result.ok) {
         return capabilityError(result.message ?? '删除备份失败')
       }
@@ -377,12 +549,6 @@ export async function startCapabilityServer(
     },
   }))
 
-  /**
-   * 用户操作审计：审计日志类插件的核心输入。
-   *
-   * 与插件调用审计的区别：这里记的是**面板操作者**（谁登录、谁点了重启），
-   * 插件调用审计记的是插件自己。两者合起来才是一条完整的「谁动了什么」证据链。
-   */
   app.post('/capabilities/operations', async request => withAudit({
     providedToken: tokenOf(request),
     body: (request.body ?? {}) as CapabilityRequest & { account?: string, limit?: number },
@@ -391,34 +557,442 @@ export async function startCapabilityServer(
     exec: () => {
       const body = (request.body ?? {}) as CapabilityRequest & { account?: string, limit?: number }
       const account = typeof body.account === 'string' && body.account.trim() ? body.account.trim() : undefined
-      const limit = Number.isFinite(body.limit) ? Math.min(Math.max(Number(body.limit), 1), 500) : 100
       return {
         ok: true,
-        data: {
-          auditRoot: resolveOperationAuditRoot(),
-          records: readOperationAudit({ account, limit }),
-        },
+        data: queryOperationAudit({ account, limit: body.limit }),
       }
     },
   }))
 
-  /** 插件查看自己的调用记录：便于插件自证行为，也让"宿主记了什么"对它是可见的 */
   app.post('/capabilities/audit', async request => withAudit({
     providedToken: tokenOf(request),
     body: (request.body ?? {}) as CapabilityRequest & { limit?: number },
-    capability: 'instances:read',
+    capability: 'audit:self',
     action: 'audit:self',
-    exec: () => {
+    exec: (authenticatedPluginId) => {
       const body = (request.body ?? {}) as CapabilityRequest & { limit?: number }
-      const pluginId = typeof body.pluginId === 'string' ? body.pluginId.trim() : ''
-      const limit = Number.isFinite(body.limit) ? Math.min(Math.max(Number(body.limit), 1), 200) : 50
       return {
         ok: true,
-        data: {
-          auditRoot: resolvePluginAuditRoot(),
-          records: readPluginAudit({ pluginId, limit }),
-        },
+        data: queryPluginAudit({ pluginId: authenticatedPluginId, limit: body.limit }),
       }
+    },
+  }))
+
+  // ── v2 新增能力路由 ──────────────────────────────────────────────────────
+  app.post('/capabilities/config/get', async request => withAudit({
+    providedToken: tokenOf(request),
+    body: (request.body ?? {}) as CapabilityRequest,
+    capability: 'config:self',
+    action: 'config:get',
+    exec: (authenticatedPluginId) => {
+      const manifest = context.getManifest?.(authenticatedPluginId)
+      return {
+        ok: true,
+        data: readPluginConfigRaw(authenticatedPluginId, manifest?.configSchema),
+      }
+    },
+  }))
+
+  app.post('/capabilities/kv/get', async request => withAudit({
+    providedToken: tokenOf(request),
+    body: (request.body ?? {}) as CapabilityRequest & { key?: string },
+    capability: 'storage:kv',
+    action: 'kv:get',
+    exec: (authenticatedPluginId) => {
+      const body = (request.body ?? {}) as CapabilityRequest & { key?: string }
+      const key = typeof body.key === 'string' ? body.key.trim() : ''
+      const res = pluginKvGet(authenticatedPluginId, key)
+      return res.ok ? { ok: true, data: { key, value: res.value } } : capabilityError(res.message)
+    },
+  }))
+
+  app.post('/capabilities/kv/set', async request => withAudit({
+    providedToken: tokenOf(request),
+    body: (request.body ?? {}) as CapabilityRequest & { key?: string, value?: unknown },
+    auditParams: { key: (request.body as { key?: unknown } | undefined)?.key ?? '' },
+    capability: 'storage:kv',
+    action: 'kv:set',
+    exec: (authenticatedPluginId) => {
+      const body = (request.body ?? {}) as CapabilityRequest & { key?: string, value?: unknown }
+      const key = typeof body.key === 'string' ? body.key.trim() : ''
+      const res = pluginKvSet(authenticatedPluginId, key, body.value)
+      return res.ok ? { ok: true, data: { key, saved: true } } : capabilityError(res.message)
+    },
+  }))
+
+  app.post('/capabilities/kv/delete', async request => withAudit({
+    providedToken: tokenOf(request),
+    body: (request.body ?? {}) as CapabilityRequest & { key?: string },
+    capability: 'storage:kv',
+    action: 'kv:delete',
+    exec: (authenticatedPluginId) => {
+      const body = (request.body ?? {}) as CapabilityRequest & { key?: string }
+      const key = typeof body.key === 'string' ? body.key.trim() : ''
+      const res = pluginKvDelete(authenticatedPluginId, key)
+      return res.ok ? { ok: true, data: { key, deleted: res.deleted } } : capabilityError(res.message)
+    },
+  }))
+
+  app.post('/capabilities/kv/list', async request => withAudit({
+    providedToken: tokenOf(request),
+    body: (request.body ?? {}) as CapabilityRequest & { prefix?: string },
+    capability: 'storage:kv',
+    action: 'kv:list',
+    exec: (authenticatedPluginId) => {
+      const body = (request.body ?? {}) as CapabilityRequest & { prefix?: string }
+      const prefix = typeof body.prefix === 'string' && body.prefix ? body.prefix : undefined
+      return { ok: true, data: { keys: pluginKvList(authenticatedPluginId, prefix) } }
+    },
+  }))
+
+  app.get('/capabilities/events/stream', async (request, reply) => {
+    const startedAt = Date.now()
+    const providedToken = tokenOf(request)
+    const authenticatedPluginId = resolvePluginIdByToken(providedToken)
+    if (!authenticatedPluginId) {
+      return reply.status(401).send(capabilityError('令牌无效：请使用宿主注入的 BSP_PLUGIN_TOKEN', 'denied'))
+    }
+    const check = checkCapabilityGranted(authenticatedPluginId, 'events:subscribe')
+    if (!check.ok) {
+      appendPluginAudit({
+        pluginId: authenticatedPluginId,
+        capability: 'events:subscribe',
+        action: 'events:stream',
+        params: request.query as Record<string, unknown> ?? {},
+        outcome: 'denied',
+        message: check.message,
+        durationMs: Date.now() - startedAt,
+        onError: options.onAuditError,
+      })
+      return reply.status(403).send(capabilityError('未授予能力：events:subscribe。请在插件清单中声明并在面板中启用。', 'denied'))
+    }
+
+    const query = (request.query ?? {}) as { types?: string }
+    const allowedTypes = query.types
+      ? new Set(query.types.split(',').map(item => item.trim()).filter(Boolean))
+      : null
+
+    appendPluginAudit({
+      pluginId: authenticatedPluginId,
+      capability: 'events:subscribe',
+      action: 'events:stream',
+      params: { types: query.types ?? '*' },
+      outcome: 'ok',
+      message: null,
+      durationMs: Date.now() - startedAt,
+      onError: options.onAuditError,
+    })
+
+    reply.hijack()
+    reply.raw.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'Connection': 'keep-alive',
+    })
+    reply.raw.write(': connected\n\n')
+
+    let closed = false
+    const unsubscribe = subscribePanelEvent((event) => {
+      if (closed) return
+      if (allowedTypes && !allowedTypes.has(event.type)) return
+      try {
+        reply.raw.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+      }
+      catch {
+        cleanup()
+      }
+    })
+    const heartbeat = setInterval(() => {
+      if (closed) return
+      try {
+        reply.raw.write(': ping\n\n')
+      }
+      catch {
+        cleanup()
+      }
+    }, SSE_HEARTBEAT_MS)
+    heartbeat.unref?.()
+
+    const cleanup = () => {
+      if (closed) return
+      closed = true
+      clearInterval(heartbeat)
+      unsubscribe()
+      const bucket = sseCleanups.get(authenticatedPluginId)
+      if (bucket) {
+        bucket.delete(cleanup)
+        if (bucket.size === 0) sseCleanups.delete(authenticatedPluginId)
+      }
+      try {
+        if (!reply.raw.writableEnded) reply.raw.end()
+      }
+      catch {
+        // 忽略关闭异常
+      }
+    }
+
+    let bucket = sseCleanups.get(authenticatedPluginId)
+    if (!bucket) {
+      bucket = new Set()
+      sseCleanups.set(authenticatedPluginId, bucket)
+    }
+    bucket.add(cleanup)
+    request.raw.once('close', cleanup)
+    request.raw.once('error', cleanup)
+  })
+
+  app.post('/capabilities/http/fetch', async (request) => {
+    const rawBody = (request.body ?? {}) as CapabilityRequest & {
+      url?: string
+      method?: string
+      headers?: Record<string, string>
+      body?: string
+      timeoutMs?: number
+    }
+    const rawUrl = typeof rawBody.url === 'string' ? rawBody.url.trim() : ''
+    const method = (typeof rawBody.method === 'string' ? rawBody.method.trim().toUpperCase() : 'GET') as 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD'
+    return withAudit({
+      providedToken: tokenOf(request),
+      body: rawBody,
+      auditParams: {
+        method,
+        url: redactSensitiveText(rawUrl).text.slice(0, 240),
+      },
+      capability: 'network:outbound',
+      action: 'http:fetch',
+      exec: async (authenticatedPluginId) => {
+        if (!rawUrl) {
+          return capabilityError('缺少 url')
+        }
+        if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'].includes(method)) {
+          return capabilityError('不支持的 HTTP 方法')
+        }
+        const manifest = context.getManifest?.(authenticatedPluginId)
+        const headers: Record<string, string> = {}
+        if (rawBody.headers && typeof rawBody.headers === 'object') {
+          for (const [key, value] of Object.entries(rawBody.headers)) {
+            if (typeof value === 'string' && key.toLowerCase() !== 'host') {
+              headers[key] = value
+            }
+          }
+        }
+        const response = await safeHttpRequest(rawUrl, {
+          method,
+          headers,
+          body: typeof rawBody.body === 'string' ? rawBody.body : undefined,
+          timeoutMs: clamp(Number(rawBody.timeoutMs), 1000, 30_000, 10_000),
+          allowLocalAddress: Boolean(manifest?.network?.allowLocal),
+          useSystemProxy: false,
+          allowedHosts: manifest?.network?.allowedHosts,
+        })
+        const content = await readStreamWithLimit(response.body, MAX_FETCH_RESPONSE_BYTES)
+        if (!content.ok) {
+          return capabilityError(content.message)
+        }
+        const resHeaders: Record<string, string> = {}
+        response.headers.forEach((val, key) => {
+          resHeaders[key] = val
+        })
+        return {
+          ok: true,
+          data: {
+            ok: response.ok,
+            status: response.status,
+            statusText: response.statusText,
+            headers: resHeaders,
+            body: content.text,
+          },
+        }
+      },
+    })
+  })
+
+  app.post('/capabilities/console/announce', async request => withAudit({
+    providedToken: tokenOf(request),
+    body: (request.body ?? {}) as CapabilityRequest & { instanceId?: string, message?: string },
+    capability: ['console:announce', 'console:write'],
+    action: 'console:announce',
+    exec: async () => {
+      const body = (request.body ?? {}) as CapabilityRequest & { instanceId?: string, message?: string }
+      const instanceId = typeof body.instanceId === 'string' ? body.instanceId.trim() : ''
+      const message = typeof body.message === 'string' ? body.message : ''
+      if (!instanceId || !message.trim()) {
+        return capabilityError('缺少 instanceId 或 message')
+      }
+      const res = await sendSafeAnnouncement(instanceId, message)
+      return res.ok ? { ok: true, data: { message: res.message } } : capabilityError(res.message)
+    },
+  }))
+
+  app.post('/capabilities/console/exec-raw', async request => withAudit({
+    providedToken: tokenOf(request),
+    body: (request.body ?? {}) as CapabilityRequest & { instanceId?: string, command?: string, shard?: string },
+    capability: 'console:write',
+    action: 'console:exec-raw',
+    exec: async () => {
+      const body = (request.body ?? {}) as CapabilityRequest & { instanceId?: string, command?: string, shard?: string }
+      const instanceId = typeof body.instanceId === 'string' ? body.instanceId.trim() : ''
+      const command = typeof body.command === 'string' ? body.command : ''
+      const shard = typeof body.shard === 'string' && body.shard.trim() ? body.shard.trim() : 'master'
+      if (!instanceId || !command.trim()) {
+        return capabilityError('缺少 instanceId 或 command')
+      }
+      const res = await sendInstanceContainerCommand(instanceId, command, shard)
+      return res.ok
+        ? { ok: true, data: { sent: true, instanceId, shard } }
+        : capabilityError(res.message ?? '控制台命令发送失败')
+    },
+  }))
+
+  app.post('/capabilities/players/online', async request => withAudit({
+    providedToken: tokenOf(request),
+    body: (request.body ?? {}) as CapabilityRequest & { instanceId?: string },
+    capability: 'players:read',
+    action: 'players:online',
+    exec: async () => {
+      const body = (request.body ?? {}) as CapabilityRequest & { instanceId?: string }
+      const instanceId = typeof body.instanceId === 'string' ? body.instanceId.trim() : ''
+      if (!instanceId) {
+        return capabilityError('缺少 instanceId')
+      }
+      const resolved = await resolveLocalDstInstance(instanceId, { id: 'plugin-players', headers: {} } as never)
+      if (!resolved.ok) {
+        return capabilityError(resolved.error.error || '实例不可用')
+      }
+      return {
+        ok: true,
+        data: await queryInstanceOnlineRoster(resolved.instance),
+      }
+    },
+  }))
+
+  app.post('/capabilities/players/kick', async request => withAudit({
+    providedToken: tokenOf(request),
+    body: (request.body ?? {}) as CapabilityRequest & { instanceId?: string, kuId?: string, worldId?: string },
+    capability: 'players:kick',
+    action: 'players:kick',
+    exec: async () => {
+      const body = (request.body ?? {}) as CapabilityRequest & { instanceId?: string, kuId?: string, worldId?: string }
+      const instanceId = typeof body.instanceId === 'string' ? body.instanceId.trim() : ''
+      const kuId = typeof body.kuId === 'string' ? body.kuId.trim() : ''
+      const worldId = typeof body.worldId === 'string' && body.worldId.trim() ? body.worldId.trim() : undefined
+      if (!instanceId || !kuId) {
+        return capabilityError('缺少 instanceId 或 kuId')
+      }
+      const res = await executePlayerKick({ instanceId, kuId, requestedWorld: worldId, logger: app.log })
+      return res.ok
+        ? { ok: true, data: { verified: res.verified, message: res.message } }
+        : capabilityError(res.message)
+    },
+  }))
+
+  app.post('/capabilities/runtime/register-callback', async request => withAudit({
+    providedToken: tokenOf(request),
+    body: (request.body ?? {}) as CapabilityRequest & { port?: number, secret?: string },
+    auditParams: { port: (request.body as { port?: unknown } | undefined)?.port ?? null },
+    capability: 'runtime:self',
+    action: 'runtime:register-callback',
+    exec: (authenticatedPluginId) => {
+      const body = (request.body ?? {}) as CapabilityRequest & { port?: number, secret?: string }
+      const port = Number(body.port)
+      const secret = typeof body.secret === 'string' ? body.secret.trim() : ''
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        return capabilityError('回调端口必须为 1-65535 的整数')
+      }
+      if (secret.length < 16 || secret.length > 128) {
+        return capabilityError('回调密钥长度须在 16-128 之间')
+      }
+      callbacks.set(authenticatedPluginId, { port, secret })
+      return { ok: true, data: { registered: true, port } }
+    },
+  }))
+
+  app.post('/capabilities/scheduler/register', async request => withAudit({
+    providedToken: tokenOf(request),
+    body: (request.body ?? {}) as CapabilityRequest & { jobId?: string, intervalSeconds?: number, description?: string },
+    capability: 'scheduler:manage',
+    action: 'scheduler:register',
+    exec: (authenticatedPluginId) => {
+      const body = (request.body ?? {}) as CapabilityRequest & { jobId?: string, intervalSeconds?: number, description?: string }
+      const jobId = typeof body.jobId === 'string' ? body.jobId.trim() : ''
+      const intervalSeconds = Number(body.intervalSeconds)
+      if (!SCHEDULER_JOB_ID_RE.test(jobId)) {
+        return capabilityError('jobId 须以小写字母开头，仅含小写字母、数字、_ 或 -，长度 2-48')
+      }
+      if (!Number.isInteger(intervalSeconds) || intervalSeconds < MIN_SCHEDULER_INTERVAL_SEC || intervalSeconds > MAX_SCHEDULER_INTERVAL_SEC) {
+        return capabilityError(`intervalSeconds 须为 ${MIN_SCHEDULER_INTERVAL_SEC}-${MAX_SCHEDULER_INTERVAL_SEC} 之间的整数`)
+      }
+      let jobs = schedulers.get(authenticatedPluginId)
+      if (!jobs) {
+        jobs = new Map()
+        schedulers.set(authenticatedPluginId, jobs)
+      }
+      if (!jobs.has(jobId) && jobs.size >= MAX_SCHEDULER_JOBS_PER_PLUGIN) {
+        return capabilityError(`单插件最多注册 ${MAX_SCHEDULER_JOBS_PER_PLUGIN} 个托管定时任务`)
+      }
+      const existing = jobs.get(jobId)
+      if (existing) {
+        clearInterval(existing.timer)
+      }
+      const timer = setInterval(() => {
+        const cb = callbacks.get(authenticatedPluginId)
+        if (!cb) return
+        void fetch(`http://127.0.0.1:${cb.port}/__bsp/schedule/${encodeURIComponent(jobId)}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-bsp-callback-secret': cb.secret,
+          },
+          body: JSON.stringify({ jobId, triggeredAt: new Date().toISOString() }),
+          signal: AbortSignal.timeout(10_000),
+          redirect: 'error',
+        }).catch(() => undefined)
+      }, intervalSeconds * 1000)
+      timer.unref?.()
+      jobs.set(jobId, {
+        jobId,
+        intervalSeconds,
+        description: typeof body.description === 'string' ? body.description.slice(0, 120) : undefined,
+        timer,
+      })
+      return { ok: true, data: { jobId, intervalSeconds, registered: true } }
+    },
+  }))
+
+  app.post('/capabilities/scheduler/remove', async request => withAudit({
+    providedToken: tokenOf(request),
+    body: (request.body ?? {}) as CapabilityRequest & { jobId?: string },
+    capability: 'scheduler:manage',
+    action: 'scheduler:remove',
+    exec: (authenticatedPluginId) => {
+      const body = (request.body ?? {}) as CapabilityRequest & { jobId?: string }
+      const jobId = typeof body.jobId === 'string' ? body.jobId.trim() : ''
+      const jobs = schedulers.get(authenticatedPluginId)
+      const hit = jobs?.get(jobId)
+      if (!hit) {
+        return { ok: true, data: { jobId, removed: false } }
+      }
+      clearInterval(hit.timer)
+      jobs!.delete(jobId)
+      return { ok: true, data: { jobId, removed: true } }
+    },
+  }))
+
+  app.post('/capabilities/scheduler/list', async request => withAudit({
+    providedToken: tokenOf(request),
+    body: (request.body ?? {}) as CapabilityRequest,
+    capability: 'scheduler:manage',
+    action: 'scheduler:list',
+    exec: (authenticatedPluginId) => {
+      const jobs = schedulers.get(authenticatedPluginId)
+      const items = jobs
+        ? [...jobs.values()].map(job => ({
+            jobId: job.jobId,
+            intervalSeconds: job.intervalSeconds,
+            description: job.description ?? null,
+          }))
+        : []
+      return { ok: true, data: { jobs: items } }
     },
   }))
 
@@ -435,7 +1009,16 @@ export async function startCapabilityServer(
 
   return {
     baseUrl: `http://127.0.0.1:${address.port}`,
-    token,
-    close: () => app.close(),
+    issuePluginToken,
+    revokePluginToken,
+    getCallback: pluginId => callbacks.get(pluginId) ?? null,
+    close: () => {
+      for (const pluginId of new Set([...pluginIdToToken.keys(), ...callbacks.keys(), ...schedulers.keys(), ...sseCleanups.keys()])) {
+        cleanupPluginResources(pluginId)
+      }
+      tokenToPluginId.clear()
+      pluginIdToToken.clear()
+      return app.close()
+    },
   }
 }

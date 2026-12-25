@@ -49,6 +49,8 @@ COPY . .
 # 控制台 SSE 的地址构造会抛异常、实时日志只剩轮询兜底。
 ARG VITE_APP_API_BASEURL=/
 ENV VITE_APP_API_BASEURL=${VITE_APP_API_BASEURL}
+ARG BSP_BUILTIN_LICENSE_PUBLIC_KEY=
+ARG BSP_BUILTIN_PLUGIN_PUBLIC_KEY=
 RUN cp .env.production.example .env.production && pnpm run build && pnpm run build:server
 
 # 运行时基础：Debian 12 + DST 32 位运行库 + SteamCMD（构建期 SHA256 强校验与自检）。

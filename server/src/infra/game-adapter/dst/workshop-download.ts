@@ -41,25 +41,75 @@ export function cancelDstWorkshopDownloads(cancelKey: string): boolean {
   return Boolean(controller)
 }
 
-const workers = new Map<string, { worker: WorkshopWorker, leases: number }>()
+type WorkerOwner = { worker: WorkshopWorker, leases: number, proxyKey: string }
+type WorkshopWorkerFactory = (
+  config: { cacheRoot: string, httpProxy?: string, noProxy?: string[], maxCacheBytes: number },
+  onDiagnostic: (message: string) => void,
+) => WorkshopWorker
+
+const workers = new Map<string, WorkerOwner>()
+const retiredOwners = new Map<string, Set<WorkerOwner>>()
 let cacheRootForTest: string | undefined
+let workerFactoryForTest: WorkshopWorkerFactory | undefined
 export function setWorkshopCacheRootForTest(value?: string): void { cacheRootForTest = value }
+export function setWorkshopWorkerFactoryForTest(value?: WorkshopWorkerFactory): void {
+  workerFactoryForTest = value
+  if (!value) {
+    for (const owner of workers.values()) {
+      void owner.worker.close().catch(() => {})
+    }
+    for (const set of retiredOwners.values()) {
+      for (const owner of set) void owner.worker.close().catch(() => {})
+    }
+    workers.clear()
+    retiredOwners.clear()
+  }
+}
+
+function resolveWorkerProxyConfig() {
+  const proxy = resolveSteamProxyConfig()
+  const httpProxy = proxy?.url || loadSteamcmdRuntimeConfig().httpsProxy || undefined
+  const noProxy = proxy?.bypass ?? []
+  return { httpProxy, noProxy, proxyKey: JSON.stringify({ httpProxy: httpProxy ?? '', noProxy }) }
+}
+
+function pruneIfIdle(cacheRoot: string): void {
+  if ((retiredOwners.get(cacheRoot)?.size ?? 0) > 0) return
+  const current = workers.get(cacheRoot)
+  if (current && current.leases === 0 && !current.worker.closed) current.worker.prune()
+}
 
 /** Cancelling one subscriber never kills another instance's shared download. */
 async function runWorker(input: WorkshopDownloadInput, cacheRoot: string, signal: AbortSignal) {
+  const { httpProxy, noProxy, proxyKey } = resolveWorkerProxyConfig()
   let owner = workers.get(cacheRoot)
-  if (!owner || owner.worker.closed) {
-    const proxy = resolveSteamProxyConfig()
+  if (!owner || owner.worker.closed || owner.proxyKey !== proxyKey) {
+    const previous = owner
+    if (previous) {
+      if (previous.leases === 0) {
+        if (!previous.worker.closed) void previous.worker.close().catch(() => {})
+      }
+      else {
+        let retired = retiredOwners.get(cacheRoot)
+        if (!retired) { retired = new Set(); retiredOwners.set(cacheRoot, retired) }
+        retired.add(previous)
+      }
+    }
     const configuredMax = Number(readBrandEnv('BSP_MOD_CACHE_MAX_BYTES'))
-    const worker = new WorkshopWorker({ cacheRoot, httpProxy: proxy?.url || loadSteamcmdRuntimeConfig().httpsProxy || undefined,
-      noProxy: proxy?.bypass ?? [], maxCacheBytes: Number.isSafeInteger(configuredMax) && configuredMax >= 0 && readBrandEnv('BSP_MOD_CACHE_MAX_BYTES') ? configuredMax : 5 * 1024 ** 3 },
-    message => { try { (input.onLogLine ?? console.info)(message) } catch { /* Diagnostics do not own task completion. */ } })
-    // Leases survive worker crashes until the parent has finished copying content.
-    owner = { worker, leases: owner?.leases ?? 0 }
+    const config = {
+      cacheRoot,
+      httpProxy,
+      noProxy,
+      maxCacheBytes: Number.isSafeInteger(configuredMax) && configuredMax >= 0 && readBrandEnv('BSP_MOD_CACHE_MAX_BYTES') ? configuredMax : 5 * 1024 ** 3,
+    }
+    const onDiagnostic = (message: string) => { try { (input.onLogLine ?? console.info)(message) } catch { /* Diagnostics do not own task completion. */ } }
+    const worker = workerFactoryForTest ? workerFactoryForTest(config, onDiagnostic) : new WorkshopWorker(config, onDiagnostic)
+    owner = { worker, leases: 0, proxyKey }
     workers.set(cacheRoot, owner)
   }
-  owner.leases++
-  const handles = input.workshopIds.map(workshopId => owner!.worker.acquire({ workshopId, instanceId: input.instanceId, signal,
+  const activeOwner = owner
+  activeOwner.leases++
+  const handles = input.workshopIds.map(workshopId => activeOwner.worker.acquire({ workshopId, instanceId: input.instanceId, signal,
     existingRoot: path.dirname(resolveDstSteamWorkshopModDir(input.hostInstallPath, workshopId)),
     legacyCacheRoot: path.join(input.hostInstallPath, '.bsp-mod-download-cache'), timeoutMs: resolveWorkshopCdnDownloadTimeoutMs(),
     onProgress: event => {
@@ -71,9 +121,16 @@ async function runWorker(input: WorkshopDownloadInput, cacheRoot: string, signal
   }))
   return { results, cancelled: signal.aborted, release: () => {
     for (const handle of handles) handle.release()
-    const current = workers.get(cacheRoot)!
-    current.leases--
-    if (!current.leases) current.worker.prune()
+    activeOwner.leases = Math.max(0, activeOwner.leases - 1)
+    if (activeOwner.leases === 0 && workers.get(cacheRoot) !== activeOwner) {
+      const retired = retiredOwners.get(cacheRoot)
+      if (retired) {
+        retired.delete(activeOwner)
+        if (retired.size === 0) retiredOwners.delete(cacheRoot)
+      }
+      if (!activeOwner.worker.closed) void activeOwner.worker.close().catch(() => {})
+    }
+    pruneIfIdle(cacheRoot)
   } }
 }
 

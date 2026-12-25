@@ -1,0 +1,136 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, it } from 'node:test'
+import {
+  clearBundledPluginDismissed,
+  ensureBundledPluginsInstalled,
+} from './bundled-plugins'
+import { uninstallPluginPackage } from './import-service'
+import { loadPluginDirectory } from './manifest'
+import { scanPlugins } from './registry'
+
+let workDir = ''
+let pluginsRoot = ''
+let pluginDataRoot = ''
+let pluginLogsRoot = ''
+let prevPluginsRoot: string | undefined
+let prevDataRoot: string | undefined
+let prevLogsRoot: string | undefined
+
+describe('随面板附带示例插件初始化', () => {
+  beforeEach(() => {
+    workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bsp-bundled-plugins-'))
+    pluginsRoot = path.join(workDir, 'plugins')
+    pluginDataRoot = path.join(workDir, 'plugin-data')
+    pluginLogsRoot = path.join(workDir, 'plugin-logs')
+    prevPluginsRoot = process.env.BSP_PLUGINS_ROOT
+    prevDataRoot = process.env.BSP_PLUGIN_DATA_ROOT
+    prevLogsRoot = process.env.BSP_PLUGIN_LOGS_ROOT
+    process.env.BSP_PLUGINS_ROOT = pluginsRoot
+    process.env.BSP_PLUGIN_DATA_ROOT = pluginDataRoot
+    process.env.BSP_PLUGIN_LOGS_ROOT = pluginLogsRoot
+  })
+
+  afterEach(() => {
+    if (prevPluginsRoot === undefined) delete process.env.BSP_PLUGINS_ROOT
+    else process.env.BSP_PLUGINS_ROOT = prevPluginsRoot
+    if (prevDataRoot === undefined) delete process.env.BSP_PLUGIN_DATA_ROOT
+    else process.env.BSP_PLUGIN_DATA_ROOT = prevDataRoot
+    if (prevLogsRoot === undefined) delete process.env.BSP_PLUGIN_LOGS_ROOT
+    else process.env.BSP_PLUGIN_LOGS_ROOT = prevLogsRoot
+    fs.rmSync(workDir, { recursive: true, force: true })
+  })
+
+  it('首次启动自动复制 audit-reporter 至 pluginsRoot 且默认停用', () => {
+    const res = ensureBundledPluginsInstalled({ pluginsRoot })
+    assert.deepEqual(res.installed, ['example-audit-reporter'])
+    assert.deepEqual(res.updated, [])
+
+    const targetDir = path.join(pluginsRoot, 'audit-reporter')
+    assert.equal(fs.existsSync(path.join(targetDir, 'plugin.json')), true)
+    assert.equal(fs.existsSync(path.join(targetDir, 'plugin.mjs')), true)
+    assert.equal(fs.existsSync(path.join(targetDir, 'README.md')), true)
+
+    const loaded = loadPluginDirectory(targetDir)
+    assert.equal(loaded.ok, true)
+    if (loaded.ok) {
+      assert.equal(loaded.manifest.id, 'example-audit-reporter')
+    }
+
+    const scanned = scanPlugins({ skipLicenseCheck: true })
+    const item = scanned.items.find(entry => entry.id === 'example-audit-reporter')
+    assert.ok(item)
+    assert.equal(item.enabled, false)
+    assert.equal(item.state, 'disabled')
+  })
+
+  it('再次启动幂等跳过，不重复覆盖', () => {
+    const first = ensureBundledPluginsInstalled({ pluginsRoot })
+    assert.deepEqual(first.installed, ['example-audit-reporter'])
+
+    const second = ensureBundledPluginsInstalled({ pluginsRoot })
+    assert.deepEqual(second.installed, [])
+    assert.deepEqual(second.updated, [])
+    assert.deepEqual(second.skipped, ['example-audit-reporter'])
+  })
+
+  it('卸载后再次启动不再强行装回，手动清除标记后可恢复安装', async () => {
+    ensureBundledPluginsInstalled({ pluginsRoot })
+    const removed = await uninstallPluginPackage('example-audit-reporter')
+    assert.equal(removed.ok, true)
+    assert.equal(fs.existsSync(path.join(pluginsRoot, 'audit-reporter')), false)
+
+    const afterUninstall = ensureBundledPluginsInstalled({ pluginsRoot })
+    assert.deepEqual(afterUninstall.installed, [])
+    assert.equal(fs.existsSync(path.join(pluginsRoot, 'audit-reporter')), false)
+
+    clearBundledPluginDismissed('example-audit-reporter', pluginsRoot)
+    const afterReimport = ensureBundledPluginsInstalled({ pluginsRoot })
+    assert.deepEqual(afterReimport.installed, ['example-audit-reporter'])
+    assert.equal(fs.existsSync(path.join(pluginsRoot, 'audit-reporter', 'plugin.json')), true)
+  })
+
+  it('随包版本升级时同步更新代码并保留 plugin-data 配置', () => {
+    const fakeSourceRoot = path.join(workDir, 'sources')
+    const fakePluginDir = path.join(fakeSourceRoot, 'audit-reporter')
+    fs.mkdirSync(fakePluginDir, { recursive: true })
+    fs.writeFileSync(path.join(fakePluginDir, 'plugin.json'), JSON.stringify({
+      id: 'example-audit-reporter',
+      name: '示例：调用记录播报',
+      version: '2.0.0',
+      apiVersion: 2,
+      kind: 'community',
+      entry: 'plugin.mjs',
+      capabilities: ['instances:read'],
+    }), 'utf8')
+    fs.writeFileSync(path.join(fakePluginDir, 'plugin.mjs'), '// v2.0.0\n', 'utf8')
+    fs.writeFileSync(path.join(fakePluginDir, 'README.md'), '# v2.0.0\n', 'utf8')
+
+    const initial = ensureBundledPluginsInstalled({ pluginsRoot, sourceRootOverride: fakeSourceRoot })
+    assert.deepEqual(initial.installed, ['example-audit-reporter'])
+
+    const dataDir = path.join(pluginDataRoot, 'example-audit-reporter')
+    fs.mkdirSync(dataDir, { recursive: true })
+    const configPath = path.join(dataDir, 'config.json')
+    fs.writeFileSync(configPath, '{"auditLimit":50}\n', 'utf8')
+
+    // 模拟随新版本面板发布的 2.1.0
+    fs.writeFileSync(path.join(fakePluginDir, 'plugin.json'), JSON.stringify({
+      id: 'example-audit-reporter',
+      name: '示例：调用记录播报',
+      version: '2.1.0',
+      apiVersion: 2,
+      kind: 'community',
+      entry: 'plugin.mjs',
+      capabilities: ['instances:read'],
+    }), 'utf8')
+    fs.writeFileSync(path.join(fakePluginDir, 'plugin.mjs'), '// v2.1.0\n', 'utf8')
+
+    const upgraded = ensureBundledPluginsInstalled({ pluginsRoot, sourceRootOverride: fakeSourceRoot })
+    assert.deepEqual(upgraded.updated, ['example-audit-reporter'])
+    assert.equal(fs.readFileSync(path.join(pluginsRoot, 'audit-reporter', 'plugin.mjs'), 'utf8'), '// v2.1.0\n')
+    assert.equal(fs.readFileSync(configPath, 'utf8'), '{"auditLimit":50}\n')
+  })
+})

@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto'
+import { assertSafeTargetUrl, type DnsLookupFn } from '../../shared/security/url-guard'
 import type { DbNotifyChannelType } from '../../shared/db/index'
 import type { PanelEvent } from './events'
 
@@ -209,7 +210,18 @@ export function validateChannelConfig(type: DbNotifyChannelType, config: NotifyC
   return undefined
 }
 
-export async function sendNotification(outgoing: OutgoingNotification): Promise<void> {
+export interface SendNotificationOptions {
+  /** 仅限受控测试环境显式放行本地回环地址（云元数据仍始终硬拦截） */
+  allowLocalForTest?: boolean
+  dnsLookup?: DnsLookupFn
+}
+
+export async function sendNotification(outgoing: OutgoingNotification, options: SendNotificationOptions = {}): Promise<void> {
+  await assertSafeTargetUrl(outgoing.url, {
+    allowLocalAddress: Boolean(options.allowLocalForTest),
+    dnsLookup: options.dnsLookup,
+    localAddressMessage: '安全策略已拦截指向本地或内网地址的通知请求',
+  })
   const response = await fetch(outgoing.url, {
     method: 'POST',
     headers: {
@@ -217,6 +229,7 @@ export async function sendNotification(outgoing: OutgoingNotification): Promise<
       ...outgoing.headers,
     },
     body: outgoing.body,
+    redirect: 'error',
     signal: AbortSignal.timeout(15_000),
   })
   await response.body?.cancel()

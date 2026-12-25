@@ -4,7 +4,6 @@ import {
   NButton,
   NCard,
   NDropdown,
-  NEmpty,
   NInput,
   NModal,
   NSelect,
@@ -21,6 +20,7 @@ import { getDesktopBridge } from '@/utils/desktop-bridge'
 import type { LocalKleiSaveCandidate } from '../../../shared/contracts/desktop-ipc'
 import { DESKTOP_WORKBENCH_REFRESH_KEY, persistLastActiveInstanceId } from './desktop-preferences'
 import { DESKTOP_PATHS, desktopWorldLocation } from './desktop-routes'
+import WorldEmptyIllustration from './components/WorldEmptyIllustration.vue'
 import { getCurrentStartupFailure } from '@/views/node/instance/startupPresentation'
 import {
   dismissStartupFailure,
@@ -357,7 +357,14 @@ async function handleFixFirewall() {
         <h1 class="m-0 text-lg font-semibold text-[#F6EFE8]">
           全部世界总览
         </h1>
-        <NInput v-model:value="keyword" clearable size="small" placeholder="筛选世界" class="w-44" />
+        <NInput
+          v-if="instances.length > 0"
+          v-model:value="keyword"
+          clearable
+          size="small"
+          placeholder="筛选世界"
+          class="w-44"
+        />
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
@@ -378,14 +385,31 @@ async function handleFixFirewall() {
       <NSpin size="large" />
     </div>
 
-    <div v-else-if="filteredInstances.length === 0" class="py-20">
-      <NEmpty description="尚未配置饥荒世界">
-        <template #extra>
-          <NButton v-if="hasPermission('instance:create')" type="primary" @click="router.push(DESKTOP_PATHS.setup)">
-            开始引导创建
-          </NButton>
-        </template>
-      </NEmpty>
+    <div
+      v-else-if="instances.length === 0"
+      class="world-empty-stage flex flex-col items-center justify-center pt-6 pb-16 text-center"
+    >
+      <WorldEmptyIllustration />
+      <p class="mt-4 mb-0 text-base font-medium tracking-wide text-[#E8DFD5]">
+        尚未配置饥荒世界
+      </p>
+      <NButton
+        v-if="hasPermission('instance:create')"
+        class="mt-5"
+        type="primary"
+        @click="router.push(DESKTOP_PATHS.setup)"
+      >
+        开始引导创建
+      </NButton>
+    </div>
+
+    <div v-else-if="filteredInstances.length === 0" class="flex flex-col items-center justify-center py-20 text-center">
+      <p class="m-0 text-sm text-[#A99E93]">
+        未找到匹配「{{ keyword.trim() }}」的世界
+      </p>
+      <NButton class="mt-4" size="small" @click="keyword = ''">
+        清空筛选
+      </NButton>
     </div>
 
     <div v-else class="world-grid">
@@ -479,45 +503,51 @@ async function handleFixFirewall() {
       :closable="!importingId"
       :close-on-esc="!importingId"
     >
-      <div class="space-y-3">
-        <p class="m-0 text-xs text-[#A99E93]">
-          导入将覆盖所选世界的存档，覆盖前会自动备份。
-        </p>
-        <div v-if="instances.length > 0" class="flex items-center gap-2 text-xs">
-          <span class="shrink-0 text-[#A99E93]">导入到世界：</span>
+      <div class="flex flex-col gap-5">
+        <div v-if="instances.length > 0" class="flex flex-col gap-1.5">
+          <span class="text-xs text-[#A99E93]">目标世界</span>
           <NSelect
             v-model:value="importTargetId"
-            size="small"
             :disabled="Boolean(importingId)"
             :options="instances.map(i => ({ label: i.name, value: i.id }))"
           />
+          <span class="text-xs text-[#7D7268]">导入会覆盖该世界存档，覆盖前自动备份</span>
         </div>
-        <div v-if="scanningSaves" class="flex justify-center py-8">
-          <NSpin />
-        </div>
-        <div v-else-if="localSaves.length === 0" class="py-4 text-sm text-[#A5988B]">
-          未在文档或 OneDrive 目录检测到本机 Klei 存档。
-        </div>
-        <div v-else class="max-h-80 space-y-2 overflow-y-auto">
-          <div v-for="save in localSaves" :key="save.id" class="flex items-center justify-between gap-3 rounded border border-[#322B24] p-2.5">
-            <div class="min-w-0">
-              <div class="truncate text-sm font-medium dst-emoji-text">
-                {{ save.clusterName || save.clusterDirName }}
-              </div>
-              <div class="truncate text-xs text-[#9E9184]">
-                {{ save.sourceLabel }} · {{ save.hasCaves ? '地面+洞穴' : '仅地面' }} · {{ save.modCount }} Mod
-              </div>
-            </div>
-            <NButton
-              v-if="hasPermission('backup:import')"
-              size="small"
-              type="primary"
-              :loading="importingId === save.id"
-              :disabled="Boolean(importingId)"
-              @click="handleImportSave(save)"
+        <div class="flex flex-col gap-2">
+          <span class="text-xs text-[#A99E93]">
+            本机存档<template v-if="!scanningSaves && localSaves.length > 0"> · {{ localSaves.length }}</template>
+          </span>
+          <div v-if="scanningSaves" class="flex justify-center py-8">
+            <NSpin size="small" />
+          </div>
+          <div v-else-if="localSaves.length === 0" class="rounded border border-dashed border-[#322B24] py-6 text-center text-xs text-[#8C8075]">
+            未在文档或 OneDrive 目录检测到 Klei 存档
+          </div>
+          <div v-else class="max-h-80 space-y-2 overflow-y-auto">
+            <div
+              v-for="save in localSaves"
+              :key="save.id"
+              class="flex items-center justify-between gap-4 rounded border border-[#2E2721] bg-[#1A1613] px-3.5 py-3 transition-colors hover:border-[#4A3F35]"
             >
-              导入
-            </NButton>
+              <div class="min-w-0 space-y-1">
+                <div class="truncate text-sm font-medium text-[#E8DED3] dst-emoji-text">
+                  {{ save.clusterName || save.clusterDirName }}
+                </div>
+                <div class="truncate text-xs text-[#8C8075]">
+                  {{ save.hasCaves ? '地面+洞穴' : '仅地面' }} · {{ save.modCount }} Mod · {{ save.sourceLabel }}
+                </div>
+              </div>
+              <NButton
+                v-if="hasPermission('backup:import')"
+                size="small"
+                type="primary"
+                :loading="importingId === save.id"
+                :disabled="Boolean(importingId)"
+                @click="handleImportSave(save)"
+              >
+                导入
+              </NButton>
+            </div>
           </div>
         </div>
       </div>
@@ -562,6 +592,27 @@ async function handleFixFirewall() {
 </template>
 
 <style scoped>
+.world-empty-stage {
+  min-height: calc(var(--g-main-content-height, 620px) - 108px);
+}
+
+.world-empty-stage:hover :deep(.portal-halo),
+.world-empty-stage:focus-within :deep(.portal-halo) {
+  opacity: 1;
+}
+
+.world-empty-stage:hover :deep(.portal-inner-glow),
+.world-empty-stage:focus-within :deep(.portal-inner-glow) {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .world-empty-stage:hover :deep(.portal-spark),
+  .world-empty-stage:focus-within :deep(.portal-spark) {
+    transform: scale(1.12);
+  }
+}
+
 .world-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));

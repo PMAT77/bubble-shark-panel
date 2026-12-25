@@ -5,13 +5,20 @@ import path from 'node:path'
 import process from 'node:process'
 import { promisify } from 'node:util'
 import { app } from 'electron'
-import type { DesktopPreferencesPatch, DesktopPreferencesSnapshot, DriveSpaceInfo } from '@shared/contracts/desktop-ipc'
+import type {
+  DesktopExistingDataRootCandidate,
+  DesktopPreferencesPatch,
+  DesktopPreferencesSnapshot,
+  DriveSpaceInfo,
+} from '@shared/contracts/desktop-ipc'
 import {
   isSameWindowsPath,
   joinWindowsPath,
   normalizeWindowsDirectoryPath,
   validateDesktopAsciiDirectoryPath,
+  validateDesktopDataPathAgainstInstallDir,
 } from '@shared/desktop-path'
+import { inspectExistingDataRoot } from './data-root-migration'
 import type { DesktopConfig, DesktopNetworkConfig, RemoteWorkspaceEntry, TrustedCertificateRecord } from './types'
 
 const execFileAsync = promisify(execFile)
@@ -256,15 +263,80 @@ export function readDesktopNetworkConfig(dataRoot: string): DesktopNetworkConfig
   }
 }
 
+/** 扫描各盘默认 BubbleSharkData 及卸载抢救目录中的已有有效面板数据库。 */
+export function discoverExistingDataRoots(
+  drives: DriveSpaceInfo[],
+  options: {
+    currentDataRoot?: string | null
+    appInstallDir?: string | null
+    isPortable?: boolean
+    localAppDataDir?: string | null
+    validatePath?: (rawPath: string) => string | undefined
+  } = {},
+): DesktopExistingDataRootCandidate[] {
+  const candidates: Array<{ path: string, source: 'drive-default' | 'recovered' }> = []
+  for (const drive of drives) {
+    const letter = drive.letter.replace(':', '').trim().toUpperCase()
+    if (!/^[A-Z]$/.test(letter)) continue
+    candidates.push({ path: `${letter}:\\BubbleSharkData`, source: 'drive-default' })
+  }
+  const localAppData = options.localAppDataDir ?? process.env.LOCALAPPDATA ?? null
+  if (localAppData?.trim()) {
+    candidates.push({
+      path: path.join(localAppData.trim(), 'BubbleSharkPanel-Recovered-Data'),
+      source: 'recovered',
+    })
+  }
+
+  const seen = new Set<string>()
+  const currentNorm = options.currentDataRoot?.trim()
+    ? normalizeStoredDirectoryPath(options.currentDataRoot).toLowerCase()
+    : null
+  const results: DesktopExistingDataRootCandidate[] = []
+
+  for (const candidate of candidates) {
+    const inspect = inspectExistingDataRoot(candidate.path, {
+      appInstallDir: options.appInstallDir,
+      isPortable: options.isPortable,
+      validatePath: options.validatePath,
+    })
+    if (!inspect.ok || !inspect.hasDatabase || !inspect.normalizedPath) {
+      continue
+    }
+    const key = inspect.normalizedPath.toLowerCase()
+    if (seen.has(key) || (currentNorm && key === currentNorm)) {
+      continue
+    }
+    seen.add(key)
+    results.push({
+      path: inspect.normalizedPath,
+      source: candidate.source,
+      instanceCount: inspect.instanceCount,
+      instanceNames: inspect.instanceNames,
+      backupCount: inspect.backupCount,
+      updatedAt: inspect.updatedAt,
+    })
+  }
+
+  results.sort((a, b) => {
+    const tA = a.updatedAt ? Date.parse(a.updatedAt) : 0
+    const tB = b.updatedAt ? Date.parse(b.updatedAt) : 0
+    return tB - tA
+  })
+  return results
+}
+
 export class DesktopConfigStore {
   readonly appRoot: string
   readonly isPortable: boolean
+  readonly appInstallDir: string
   private readonly configPath: string
   private config: DesktopConfig
 
-  constructor(options: { appRoot?: string, isPortable?: boolean } = {}) {
+  constructor(options: { appRoot?: string, isPortable?: boolean, appInstallDir?: string } = {}) {
     this.isPortable = options.isPortable ?? isPortableRuntime()
     this.appRoot = options.appRoot ?? resolveDesktopAppRoot()
+    this.appInstallDir = options.appInstallDir ?? path.dirname(process.execPath)
     this.configPath = path.join(this.appRoot, 'desktop-config.json')
     this.config = this.loadOrCreate()
   }
@@ -353,11 +425,29 @@ export class DesktopConfigStore {
     return structuredClone(this.config)
   }
 
-  async ensureInitialDataRoot(): Promise<string> {
+  async ensureInitialDataRoot(options: {
+    drives?: DriveSpaceInfo[]
+    localAppDataDir?: string | null
+    discoverCandidates?: (drives: DriveSpaceInfo[]) => DesktopExistingDataRootCandidate[]
+  } = {}): Promise<string> {
     if (fs.existsSync(this.configPath)) {
       return this.config.dataRoot
     }
-    const drives = await detectLocalDrives()
+    const drives = options.drives ?? await detectLocalDrives()
+    if (!this.isPortable) {
+      const candidates = options.discoverCandidates
+        ? options.discoverCandidates(drives)
+        : discoverExistingDataRoots(drives, {
+            appInstallDir: this.appInstallDir,
+            isPortable: false,
+            localAppDataDir: options.localAppDataDir,
+          })
+      if (candidates.length === 1 && candidates[0]) {
+        this.config.dataRoot = normalizeStoredDirectoryPath(candidates[0].path)
+        this.persist()
+        return this.config.dataRoot
+      }
+    }
     const suggested = buildDefaultDataRoot(drives, this.appRoot, this.isPortable)
     this.config.dataRoot = suggested.path
     this.persist()
@@ -425,6 +515,7 @@ export class DesktopConfigStore {
 
   setDataRoot(nextDataRoot: string, options: { syncDefaultWorldRoot?: boolean } = {}): DesktopPreferencesSnapshot {
     const invalid = validateAsciiDirectoryPath(nextDataRoot)
+      ?? validateDesktopDataPathAgainstInstallDir(nextDataRoot, this.appInstallDir, { isPortable: this.isPortable })
     if (invalid) {
       throw new Error(invalid)
     }
@@ -441,6 +532,7 @@ export class DesktopConfigStore {
   updatePreferences(patch: DesktopPreferencesPatch): DesktopPreferencesSnapshot {
     if (patch.defaultWorldRoot !== undefined) {
       const invalid = validateAsciiDirectoryPath(patch.defaultWorldRoot)
+        ?? validateDesktopDataPathAgainstInstallDir(patch.defaultWorldRoot, this.appInstallDir, { isPortable: this.isPortable })
       if (invalid) {
         throw new Error(invalid)
       }

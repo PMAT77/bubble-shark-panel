@@ -33,6 +33,7 @@ process.env.DB_PATH = dbFilePath
 process.env.BSP_PLUGINS_ROOT = pluginsRoot
 // 导入上传的临时目录也落在用例自己的目录里，不污染系统临时目录（与存档导入测试同一套做法）
 process.env.BSP_SAVE_IMPORT_ROOT = path.join(workDir, 'save-import')
+process.env.BSP_PLUGIN_IMPORT_ROOT = path.join(workDir, 'plugin-import')
 
 interface ApiEnvelope<T> {
   status: 0 | 1
@@ -148,7 +149,7 @@ describe('plugin routes', () => {
     const parsed = pluginListResultSchema.safeParse(body.data)
     assert.equal(parsed.success, true, `响应不符合契约：${JSON.stringify(parsed.error?.issues)}`)
     const data = parsed.data!
-    assert.equal(data.hostApiVersion, 1)
+    assert.equal(data.hostApiVersion, 2)
     assert.equal(data.pluginsRoot, pluginsRoot)
     assert.ok(data.items.some(item => item.id === 'demo-plugin' && item.state === 'disabled'))
     assert.ok(data.items.some(item => item.id === 'broken-dir' && item.state === 'invalid'))

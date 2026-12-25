@@ -1,3 +1,4 @@
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import type { FastifyInstance } from 'fastify'
 import type { ApiErrorResponse, ApiSuccessResponse } from '../../../../shared/contracts/api'
 import type { ModIdentityResolveResult } from '../../../../shared/contracts/mod'
@@ -24,7 +25,7 @@ export function registerModIdentityRoutes(app: FastifyInstance) {
     const parsedParams = modInstanceParamsSchema.safeParse(request.params)
     const parsedBody = modIdentityResolvePayloadSchema.safeParse(request.body ?? {})
     if (!parsedParams.success || !parsedBody.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = parsedParams.data.instanceId
     const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })

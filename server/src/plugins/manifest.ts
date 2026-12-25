@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { verify as verifySignature } from 'node:crypto'
 import {
-  canonicalizePluginManifest,
+  canonicalizePluginSignaturePayloadV2,
   checkPluginApiCompatibility,
   isDangerousPluginCapability,
   PLUGIN_HOST_API_VERSION,
@@ -12,6 +12,7 @@ import {
   pluginSignatureSchema,
 } from '../../../shared/contracts/plugin'
 import { loadPluginPublicKeys } from '../shared/license/verify'
+import { scanDisallowedNativeBinaries, verifyPluginDirectoryIntegrity, verifySafeRegularFile } from './integrity'
 
 /**
  * 单个插件目录的装载与校验。
@@ -20,13 +21,11 @@ import { loadPluginPublicKeys } from '../shared/license/verify'
  * ```text
  * <插件根>/<目录名>/
  *   plugin.json            清单（必需）
- *   plugin.signature.json  商业插件签名（commercial 类型必需）
- *   <entry>                入口可执行文件，清单里声明
+ *   plugin.signature.json  签名（commercial 类型必需；version 2 覆盖清单与全部代码文件哈希）
+ *   <entry>                入口可执行文件，清单里声明（禁止软链与路径逃逸）
  * ```
  *
- * 校验顺序：清单存在与合法 → 入口存在 → API 版本兼容 → 签名（商业插件必需）。
- * 顺序有意义：先给出「文件没放对」这类管理员自己能修的错误，再报签名与版本问题——
- * 装插件的人多半是照着文档拷目录，最常见的失败是少文件或放错层级。
+ * 校验顺序：清单存在与合法 → 入口存在且非软链/不越界 → API 版本兼容 → 签名与全文件完整性。
  */
 
 export type PluginLoadResult
@@ -46,10 +45,7 @@ function isSafeRelativeEntry(entry: string): boolean {
 }
 
 /**
- * 校验商业插件签名。
- *
- * 公钥与授权许可共用同一套（`BSP_LICENSE_PUBLIC_KEY`）：插件与许可是同一个商业信任根，
- * 分成两套密钥只会让「换密钥」变成两次运维事故。
+ * 校验插件签名（强制 v2 全文件哈希校验，拒绝仅签清单的旧 v1 签名）。
  */
 function verifyPluginSignature(
   pluginDir: string,
@@ -61,6 +57,10 @@ function verifyPluginSignature(
       ok: false,
       message: `商业插件缺少 ${SIGNATURE_FILE}：该文件由发布方随插件提供，缺失或丢失时应重新获取插件包。`,
     }
+  }
+  const sigFileCheck = verifySafeRegularFile(pluginDir, SIGNATURE_FILE)
+  if (!sigFileCheck.ok) {
+    return { ok: false, message: `${SIGNATURE_FILE} 校验失败：${sigFileCheck.message}` }
   }
 
   let parsedRaw: unknown
@@ -82,6 +82,12 @@ function verifyPluginSignature(
       message: `签名中的插件标识（${signature.pluginId}）与清单（${manifest.id}）不一致。`,
     }
   }
+  if (signature.version !== 2) {
+    return {
+      ok: false,
+      message: '插件签名格式已过旧（未覆盖代码文件校验），请使用新版签名工具重新签发。',
+    }
+  }
 
   const publicKeys = loadPluginPublicKeys()
   if (publicKeys.length === 0) {
@@ -93,7 +99,17 @@ function verifyPluginSignature(
 
   let signatureValid = false
   try {
-    const signedBytes = Buffer.from(canonicalizePluginManifest(manifest), 'utf8')
+    const signedBytes = Buffer.from(
+      canonicalizePluginSignaturePayloadV2({
+        version: 2,
+        pluginId: signature.pluginId,
+        publisher: signature.publisher,
+        signedAt: signature.signedAt,
+        manifestSha256: signature.manifestSha256,
+        files: signature.files,
+      }),
+      'utf8',
+    )
     const signatureBytes = Buffer.from(signature.signature, 'base64')
     signatureValid = publicKeys.some((key) => {
       try {
@@ -110,8 +126,13 @@ function verifyPluginSignature(
   if (!signatureValid) {
     return {
       ok: false,
-      message: '插件签名校验失败：清单内容与签名不符，或不是本项目的插件包。请向提供方重新获取。',
+      message: '插件签名校验失败：清单或文件签名不符，或不是本项目的插件包。请向提供方重新获取。',
     }
+  }
+
+  const integrity = verifyPluginDirectoryIntegrity(pluginDir, manifest, signature)
+  if (!integrity.ok) {
+    return { ok: false, message: `插件签名校验失败：${integrity.message}` }
   }
   return { ok: true, publisher: signature.publisher }
 }
@@ -124,6 +145,10 @@ export function loadPluginDirectory(
   const manifestPath = path.join(pluginDir, MANIFEST_FILE)
   if (!fs.existsSync(manifestPath)) {
     return { ok: false, message: `目录下没有 ${MANIFEST_FILE}：解压时可能多套了一层目录。` }
+  }
+  const manifestFileCheck = verifySafeRegularFile(pluginDir, MANIFEST_FILE)
+  if (!manifestFileCheck.ok) {
+    return { ok: false, message: `${MANIFEST_FILE} 校验失败：${manifestFileCheck.message}` }
   }
 
   let raw: unknown
@@ -145,8 +170,18 @@ export function loadPluginDirectory(
   if (!isSafeRelativeEntry(manifest.entry)) {
     return { ok: false, message: `入口路径必须是插件目录内的相对路径，当前为：${manifest.entry}` }
   }
-  if (!fs.existsSync(path.join(pluginDir, manifest.entry))) {
-    return { ok: false, message: `清单声明的入口不存在：${manifest.entry}` }
+  const entryCheck = verifySafeRegularFile(pluginDir, manifest.entry)
+  if (!entryCheck.ok) {
+    if (entryCheck.message.startsWith('文件不存在')) {
+      return { ok: false, message: `清单声明的入口不存在：${manifest.entry}` }
+    }
+    return { ok: false, message: entryCheck.message }
+  }
+
+  // 所有类型（社区 + 商业）均禁止携带原生二进制或动态库扩展，保证四平台安全兼容
+  const binaryCheck = scanDisallowedNativeBinaries(pluginDir)
+  if (!binaryCheck.ok) {
+    return { ok: false, message: binaryCheck.message }
   }
 
   const compatibility = checkPluginApiCompatibility(

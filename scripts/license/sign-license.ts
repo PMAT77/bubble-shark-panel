@@ -24,6 +24,7 @@ import path from 'node:path'
 import process from 'node:process'
 import {
   canonicalizeLicensePayload,
+  encodeLicenseActivationCode,
   licenseCapabilitySchema,
   licenseFileSchema,
   licensePayloadSchema,
@@ -46,19 +47,25 @@ interface Args {
   note?: string
   outPath: string
   force: boolean
+  codeOnly: boolean
 }
 
 function parseArgs(argv: string[]): Args {
   const values: Record<string, string> = {}
   let force = false
+  let codeOnly = false
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
     if (arg === '--force') {
       force = true
       continue
     }
+    if (arg === '--code-only') {
+      codeOnly = true
+      continue
+    }
     if (arg === '--help' || arg === '-h') {
-      console.log('用法：pnpm exec tsx scripts/license/sign-license.ts --key <私钥> --customer <客户> --capabilities <能力清单> [--days N | --expires ISO] [--fingerprint bsp-xxx] [--note 备注] [--out license.json] [--force]')
+      console.log('用法：pnpm exec tsx scripts/license/sign-license.ts --key <私钥> --customer <客户> --capabilities <能力清单> [--days N | --expires ISO] [--fingerprint bsp-xxx] [--note 备注] [--out license.json] [--force] [--code-only]')
       console.log(`能力可选：${CAPABILITY_HINT}`)
       process.exit(0)
     }
@@ -88,13 +95,14 @@ function parseArgs(argv: string[]): Args {
   return {
     keyPath: path.resolve(values.key),
     customer: values.customer,
-    capabilities: values.capabilities.split(',').map(item => item.trim()).filter(Boolean),
+    capabilities: values.capabilities.split(/[\s,]+/).map(item => item.trim()).filter(Boolean),
     days,
     expires: values.expires,
     fingerprint: values.fingerprint,
     note: values.note,
     outPath: path.resolve(values.out ?? 'license.json'),
     force,
+    codeOnly,
   }
 }
 
@@ -140,6 +148,13 @@ const signedBytes = Buffer.from(canonicalizeLicensePayload(payload), 'utf8')
 const signature = signPayload(null, signedBytes, privateKey).toString('base64')
 const file = licenseFileSchema.parse({ payload, signature })
 
+const activationCode = encodeLicenseActivationCode(file)
+
+if (args.codeOnly) {
+  console.log(activationCode)
+  process.exit(0)
+}
+
 if (!args.force && fs.existsSync(args.outPath)) {
   fail(`输出文件已存在：${args.outPath}（加 --force 覆盖）`)
 }
@@ -156,5 +171,8 @@ if (args.note) {
   console.log(`  备注：${args.note}`)
 }
 console.log('')
-console.log('[sign] 交给客户：把该文件放到面板数据目录下的 license.json（或用 BSP_LICENSE_FILE 指定路径）。')
+console.log('[sign] 单行激活码（直接复制给客户，在面板「插件管理 → 激活授权」中粘贴）：')
+console.log(activationCode)
+console.log('')
+console.log('[sign] 也兼容将 license.json 手动放到面板数据目录下（或用 BSP_LICENSE_FILE 指定路径）。')
 console.log('[sign] 提醒：许可不影响 Community 核心能力；到期或无效时正在运行的游戏实例不会被停止。')

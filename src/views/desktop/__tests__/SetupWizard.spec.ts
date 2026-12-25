@@ -155,8 +155,13 @@ describe('SetupWizard.vue', () => {
       checkFirewallStatus: vi.fn(),
       configureFirewallWithUac: vi.fn(),
       restartBackend: vi.fn(),
+      getUpdateStatus: vi.fn(),
       checkAppUpdate: vi.fn(),
+      downloadAppUpdate: vi.fn(),
+      cancelAppUpdateDownload: vi.fn(),
+      quitAndInstallUpdate: vi.fn(),
       downloadAndInstallUpdate: vi.fn(),
+      onUpdateStatusChange: vi.fn(() => () => {}),
       getDesktopPreferences: getDesktopPreferencesMock.mockResolvedValue({
         dataRoot: 'E:\\BubbleSharkData',
         defaultWorldRoot: 'F:\\CustomWorlds',
@@ -171,6 +176,18 @@ describe('SetupWizard.vue', () => {
         minimizeToTray: true,
         followSystemProxy: true,
       }),
+      inspectDataRoot: vi.fn().mockResolvedValue({
+        ok: true,
+        normalizedPath: 'G:\\BubbleSharkData',
+        exists: true,
+        isEmpty: true,
+        hasDatabase: false,
+        instanceCount: 0,
+        instanceNames: [],
+        backupCount: 0,
+        updatedAt: null,
+      }),
+      discoverExistingDataRoots: vi.fn().mockResolvedValue([]),
       changeDataRoot: changeDataRootMock,
       getReleaseNotes: vi.fn(),
       markReleaseNotesSeen: vi.fn(),
@@ -506,6 +523,51 @@ describe('SetupWizard.vue', () => {
     const inputs = wrapper.findAll('input')
     expect((inputs[1]!.element as HTMLInputElement).value).toBe('G:\\BubbleSharkData\\instances')
     expect(wrapper.text()).toContain('G:\\BubbleSharkData')
+  })
+
+  it('lists discovered existing data roots and allows restoring old worlds via attach mode', async () => {
+    window.bspDesktop!.discoverExistingDataRoots = vi.fn().mockResolvedValue([{
+      path: 'D:\\BubbleSharkData',
+      source: 'drive-default',
+      instanceCount: 2,
+      instanceNames: ['w1', 'w2'],
+      backupCount: 1,
+      updatedAt: '2026-12-20T00:00:00.000Z',
+    }])
+    changeDataRootMock.mockResolvedValueOnce({
+      ok: true,
+      mode: 'attach',
+      preferences: {
+        dataRoot: 'D:\\BubbleSharkData',
+        defaultWorldRoot: 'D:\\BubbleSharkData\\instances',
+        lastActiveInstanceId: 'inst-old',
+        minimizeToTray: true,
+        followSystemProxy: true,
+      },
+    })
+    getInstanceListMock
+      .mockResolvedValueOnce({ data: [] })
+      .mockResolvedValueOnce({ data: [{ id: 'inst-old', name: 'OldWorld', status: 'stopped' }] })
+
+    const wrapper = mount(SetupWizard, {
+      global: {
+        stubs: { FaIcon: true },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('D:\\BubbleSharkData')
+    expect(wrapper.text()).toContain('2 个世界')
+    const restoreBtn = wrapper.findAll('button').find(b => b.text().includes('恢复此目录'))
+    expect(restoreBtn).toBeDefined()
+    await restoreBtn!.trigger('click')
+    await flushPromises()
+
+    expect(changeDataRootMock).toHaveBeenCalledWith({
+      nextDataRoot: 'D:\\BubbleSharkData',
+      syncDefaultWorldRoot: true,
+      mode: 'attach',
+    })
   })
 
   it('prevents duplicate createInstance calls on rapid double-click and sends requestId', async () => {

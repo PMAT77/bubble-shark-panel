@@ -1,3 +1,4 @@
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import type { FastifyInstance } from 'fastify'
 import type { Readable } from 'node:stream'
 import type { ApiErrorResponse, ApiSuccessResponse } from '../../../../shared/contracts/api'
@@ -26,7 +27,8 @@ import {
 import { readPluginAudit, resolvePluginAuditRoot } from '../../plugins/audit-store'
 import { readOperationAudit, resolveOperationAuditRoot } from '../../shared/audit/operation-audit'
 import type { PluginRuntime } from '../../plugins/host'
-import { requirePermission } from './auth'
+import { requirePermission, resolveAuthorizedContext } from './auth'
+import { registerPluginV1Routes } from './plugin-v1-routes'
 
 /**
  * 插件管理接口。
@@ -75,7 +77,7 @@ export function registerPluginRoutes(app: FastifyInstance, getRuntime: () => Plu
     }
     const parsed = pluginToggleRequestSchema.safeParse(request.body ?? {})
     if (!parsed.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const body: PluginToggleRequest = parsed.data
     const result = setPluginEnabled({
@@ -111,11 +113,11 @@ export function registerPluginRoutes(app: FastifyInstance, getRuntime: () => Plu
    * 不做成存档导入那样的 2 GB——留一个没人会用到的巨大入口，只会扩大攻击面。
    */
   app.post('/app/system/plugins/import/inspect', { bodyLimit: resolvePluginPackageLimitBytes() }, async (request): Promise<ApiSuccessResponse<PluginImportInspectResult> | ApiErrorResponse> => {
-    const authError = await requirePermission(request, 'plugin:manage')
-    if (authError) {
-      return authError
+    const auth = await resolveAuthorizedContext(request, { permissions: 'plugin:manage' })
+    if (auth.error || !auth.context) {
+      return auth.error ?? businessError('登录状态失效，请重新登录', request, ErrorCode.UNAUTHORIZED)
     }
-    const received = await receivePluginPackage(request.body as unknown as Readable)
+    const received = await receivePluginPackage(request.body as unknown as Readable, { ownerId: auth.context.user.id })
     if (!received.ok) {
       return businessError(received.message, request)
     }
@@ -137,15 +139,15 @@ export function registerPluginRoutes(app: FastifyInstance, getRuntime: () => Plu
    * 导入后**默认停用**——要不要让它跑起来由管理员决定，与启停开关保持同一套语义。
    */
   app.post('/app/system/plugins/import', async (request): Promise<ApiSuccessResponse<PluginImportResult> | ApiErrorResponse> => {
-    const authError = await requirePermission(request, 'plugin:manage')
-    if (authError) {
-      return authError
+    const auth = await resolveAuthorizedContext(request, { permissions: 'plugin:manage' })
+    if (auth.error || !auth.context) {
+      return auth.error ?? businessError('登录状态失效，请重新登录', request, ErrorCode.UNAUTHORIZED)
     }
     const parsed = pluginImportRequestSchema.safeParse(request.body ?? {})
     if (!parsed.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
-    const installed = installPluginPackage(parsed.data.uploadId)
+    const installed = installPluginPackage(parsed.data.uploadId, { ownerId: auth.context.user.id })
     if (!installed.ok) {
       return businessError(installed.message, request)
     }
@@ -180,7 +182,7 @@ export function registerPluginRoutes(app: FastifyInstance, getRuntime: () => Plu
     }
     const parsed = pluginAuditQuerySchema.safeParse(request.query ?? {})
     if (!parsed.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const runtime = getRuntime()
     const records = runtime
@@ -202,11 +204,14 @@ export function registerPluginRoutes(app: FastifyInstance, getRuntime: () => Plu
     }
     const parsed = operationAuditQuerySchema.safeParse(request.query ?? {})
     if (!parsed.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     return success({
       auditRoot: resolveOperationAuditRoot(),
       records: readOperationAudit({ account: parsed.data.account, limit: parsed.data.limit }),
     }, request)
   })
+
+  // 注册标准化 /api/v1/plugins/* 管理接口与 L2 扩展网关
+  registerPluginV1Routes(app, getRuntime)
 }

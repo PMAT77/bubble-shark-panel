@@ -17,6 +17,12 @@ const runningIds = new Set()
 const send = value => { if (process.connected) process.send?.(value, () => {}) }
 const failure = error => String(error?.message || error).replace(/https?:\/\/\S+/g, '[URL]')
 
+function resetSession(target) {
+  if (!target || session !== target) return
+  session = null
+  try { target.close() } catch { /* ignore */ }
+}
+
 function idle() {
   clearTimeout(idleTimer)
   if (active || queue.length || subscribers.size) return
@@ -37,12 +43,21 @@ function pump() {
     job.startedAt = Date.now()
     lastOwner = job.owner
     job.lastActivity = Date.now()
+    const stallTimeoutMs = Number.isSafeInteger(config?.stallTimeoutMs) && config.stallTimeoutMs > 0
+      ? config.stallTimeoutMs
+      : 120_000
+    const pollMs = Math.min(1000, Math.max(20, Math.floor(stallTimeoutMs / 4)))
     const hardTimeout = setTimeout(() => job.controller.abort(new Error('Mod 下载超时，请重试')), job.timeoutMs)
     const progressTimeout = setInterval(() => {
-      if (Date.now() - job.lastActivity > 120_000) job.controller.abort(new Error('Steam 请求无进展超时，请重试'))
-    }, 1000)
+      if (Date.now() - job.lastActivity > stallTimeoutMs) {
+        job.stalled = true
+        job.controller.abort(new Error('Steam 请求无进展超时，请重试'))
+      }
+    }, pollMs)
+    let usedSession
     const run = async () => {
       if (!session || session.signal.aborted) { session?.close(); session = createWorkshopSession(config) }
+      usedSession = session
       const results = await downloadWorkshopContent({ ...config, ids: [job.id], existingRoot: job.existingRoot,
         legacyCacheRoot: job.legacyCacheRoot, session, signal: job.controller.signal,
         onEvent: event => {
@@ -54,8 +69,17 @@ function pump() {
         } })
       return { ...results[0], diagnostics: { ...results[0]?.diagnostics, queueWaitMs: job.startedAt - job.queuedAt } }
     }
-    void run().catch(error => ({ workshopId: job.id, ok: false, error: failure(error), failureStage: error.failureStage || 'content',
-      errorCode: /超时/.test(error.message) ? 'WORKSHOP_TIMEOUT' : job.controller.signal.aborted ? 'WORKSHOP_CANCELLED' : 'WORKSHOP_WORKER_FAILED' }))
+    void run().catch(error => {
+      const resolvedError = error?.name === 'AbortError' && job.controller.signal.aborted && job.controller.signal.reason
+        ? job.controller.signal.reason
+        : error
+      const stage = error?.failureStage || resolvedError?.failureStage || 'content'
+      if (usedSession && (stage === 'connection' || usedSession.signal?.aborted || (job.stalled && active <= 1))) {
+        resetSession(usedSession)
+      }
+      return { workshopId: job.id, ok: false, error: failure(resolvedError), failureStage: stage,
+        errorCode: job.stalled || /超时/.test(resolvedError?.message || '') ? 'WORKSHOP_TIMEOUT' : job.controller.signal.aborted ? 'WORKSHOP_CANCELLED' : 'WORKSHOP_WORKER_FAILED' }
+    })
       .then(result => {
         for (const requestId of job.listeners) send({ type: 'result', requestId, result })
       }).finally(() => {

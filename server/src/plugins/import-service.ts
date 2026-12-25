@@ -1,18 +1,26 @@
 import { readBrandEnv } from '../../../shared/brand-env'
-import type { Readable } from 'node:stream'
+import { Readable } from 'node:stream'
 import type { PluginCapability, PluginImportResult, PluginManifest } from '../../../shared/contracts/plugin'
+import { PLUGIN_ID_PATTERN } from '../../../shared/contracts/plugin'
 import type { ZipExtractLimits } from '../infra/backup/zip-extract'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import {
   cleanStaleSaveImportUploads,
+  readUploadMeta,
   receiveUploadToTempFile,
   removeUploadDirectory,
-  resolveSaveImportUploadRoot,
+  resolveUploadDirectory,
+  resolveUploadExtractRoot,
   unpackSaveImportArchive,
+  writeUploadMeta,
 } from '../modules/backup/upload-service'
+import { loadServerConfig } from '../shared/config'
+import { assertSafeTargetUrl } from '../shared/security/url-guard'
+import { clearBundledPluginDismissed, markBundledPluginDismissed } from './bundled-plugins'
 import { loadPluginDirectory, summarizePluginCapabilities } from './manifest'
-import { resolveLicenseGap, resolvePluginsRoot } from './registry'
+import { findPluginDirectoryById, resolveLicenseGap, resolvePluginDataDir, resolvePluginLogPath, resolvePluginsRoot } from './registry'
 
 /**
  * 插件包导入。
@@ -62,6 +70,9 @@ export interface PluginPackageAnalysis {
   hasDangerousCapabilities: boolean
   /** 命名空间与商店卡片一致：装机后会缺哪个授权，这里就报哪个 */
   requiredLicenseGap: string | null
+  existingInstalled?: boolean
+  existingVersion?: string | null
+  description?: string | null
 }
 
 /** 导入体积上限（测试与小内存部署可用环境变量收紧，与存档导入同一套习惯） */
@@ -81,59 +92,141 @@ export function resolvePluginPackageLimitBytes(): number {
  * 上传文件名不参与任何磁盘命名——插件目录名一律取自清单里的 `id`，
  * 用户把包命名为「远程备份.zip」还是 `remote-backup-v1.2.0.zip` 都不影响结果。
  */
-export async function receivePluginPackage(payload: Readable): Promise<ImportUploadResult> {
-  // 顺手清理以往放弃或失败的导入留下的临时目录，避免长期运行的机器上越堆越多
-  cleanStaleSaveImportUploads(IMPORT_UPLOAD_STALE_MS, resolveSaveImportUploadRoot())
+/** 插件包导入专用临时根目录（与存档导入物理隔离，防止 TTL 清理误删存档上传） */
+export function resolvePluginImportUploadRoot(): string {
+  const configured = readBrandEnv('BSP_PLUGIN_IMPORT_ROOT')?.trim()
+  if (configured) {
+    return path.resolve(configured)
+  }
+  const { dataRoot } = loadServerConfig()
+  if (dataRoot) {
+    return path.join(dataRoot, 'panel', 'tmp', 'plugin-import')
+  }
+  return path.resolve(path.join(os.tmpdir(), 'bsp-plugin-import'))
+}
 
-  const received = await receiveUploadToTempFile(payload, resolvePluginPackageLimitBytes())
+export async function receivePluginPackage(
+  payload: Readable,
+  options?: { ownerId?: string, allowExisting?: boolean },
+): Promise<ImportUploadResult> {
+  const importRoot = resolvePluginImportUploadRoot()
+  // 仅清理插件导入自身的过期临时目录，绝不触碰存档导入目录
+  cleanStaleSaveImportUploads(IMPORT_UPLOAD_STALE_MS, importRoot)
+
+  const received = await receiveUploadToTempFile(payload, resolvePluginPackageLimitBytes(), importRoot)
   if (!received.ok || !received.uploadId || !received.filePath) {
     return { ok: false, message: received.error ?? '插件包上传失败。' }
   }
 
   const uploadId = received.uploadId
+  if (options?.ownerId) {
+    writeUploadMeta(resolveUploadDirectory(uploadId, importRoot), 'plugin-package', { ownerId: options.ownerId })
+  }
   const extractRoot = path.join(path.dirname(received.filePath), 'extract')
 
-  /**
-   * 格式识别交给 `unpackSaveImportArchive` 内部做（按文件头魔数，不信任 Content-Type）：
-   * 它认不出格式时抛错，由下面的 catch 翻成用户能照着做的说明。
-   * 这里不再单独调一次 `detectArchiveFormat`——同一个判断做两遍，两处迟早会不一致。
-   */
   try {
     await unpackSaveImportArchive(received.filePath, extractRoot, pluginExtractLimits())
   }
   catch (error) {
-    removeUploadDirectory(uploadId)
+    removeUploadDirectory(uploadId, importRoot)
     return {
       ok: false,
       message: `插件包无法解压：${error instanceof Error ? error.message : String(error)}。插件包应当是 .zip 或 .tar.gz 文件。`,
     }
   }
 
-  const analyzed = analyzeExtractedPackage(uploadId)
+  const analyzed = analyzeExtractedPackage(uploadId, importRoot, { allowExisting: options?.allowExisting === true })
   if (!analyzed.ok) {
-    removeUploadDirectory(uploadId)
+    removeUploadDirectory(uploadId, importRoot)
     return { ok: false, message: analyzed.message }
   }
   return { ok: true, uploadId, analysis: summarizeForUser(analyzed) }
 }
 
+/**
+ * 通过直链下载压缩包并复用同一套校验流水线。
+ * 每跳重定向（最多 5 跳）均执行 SSRF 防护校验，禁止访问回环/私网/云元数据地址。
+ */
+export async function receivePluginPackageFromUrl(
+  rawUrl: string,
+  options?: { ownerId?: string, allowExisting?: boolean },
+): Promise<ImportUploadResult> {
+  const MAX_REDIRECTS = 5
+  const limitBytes = resolvePluginPackageLimitBytes()
+  let currentUrl = rawUrl.trim()
+  let response: Response | null = null
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(new Error('下载插件包超时')), 60_000)
+  timer.unref?.()
+
+  try {
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+      await assertSafeTargetUrl(currentUrl, {
+        allowLocalAddress: false,
+        localAddressMessage: '直链导入禁止访问本机或内网地址',
+      })
+      const res = await globalThis.fetch(currentUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+      })
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get('location')
+        await res.body?.cancel()
+        if (!location) {
+          return { ok: false, message: '插件直链返回重定向但缺少 Location 头' }
+        }
+        if (hop === MAX_REDIRECTS) {
+          return { ok: false, message: '插件直链重定向次数过多（上限 5 次）' }
+        }
+        currentUrl = new URL(location, currentUrl).toString()
+        continue
+      }
+      if (!res.ok) {
+        await res.body?.cancel()
+        return { ok: false, message: `下载插件包失败（HTTP ${res.status}）` }
+      }
+      const contentLength = Number(res.headers.get('content-length') ?? '0')
+      if (Number.isFinite(contentLength) && contentLength > limitBytes) {
+        await res.body?.cancel()
+        return { ok: false, message: `插件包超过大小上限（最大 ${Math.round(limitBytes / 1024 / 1024)} MiB）` }
+      }
+      response = res
+      break
+    }
+
+    if (!response || !response.body) {
+      return { ok: false, message: '未能读取到插件包响应体' }
+    }
+    const readable = Readable.fromWeb(response.body as never)
+    return await receivePluginPackage(readable, options)
+  }
+  catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : '直链拉取插件包失败' }
+  }
+  finally {
+    clearTimeout(timer)
+  }
+}
+
 type ExtractedAnalysis
-  = | { ok: true, pluginDir: string, manifest: PluginManifest, signed: boolean, publisher: string | null }
+  = | {
+      ok: true
+      pluginDir: string
+      manifest: PluginManifest
+      signed: boolean
+      publisher: string | null
+      existingInstalled: boolean
+      existingVersion: string | null
+    }
     | { ok: false, message: string }
 
-/**
- * 在解压结果里定位插件目录并做装载校验（**不写插件目录**）。
- *
- * 校验顺序由 `loadPluginDirectory` 决定（清单 → 入口 → 接口版本 → 签名），
- * 这里不重复实现任何一条：宿主启动插件时走的是同一个函数，
- * 于是「导入时校验通过」与「启用时能装载」必然一致，不会出现两套结论。
- *
- * 为什么允许自动钻几层子目录：从群里或网盘拿到的包，十有八九是
- * `remote-backup-1.2.0/plugin.json` 这一层，而不是根目录直接放清单。
- * 直接报「缺少 plugin.json」会把最常见的一次成功导入变成一次求助。
- */
-function analyzeExtractedPackage(uploadId: string): ExtractedAnalysis {
-  const pluginDir = locatePluginDir(resolveExtractRoot(uploadId))
+function analyzeExtractedPackage(
+  uploadId: string,
+  importRoot: string,
+  options: { allowExisting?: boolean } = {},
+): ExtractedAnalysis {
+  const pluginDir = locatePluginDir(resolveExtractRoot(uploadId, importRoot))
   if (!pluginDir) {
     return {
       ok: false,
@@ -146,15 +239,19 @@ function analyzeExtractedPackage(uploadId: string): ExtractedAnalysis {
     return { ok: false, message: loaded.message }
   }
 
-  /**
-   * 命中同名插件时在**写盘之前**拒绝。
-   * 放在这里而不是落位前一步，是因为此时用户还没点「确认导入」，
-   * 报错更像一次前置校验，而不是一次失败操作。
-   */
-  if (fs.existsSync(path.join(resolvePluginsRoot(), loaded.manifest.id))) {
-    return {
-      ok: false,
-      message: `插件目录里已经有「${loaded.manifest.name}」了：请先停用它，或删掉该目录后重试。`,
+  const existingDir = path.join(resolvePluginsRoot(), loaded.manifest.id)
+  const existingInstalled = fs.existsSync(existingDir)
+  let existingVersion: string | null = null
+  if (existingInstalled) {
+    const existingLoaded = loadPluginDirectory(existingDir)
+    if (existingLoaded.ok) {
+      existingVersion = existingLoaded.manifest.version
+    }
+    if (!options.allowExisting) {
+      return {
+        ok: false,
+        message: `插件目录里已经有「${loaded.manifest.name}」了：请先停用它，或删掉该目录后重试。`,
+      }
     }
   }
 
@@ -164,6 +261,8 @@ function analyzeExtractedPackage(uploadId: string): ExtractedAnalysis {
     manifest: loaded.manifest,
     signed: loaded.signed,
     publisher: loaded.publisher,
+    existingInstalled,
+    existingVersion,
   }
 }
 
@@ -180,13 +279,16 @@ function summarizeForUser(loaded: Extract<ExtractedAnalysis, { ok: true }>): Plu
     capabilities: summary.capabilities,
     hasDangerousCapabilities: summary.hasDangerousCapabilities,
     requiredLicenseGap: loaded.manifest.kind === 'commercial'
-      ? resolveLicenseGap(loaded.manifest.capabilities)
+      ? resolveLicenseGap(loaded.manifest.capabilities, loaded.manifest.commercial?.requiredLicense)
       : null,
+    existingInstalled: loaded.existingInstalled,
+    existingVersion: loaded.existingVersion,
+    description: loaded.manifest.description ?? null,
   }
 }
 
-function resolveExtractRoot(uploadId: string): string {
-  return path.join(resolveSaveImportUploadRoot(), uploadId, 'extract')
+function resolveExtractRoot(uploadId: string, importRoot: string): string {
+  return resolveUploadExtractRoot(uploadId, importRoot)
 }
 
 /**
@@ -206,50 +308,113 @@ export type InstallPluginResult
   = | { ok: true, result: PluginImportResult }
     | { ok: false, message: string }
 
-export function installPluginPackage(uploadId: string): InstallPluginResult {
+export function installPluginPackage(uploadId: string, options?: { ownerId?: string, overwriteExisting?: boolean }): InstallPluginResult {
   if (!UPLOAD_ID_PATTERN.test(uploadId)) {
     return { ok: false, message: '导入记录无效，请重新选择插件包。' }
   }
+  const importRoot = resolvePluginImportUploadRoot()
+  if (options?.ownerId) {
+    const meta = readUploadMeta(resolveUploadDirectory(uploadId, importRoot))
+    if (meta.ownerId && meta.ownerId !== options.ownerId) {
+      return { ok: false, message: '该导入记录不属于当前账号，请重新上传插件包。' }
+    }
+  }
 
-  const verified = analyzeExtractedPackage(uploadId)
+  const verified = analyzeExtractedPackage(uploadId, importRoot, { allowExisting: options?.overwriteExisting })
   if (!verified.ok) {
-    removeUploadDirectory(uploadId)
+    removeUploadDirectory(uploadId, importRoot)
     return { ok: false, message: verified.message }
   }
 
+  return finalizePluginInstall(verified, uploadId, importRoot, Boolean(options?.overwriteExisting))
+}
+
+/** 异步导入/覆盖升级：覆盖时先优雅停旧进程、备份旧目录再原子替换，失败回滚且绝不触碰 plugin-data/<id> */
+export async function installPluginPackageAsync(
+  uploadId: string,
+  options?: {
+    ownerId?: string
+    overwriteExisting?: boolean
+    stopPlugin?: (pluginId: string) => Promise<void>
+  },
+): Promise<InstallPluginResult> {
+  if (!UPLOAD_ID_PATTERN.test(uploadId)) {
+    return { ok: false, message: '导入记录无效，请重新选择插件包。' }
+  }
+  const importRoot = resolvePluginImportUploadRoot()
+  if (options?.ownerId) {
+    const meta = readUploadMeta(resolveUploadDirectory(uploadId, importRoot))
+    if (meta.ownerId && meta.ownerId !== options.ownerId) {
+      return { ok: false, message: '该导入记录不属于当前账号，请重新上传插件包。' }
+    }
+  }
+
+  const verified = analyzeExtractedPackage(uploadId, importRoot, { allowExisting: options?.overwriteExisting })
+  if (!verified.ok) {
+    removeUploadDirectory(uploadId, importRoot)
+    return { ok: false, message: verified.message }
+  }
+
+  if (verified.existingInstalled && options?.overwriteExisting && options.stopPlugin) {
+    await options.stopPlugin(verified.manifest.id)
+  }
+
+  return finalizePluginInstall(verified, uploadId, importRoot, Boolean(options?.overwriteExisting))
+}
+
+function finalizePluginInstall(
+  verified: Extract<ExtractedAnalysis, { ok: true }>,
+  uploadId: string,
+  importRoot: string,
+  overwriteExisting: boolean,
+): InstallPluginResult {
   const { manifest, pluginDir } = verified
   const pluginsRoot = resolvePluginsRoot()
   const targetDir = path.join(pluginsRoot, manifest.id)
+  const backupDir = path.join(pluginsRoot, `.upgrade-bak-${manifest.id}-${Date.now()}`)
+  let movedOldToBackup = false
 
   try {
     fs.mkdirSync(pluginsRoot, { recursive: true })
+    if (verified.existingInstalled && overwriteExisting && fs.existsSync(targetDir)) {
+      fs.renameSync(targetDir, backupDir)
+      movedOldToBackup = true
+    }
     moveDirectory(pluginDir, targetDir)
-    // 落位后立刻确保它是「停用」状态，理由见 clearEnabledFlag 的注释
+    if (movedOldToBackup) {
+      fs.rmSync(backupDir, { recursive: true, force: true, maxRetries: 2 })
+    }
+    // 落位后默认停用，避免未经确认的新权限或代码自动执行
     clearEnabledFlag(pluginsRoot, manifest.id)
+    clearBundledPluginDismissed(manifest.id, pluginsRoot)
   }
   catch (error) {
+    if (movedOldToBackup && !fs.existsSync(targetDir) && fs.existsSync(backupDir)) {
+      try {
+        fs.renameSync(backupDir, targetDir)
+      }
+      catch {
+        // 保留备份目录供排查
+      }
+    }
     return {
       ok: false,
       message: `写入插件目录失败：${error instanceof Error ? error.message : String(error)}`,
     }
   }
   finally {
-    // 无论成败都清掉临时目录：失败时留着它只会在临时目录里积垃圾
-    removeUploadDirectory(uploadId)
+    removeUploadDirectory(uploadId, importRoot)
   }
 
   const analysis = summarizeForUser(verified)
   const permissions = ensureEntryReadable(path.join(targetDir, manifest.entry))
 
-  /**
-   * 导入成功不等于可以启用：商业插件还缺授权时如实报 `missing_license`，
-   * 复用 `pluginStateSchema`，让界面与列表页用同一套语义解释这个状态。
-   * 这里**不**返回「导入成功」这种含糊结论——用户真正要知道的是「还差什么」。
-   */
   const state = analysis.requiredLicenseGap ? 'missing_license' : 'disabled'
   const baseMessage = analysis.requiredLicenseGap
     ? `已导入，但还不能启用：${analysis.requiredLicenseGap}`
-    : '已导入并默认停用；确认无误后在「已安装」里启用它即可运行。'
+    : (verified.existingInstalled
+        ? '已覆盖升级（配置与数据已保留）并默认停用；确认新版本权限后重新启用。'
+        : '已导入并默认停用；确认无误后在「已安装」里启用它即可运行。')
 
   return {
     ok: true,
@@ -269,6 +434,41 @@ export function installPluginPackage(uploadId: string): InstallPluginResult {
       directory: targetDir,
     },
   }
+}
+
+/** 卸载已安装插件：先停进程、摘除启用记录、删除代码与日志；默认保留配置与数据（purgeData=true 时一并清除） */
+export async function uninstallPluginPackage(
+  pluginId: string,
+  options?: { purgeData?: boolean, stopPlugin?: (pluginId: string) => Promise<void> },
+): Promise<{ ok: true, pluginId: string, purgedData: boolean } | { ok: false, message: string }> {
+  if (!PLUGIN_ID_PATTERN.test(pluginId)) {
+    return { ok: false, message: '插件标识不合法' }
+  }
+  const found = findPluginDirectoryById(pluginId)
+  if (!found) {
+    return { ok: false, message: `未找到插件「${pluginId}」` }
+  }
+  const resolvedId = found.loaded.ok ? found.loaded.manifest.id : pluginId
+  if (options?.stopPlugin) {
+    await options.stopPlugin(resolvedId)
+  }
+  const pluginsRoot = resolvePluginsRoot()
+  clearEnabledFlag(pluginsRoot, resolvedId)
+  fs.rmSync(found.fullPath, { recursive: true, force: true, maxRetries: 2 })
+  markBundledPluginDismissed(resolvedId, pluginsRoot)
+  const logPath = resolvePluginLogPath(resolvedId)
+  if (fs.existsSync(logPath)) {
+    fs.rmSync(logPath, { force: true })
+  }
+  let purgedData = false
+  if (options?.purgeData) {
+    const dataDir = resolvePluginDataDir(resolvedId)
+    if (fs.existsSync(dataDir)) {
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 2 })
+      purgedData = true
+    }
+  }
+  return { ok: true, pluginId: resolvedId, purgedData }
 }
 
 /** 解压上限：条目数与总字节沿用存档那一套，额外把单包体积限得更小 */

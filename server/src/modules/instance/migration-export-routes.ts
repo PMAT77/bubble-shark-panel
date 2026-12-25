@@ -10,6 +10,7 @@ import {
 import { getGameInstanceById } from '../../shared/db/index'
 import { sendFileDownload } from '../../shared/http/file-download'
 import { businessError, success } from '../../shared/http/response'
+import { httpStatusForAuthError } from '../../shared/http/v1-response'
 import { resolveLocalDstInstance } from '../../shared/dst/local-dst-instance'
 import { authorizeInstance } from '../system/auth'
 import {
@@ -48,13 +49,13 @@ export function registerMigrationExportRoutes(app: FastifyInstance): void {
   app.post('/app/instance/migration/export', async (request, reply): Promise<void | FastifyReply> => {
     const parsed = migrationExportRequestSchema.safeParse(request.body ?? {})
     if (!parsed.success) {
-      reply.status(400).send(businessError('请求参数无效', request))
+      reply.status(400).send(businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS))
       return
     }
     // 迁移包会把存档整体带走，所以它算"导出"而不只是"读"
     const authorized = await authorizeInstance(request, parsed.data.instanceId, 'instance.migration:export')
     if (authorized.error) {
-      reply.status(403).send(authorized.error)
+      reply.status(httpStatusForAuthError(authorized.error)).send(authorized.error)
       return
     }
     const resolved = await resolveLocalDstInstance(parsed.data.instanceId, request, {
@@ -94,7 +95,7 @@ export function registerMigrationExportRoutes(app: FastifyInstance): void {
   app.post('/app/instance/migration/report', async (request): Promise<ApiSuccessResponse<MigrationExportResult> | ApiErrorResponse> => {
     const parsed = migrationExportRequestSchema.safeParse(request.body ?? {})
     if (!parsed.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     // 报告只读：只给"查看迁移报告"权限的账号也能看风险项
     const authorized = await authorizeInstance(request, parsed.data.instanceId, 'instance.migration:read')
@@ -132,18 +133,18 @@ export function registerMigrationExportRoutes(app: FastifyInstance): void {
     const instanceId = typeof body?.instanceId === 'string' ? body.instanceId.trim() : ''
     const fileName = typeof body?.fileName === 'string' ? body.fileName.trim() : ''
     if (!instanceId || !fileName) {
-      reply.status(400).send(businessError('请求参数无效', request))
+      reply.status(400).send(businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS))
       return
     }
     // 能重下迁移包 = 能拿到整份存档，按导出对待
     const authorized = await authorizeInstance(request, instanceId, 'instance.migration:export')
     if (authorized.error) {
-      reply.status(403).send(authorized.error)
+      reply.status(httpStatusForAuthError(authorized.error)).send(authorized.error)
       return
     }
     const instance = await getGameInstanceById(instanceId)
     if (!instance) {
-      reply.status(404).send(businessError('实例不存在', request))
+      reply.status(404).send(businessError('实例不存在', request, ErrorCode.NOT_FOUND))
       return
     }
     const archivePath = resolveArchivePath(fileName)

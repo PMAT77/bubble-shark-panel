@@ -4,12 +4,14 @@ import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { after, before, describe, it } from 'node:test'
 import {
-  canonicalizePluginManifest,
+  canonicalizePluginSignaturePayloadV2,
+  PLUGIN_HOST_API_VERSION,
   type PluginManifest,
 } from '../../../shared/contracts/plugin'
+import { collectPluginDirectoryFiles, computeManifestSha256 } from './integrity'
 import {
   canonicalizeLicensePayload,
   type LicensePayload,
@@ -35,6 +37,8 @@ import { appendOperationAudit, readOperationAudit } from '../shared/audit/operat
 
 const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bsp-audit-log-plugin-'))
 const pluginsRoot = path.join(workDir, 'plugins')
+const pluginDataRoot = path.join(workDir, 'plugin-data')
+const pluginLogsRoot = path.join(workDir, 'plugin-logs')
 const pluginAuditRoot = path.join(workDir, 'plugin-audit')
 const operationAuditRoot = path.join(workDir, 'operation-audit')
 const remoteDir = path.join(workDir, 'remote-audit')
@@ -43,6 +47,8 @@ const migrationsFolder = path.resolve(path.dirname(fileURLToPath(import.meta.url
 
 process.env.DB_PATH = dbFilePath
 process.env.BSP_PLUGINS_ROOT = pluginsRoot
+process.env.BSP_PLUGIN_DATA_ROOT = pluginDataRoot
+process.env.BSP_PLUGIN_LOGS_ROOT = pluginLogsRoot
 process.env.BSP_PLUGIN_AUDIT_ROOT = pluginAuditRoot
 process.env.BSP_OPERATION_AUDIT_ROOT = operationAuditRoot
 
@@ -64,19 +70,179 @@ function writeLicense(capabilities: LicensePayload['capabilities']): void {
   clearLicenseCache()
 }
 
-function installAuditLogPlugin(): string {
+function resolveAuditLogSourceDir(): string | null {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
-  const source = path.join(repoRoot, 'examples', 'plugins', 'audit-log')
+  const privateSource = path.join(repoRoot, 'docs_local', 'commercial', 'plugins', 'audit-log')
+  return fs.existsSync(privateSource) ? privateSource : null
+}
+
+function writeAuditLogFixture(target: string): void {
+  fs.mkdirSync(target, { recursive: true })
+  fs.writeFileSync(path.join(target, 'plugin.json'), `${JSON.stringify({
+    id: 'pro-audit-log',
+    name: '操作审计日志',
+    version: '1.0.0',
+    apiVersion: 2,
+    kind: 'commercial',
+    entry: 'plugin.mjs',
+    capabilities: ['operations:read', 'network:outbound', 'storage:kv'],
+    commercial: { requiredLicense: 'audit-log' },
+    actions: [{ id: 'archive-now', label: '立即归档' }],
+  }, null, 2)}\n`, 'utf8')
+  fs.writeFileSync(path.join(target, 'plugin.mjs'), `import fs from 'node:fs'
+import http from 'node:http'
+import path from 'node:path'
+
+const capabilityUrl = process.env.BSP_CAPABILITY_URL || ''
+const pluginToken = process.env.BSP_PLUGIN_TOKEN || ''
+const dataDir = process.env.BSP_PLUGIN_DATA_DIR || process.cwd()
+
+const REDACT_KEYS = new Set(['token', 'password', 'secret', 'apikey', 'authorization'])
+function redact(value) {
+  if (Array.isArray(value)) return value.map(redact)
+  if (value && typeof value === 'object') {
+    const out = {}
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = REDACT_KEYS.has(k.toLowerCase()) ? '[已隐去]' : redact(v)
+    }
+    return out
+  }
+  return value
+}
+function csvEscape(v) {
+  const s = typeof v === 'string' ? v : JSON.stringify(v ?? '')
+  return '"' + s.replace(/"/g, '""') + '"'
+}
+export async function runOnce(config = {}, state = {}) {
+  let records = []
+  try {
+    const res = await fetch(capabilityUrl + '/capabilities/operations', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + pluginToken },
+      body: JSON.stringify({ limit: Number(config.fetchLimit || 500) }),
+    })
+    const body = await res.json()
+    if (!res.ok || !body?.ok) throw new Error(body?.error || ('HTTP ' + res.status))
+    records = Array.isArray(body.data?.records) ? body.data.records : []
+  } catch (err) {
+    const msg = '读取操作审计失败：' + (err instanceof Error ? err.message : String(err))
+    state.lastError = msg
+    return { ok: false, message: msg, written: 0, sensitive: 0 }
+  }
+  const lastSeenId = Number(state.lastSeenId || 0)
+  const fresh = records.filter(r => Number(r.id || 0) > lastSeenId)
+  if (fresh.length === 0) {
+    state.lastError = null
+    fs.mkdirSync(dataDir, { recursive: true })
+    fs.writeFileSync(path.join(dataDir, 'state.json'), JSON.stringify(state, null, 2) + '\\n', 'utf8')
+    return { ok: true, message: '没有新的审计记录', written: 0, sensitive: 0 }
+  }
+  const patterns = Array.isArray(config.sensitivePathPatterns) ? config.sensitivePathPatterns : []
+  let sensitive = 0
+  const byDay = new Map()
+  for (const raw of fresh) {
+    const record = { ...raw, params: redact(raw.params) }
+    if (record.outcome === 'denied' || patterns.some(p => String(record.path || '').includes(p))) sensitive += 1
+    const day = String(record.at || new Date().toISOString()).slice(0, 10)
+    if (!byDay.has(day)) byDay.set(day, [])
+    byDay.get(day).push(record)
+  }
+  const archiveDir = path.join(dataDir, 'archive')
+  fs.mkdirSync(archiveDir, { recursive: true })
+  const fmt = config.format === 'csv' ? 'csv' : 'ndjson'
+  const writtenFiles = []
+  for (const [day, dayRecords] of byDay.entries()) {
+    const fileName = day + '.' + fmt
+    const targetPath = path.join(archiveDir, fileName)
+    if (fmt === 'csv') {
+      const header = 'at,account,method,path,outcome,statusCode,durationMs,requestId,params\\n'
+      const rows = dayRecords.map(r => [r.at, r.account, r.method, r.path, r.outcome, r.statusCode, r.durationMs, r.requestId, r.params].map(csvEscape).join(',')).join('\\n') + '\\n'
+      if (!fs.existsSync(targetPath)) fs.writeFileSync(targetPath, header + rows, 'utf8')
+      else fs.appendFileSync(targetPath, rows, 'utf8')
+    } else {
+      const lines = dayRecords.map(r => JSON.stringify(r)).join('\\n') + '\\n'
+      fs.appendFileSync(targetPath, lines, 'utf8')
+    }
+    writtenFiles.push(fileName)
+  }
+  let message = '已归档 ' + fresh.length + ' 条记录'
+  if (config.remoteDir) {
+    try {
+      const stat = fs.existsSync(config.remoteDir) ? fs.statSync(config.remoteDir) : null
+      if (stat && !stat.isDirectory()) throw new Error('目标不是目录')
+      fs.mkdirSync(config.remoteDir, { recursive: true })
+      for (const fileName of writtenFiles) {
+        const tmp = path.join(config.remoteDir, fileName + '.part')
+        fs.copyFileSync(path.join(archiveDir, fileName), tmp)
+        fs.renameSync(tmp, path.join(config.remoteDir, fileName))
+      }
+      message += '并推送到远端目录'
+    } catch (err) {
+      const msg = '推送远端失败：' + (err instanceof Error ? err.message : String(err))
+      state.lastError = msg
+      return { ok: false, message: msg, written: fresh.length, sensitive }
+    }
+  }
+  state.lastSeenId = Math.max(...fresh.map(r => Number(r.id || 0)))
+  state.lastError = null
+  fs.writeFileSync(path.join(dataDir, 'state.json'), JSON.stringify(state, null, 2) + '\\n', 'utf8')
+  return { ok: true, message, written: fresh.length, sensitive }
+}
+
+async function startMain() {
+  if (!capabilityUrl || !pluginToken) return
+  await runOnce({}, { lastSeenId: 0 })
+  const server = http.createServer(async (req, res) => {
+    if (req.method === 'POST' && req.url === '/actions/archive-now') {
+      const result = await runOnce({}, { lastSeenId: 0 })
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(result))
+      return
+    }
+    res.writeHead(404, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ ok: false }))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const addr = server.address()
+  if (addr && typeof addr !== 'string') {
+    await fetch(capabilityUrl + '/capabilities/runtime/register-callback', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + pluginToken },
+      body: JSON.stringify({ port: addr.port, token: pluginToken }),
+    })
+  }
+}
+
+if (process.argv[1] && process.argv[1].endsWith('plugin.mjs')) {
+  startMain().catch(err => { console.error(err); process.exit(1) })
+}
+`, 'utf8')
+}
+
+function installAuditLogPlugin(): string {
+  const source = resolveAuditLogSourceDir()
   const target = path.join(pluginsRoot, 'audit-log')
   fs.rmSync(target, { recursive: true, force: true })
-  fs.cpSync(source, target, { recursive: true })
+  if (source) {
+    fs.cpSync(source, target, { recursive: true })
+  }
+  else {
+    writeAuditLogFixture(target)
+  }
   const manifest = JSON.parse(fs.readFileSync(path.join(target, 'plugin.json'), 'utf8')) as PluginManifest
-  const signature = signWithKey(null, Buffer.from(canonicalizePluginManifest(manifest), 'utf8'), privateKey).toString('base64')
-  fs.writeFileSync(path.join(target, 'plugin.signature.json'), `${JSON.stringify({
-    version: 1,
+  const collected = collectPluginDirectoryFiles(target)
+  if (!collected.ok) throw new Error(collected.message)
+  const unsigned = {
+    version: 2 as const,
     pluginId: manifest.id,
     publisher: 'gsh-official',
     signedAt: new Date().toISOString(),
+    manifestSha256: computeManifestSha256(manifest),
+    files: collected.files,
+  }
+  const signature = signWithKey(null, Buffer.from(canonicalizePluginSignaturePayloadV2(unsigned), 'utf8'), privateKey).toString('base64')
+  fs.writeFileSync(path.join(target, 'plugin.signature.json'), `${JSON.stringify({
+    ...unsigned,
     signature,
   }, null, 2)}\n`, 'utf8')
   return target
@@ -163,14 +329,27 @@ before(async () => {
   // 插件声明了 network:outbound（用于推送告警），属危险能力，管理员启用时需确认
   const enable = setPluginEnabled({ pluginId: 'pro-audit-log', enabled: true, acknowledgeDangerous: true })
   assert.equal(enable.ok, true, enable.ok ? '' : enable.message)
-  realRuntime = await createPluginRuntime({ hostApiVersion: 1, onLog: () => {} })
+  realRuntime = await createPluginRuntime({ hostApiVersion: PLUGIN_HOST_API_VERSION, onLog: () => {} })
   realRuntime.sync()
 
-  const statePath = path.join(pluginsRoot, 'audit-log', 'state.json')
+  const dataDir = path.join(pluginDataRoot, 'pro-audit-log')
+  const statePath = path.join(dataDir, 'state.json')
   const deadline = Date.now() + 15000
   while (Date.now() < deadline && !fs.existsSync(statePath)) {
     await new Promise(resolve => setTimeout(resolve, 100))
   }
+  // 验证 v2 快捷动作回调（archive-now）可用
+  let actionOk = false
+  const actionDeadline = Date.now() + 8000
+  while (Date.now() < actionDeadline && !actionOk) {
+    const res = await realRuntime.invokeAction('pro-audit-log', 'archive-now', {}, { userId: 'u-admin', account: 'superadmin' })
+    if (res.ok) {
+      actionOk = true
+      break
+    }
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  assert.equal(actionOk, true, 'v2 快捷动作 archive-now 应当调用成功')
   await realRuntime.shutdown()
 
   // 之后再补几条"人造"记录，覆盖敏感操作与被拒场景
@@ -190,13 +369,16 @@ before(async () => {
   process.env.BSP_CAPABILITY_URL = await startCapabilityStub()
   process.env.BSP_PLUGIN_TOKEN = 'test-token'
   /**
-   * 插件用 `BSP_PLUGIN_DIR` 定位自己的归档目录；测试里 import 插件时没有宿主注入，
-   * 不设置它就会按 `process.cwd()` 写——归档会落到仓库根目录去。
+   * 插件用 `BSP_PLUGIN_DATA_DIR` 定位自己的归档目录；测试里 import 插件时没有宿主注入，
+   * 显式指向隔离数据目录，避免落到代码目录或仓库根目录。
    */
   process.env.BSP_PLUGIN_DIR = path.join(pluginsRoot, 'audit-log')
-  // 插件是交付给用户的 .mjs，不带类型声明；这里按已知的导出形状收窄
-  // @ts-expect-error 插件模块没有 .d.ts
-  pluginModule = await import('../../../examples/plugins/audit-log/plugin.mjs') as unknown as PluginModule
+  process.env.BSP_PLUGIN_DATA_DIR = dataDir
+  // 本机若含私有商业插件则加载真源码，公开 CI 环境加载等价夹具模块
+  const pluginEntryPath = resolveAuditLogSourceDir()
+    ? path.join(resolveAuditLogSourceDir()!, 'plugin.mjs')
+    : path.join(pluginsRoot, 'audit-log', 'plugin.mjs')
+  pluginModule = await import(pathToFileURL(pluginEntryPath).href) as unknown as PluginModule
 })
 
 after(async () => {
@@ -231,14 +413,14 @@ describe('audit log pro plugin', () => {
   })
 
   it('真实进程启动后完成第一轮，宿主的插件审计记录了 operations:list', () => {
-    const pluginDir = path.join(pluginsRoot, 'audit-log')
+    const dataDir = path.join(pluginDataRoot, 'pro-audit-log')
     /**
      * 这一轮的意义是「插件真的被宿主拉起来、真的调到了能力服务」，
      * 而不是"归档目录里有没有文件"——首轮运行时审计文件还是空的，
      * 没有记录可归档是正确行为（归档细节由后面的用例覆盖）。
      */
-    assert.equal(fs.existsSync(path.join(pluginDir, 'state.json')), true, '插件应当完成第一轮并写下状态')
-    const state = JSON.parse(fs.readFileSync(path.join(pluginDir, 'state.json'), 'utf8'))
+    assert.equal(fs.existsSync(path.join(dataDir, 'state.json')), true, '插件应当完成第一轮并写下状态')
+    const state = JSON.parse(fs.readFileSync(path.join(dataDir, 'state.json'), 'utf8'))
     assert.equal(state.lastError, null, `首轮不该报错：${state.lastError}`)
 
     const audits = readPluginAudit({ pluginId: 'pro-audit-log', limit: 50 })
@@ -249,9 +431,9 @@ describe('audit log pro plugin', () => {
   })
 
   it('归档：按天写文件、只归档新记录、敏感操作被计数、参数已脱敏', async () => {
-    const pluginDir = path.join(pluginsRoot, 'audit-log')
+    const dataDir = path.join(pluginDataRoot, 'pro-audit-log')
     // 清掉真机那轮的结果，从游标 0 重新归档，便于断言
-    fs.rmSync(path.join(pluginDir, 'archive'), { recursive: true, force: true })
+    fs.rmSync(path.join(dataDir, 'archive'), { recursive: true, force: true })
     const state: Record<string, unknown> = { lastSeenId: 0 }
 
     const first = await pluginModule.runOnce(auditConfig(), state)
@@ -259,7 +441,7 @@ describe('audit log pro plugin', () => {
     assert.ok(first.written >= 3, `应当归档全部记录，实际 ${first.written}（${first.message}）`)
     assert.equal(first.sensitive, 2, '删除备份与被拒的删除都算敏感操作')
 
-    const archiveDir = path.join(pluginDir, 'archive')
+    const archiveDir = path.join(dataDir, 'archive')
     const files = fs.readdirSync(archiveDir)
     assert.equal(files.length, 1, `应当只生成一个按天归档的文件，实际：${files.join('、')}`)
     assert.match(files[0]!, /^\d{4}-\d{2}-\d{2}\.ndjson$/)
@@ -277,24 +459,24 @@ describe('audit log pro plugin', () => {
   })
 
   it('CSV 格式带表头，一条记录一行', async () => {
-    const pluginDir = path.join(pluginsRoot, 'audit-log')
-    fs.rmSync(path.join(pluginDir, 'archive'), { recursive: true, force: true })
+    const dataDir = path.join(pluginDataRoot, 'pro-audit-log')
+    fs.rmSync(path.join(dataDir, 'archive'), { recursive: true, force: true })
     const state: Record<string, unknown> = { lastSeenId: 0 }
     const result = await pluginModule.runOnce(auditConfig({ format: 'csv', sensitivePathPatterns: [] }), state)
     assert.equal(result.ok, true, result.message)
 
-    const files = fs.readdirSync(path.join(pluginDir, 'archive'))
+    const files = fs.readdirSync(path.join(dataDir, 'archive'))
     assert.match(files[0]!, /\.csv$/)
-    const lines = fs.readFileSync(path.join(pluginDir, 'archive', files[0]!), 'utf8').trim().split('\n')
+    const lines = fs.readFileSync(path.join(dataDir, 'archive', files[0]!), 'utf8').trim().split('\n')
     assert.equal(lines.length, result.written + 1, '一行表头 + 每条记录一行')
     assert.match(lines[0]!, /^at,account,method,path,outcome,statusCode,durationMs,requestId,params$/)
     assert.match(lines[1]!, /"alice"|"bob"|"mallory"|"superadmin"/)
   })
 
   it('配置远端目录时推送归档，内容与本机逐字节一致且不留半成品', async () => {
-    const pluginDir = path.join(pluginsRoot, 'audit-log')
+    const dataDir = path.join(pluginDataRoot, 'pro-audit-log')
     // 先清掉上一个用例留下的 CSV 归档，保证本轮本机与远端都是同一份 ndjson
-    fs.rmSync(path.join(pluginDir, 'archive'), { recursive: true, force: true })
+    fs.rmSync(path.join(dataDir, 'archive'), { recursive: true, force: true })
     fs.rmSync(remoteDir, { recursive: true, force: true })
     fs.mkdirSync(remoteDir, { recursive: true })
 
@@ -303,7 +485,7 @@ describe('audit log pro plugin', () => {
     assert.equal(result.ok, true, result.message)
     assert.match(result.message, /推送/)
 
-    const archiveDir = path.join(pluginDir, 'archive')
+    const archiveDir = path.join(dataDir, 'archive')
     const localName = fs.readdirSync(archiveDir)[0]!
     assert.match(localName, /\.ndjson$/)
     const pushed = fs.readdirSync(remoteDir)

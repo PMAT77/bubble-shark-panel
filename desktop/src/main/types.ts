@@ -1,6 +1,7 @@
 import type {
   DesktopBootstrapSession,
   DesktopRunningInstanceInfo,
+  DesktopUpdateInstallResult,
   DesktopUpdateStatus,
 } from '@shared/contracts/desktop-ipc'
 
@@ -91,6 +92,9 @@ export interface BspShellBridge {
   reloadActiveWorkspace: () => Promise<void>
   restartBackend: () => Promise<{ ok: boolean, port?: number, error?: string }>
   checkForUpdates: () => Promise<DesktopUpdateStatus>
+  downloadUpdate: () => Promise<DesktopUpdateStatus>
+  cancelUpdateDownload: () => Promise<DesktopUpdateStatus>
+  quitAndInstallUpdate: () => Promise<DesktopUpdateInstallResult>
   installUpdate: () => Promise<void>
   openReleaseNotes: () => Promise<void>
   setOverlayOpen: (open: boolean) => Promise<void>

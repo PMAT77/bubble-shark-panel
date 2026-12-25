@@ -54,7 +54,7 @@ onBeforeUnmount(() => {
         v-show="!assistant.open.value"
         type="button"
         aria-label="打开 AI 日志诊断"
-        class="fixed z-990 flex cursor-pointer items-center gap-2 rounded-full border px-3.5 py-2.5 text-xs font-medium shadow-lg transition-all duration-200 hover:-translate-y-0.5"
+        class="fixed z-1035 flex cursor-pointer items-center gap-2 rounded-full border px-3.5 py-2.5 text-xs font-medium shadow-lg transition-all duration-200 hover:-translate-y-0.5"
         :class="props.variant === 'desktop'
           ? 'bottom-5 right-5 border-[#E8923A]/50 bg-[#221C16] text-[#F5B36B] hover:border-[#E8923A] hover:bg-[#2C231A]'
           : 'bottom-20 right-6 border-primary/40 bg-primary text-primary-foreground hover:opacity-95'"
@@ -68,11 +68,11 @@ onBeforeUnmount(() => {
       <Transition name="ai-drawer-slide">
         <aside
           v-if="assistant.open.value"
-          class="fixed z-995 overflow-hidden rounded-xl border shadow-2xl"
+          class="fixed z-1040 overflow-hidden rounded-xl border shadow-2xl"
           :class="[
             props.variant === 'desktop'
               ? 'bottom-4 right-4 top-14 border-[#362E26] bg-[#181512]'
-              : 'bottom-4 right-4 top-16 border-border bg-background',
+              : 'bottom-4 right-4 top-4 border-border bg-background',
             assistant.expanded.value
               ? 'w-[min(680px,calc(100vw-2rem))]'
               : 'w-[min(440px,calc(100vw-2rem))]',

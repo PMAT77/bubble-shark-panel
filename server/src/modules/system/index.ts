@@ -1,3 +1,4 @@
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { ApiErrorResponse, ApiSuccessResponse } from '../../../../shared/contracts/api'
 import type {
@@ -180,7 +181,7 @@ export function registerSystemModule(app: FastifyInstance) {
     }
     const parsedBody = panelSettingsRequestSchema.safeParse(request.body ?? {})
     if (!parsedBody.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const body: PanelSettingsRequest = parsedBody.data
     const panelPort = body.panelPort ?? getDefaultPanelSettings().panelPort
@@ -260,7 +261,7 @@ export function registerSystemModule(app: FastifyInstance) {
     }
     const parsedQuery = directoryListQuerySchema.safeParse(request.query ?? {})
     if (!parsedQuery.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const query = parsedQuery.data
     const rawPath = query.path?.trim()
@@ -290,7 +291,7 @@ export function registerSystemModule(app: FastifyInstance) {
     }
     const parsedQuery = directorySearchQuerySchema.safeParse(request.query ?? {})
     if (!parsedQuery.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const query = parsedQuery.data
     const keyword = query.keyword?.trim() ?? ''
@@ -389,7 +390,7 @@ export function registerSystemModule(app: FastifyInstance) {
     }
     const parsedBody = steamcmdConfigRequestSchema.safeParse(request.body ?? {})
     if (!parsedBody.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const body: SteamcmdConfigRequest = parsedBody.data
     const containerConfig = getServerContainerConfig()
@@ -563,7 +564,7 @@ export function registerSystemModule(app: FastifyInstance) {
     }
     const parsedBody = panelUpdateApplyRequestSchema.safeParse(request.body ?? {})
     if (!parsedBody.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     try {
       // download 只下载更新内容（镜像 / Native 更新包），install 才真正安装；
@@ -777,7 +778,7 @@ export function registerSystemModule(app: FastifyInstance) {
 
     const parsedBody = networkConfigRequestSchema.safeParse(request.body ?? {})
     if (!parsedBody.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const body: NetworkConfigRequest = parsedBody.data
     const networkConfig = {
@@ -834,7 +835,7 @@ export function registerSystemModule(app: FastifyInstance) {
   // 在文档中给出，面板自身不做网关编排。
   registerDatabaseBackupRoutes(app)
   registerDesktopSettingsRoutes(app)
-  registerCommercialSupportRoutes(app)
+  registerCommercialSupportRoutes(app, () => pluginRuntime)
   // 成员与角色：和系统设置同属"面板怎么运行"，但权限点独立（member:*/role:*）
   registerRbacRoutes(app)
   // 运行时对象在 onReady 里才创建，因此传一个读取函数而不是实例本身

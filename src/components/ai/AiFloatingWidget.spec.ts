@@ -103,6 +103,34 @@ describe('AiFloatingWidget', () => {
     const btn = wrapper.find('button[aria-label="打开 AI 日志诊断"]')
     expect(btn.exists()).toBe(true)
     expect(btn.classes().join(' ')).toContain('border-[#E8923A]/50')
+    expect(btn.classes().join(' ')).toContain('z-1035')
     expect(useAiAssistant().selectedInstanceId.value).toBe('inst-42')
+  })
+
+  it('Web 端展开诊断面板层级高于顶部导航栏且顶栏不被遮挡，支持关闭事件', async () => {
+    mockPermissions.add('ai:diagnose')
+    const assistant = useAiAssistant()
+    assistant.openAiDiagnose({ instanceId: 'inst-42' })
+
+    const wrapper = mount(AiFloatingWidget, {
+      props: { variant: 'web' },
+      global: {
+        stubs: {
+          Teleport: true,
+          FaIcon: true,
+          AiChatPanel: {
+            template: '<button data-testid="close-stub" @click="$emit(\'close\')">关闭</button>',
+          },
+        },
+      },
+    })
+
+    const aside = wrapper.find('aside')
+    expect(aside.exists()).toBe(true)
+    expect(aside.classes()).toContain('z-1040')
+    expect(aside.classes()).toContain('top-4')
+
+    await wrapper.find('[data-testid="close-stub"]').trigger('click')
+    expect(assistant.open.value).toBe(false)
   })
 })

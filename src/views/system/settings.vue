@@ -10,6 +10,7 @@ import SelfCheckCard from './SelfCheckCard.vue'
 import DesktopNetworkSection from './DesktopNetworkSection.vue'
 import GlobalModBlacklistSection from './GlobalModBlacklistSection.vue'
 import AiModelSettingsSection from './AiModelSettingsSection.vue'
+import McpAccessSection from './McpAccessSection.vue'
 import SystemSettingsTabs from './SystemSettingsTabs.vue'
 import apiSystem from '@/api/modules/system'
 import { copyTextToClipboard } from '@/utils/copyToClipboard'
@@ -648,6 +649,10 @@ onMounted(async () => {
 
       <template #ai>
         <AiModelSettingsSection variant="web" />
+      </template>
+
+      <template #mcp>
+        <McpAccessSection variant="web" />
       </template>
 
       <template #audit>

@@ -1,3 +1,4 @@
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { PermissionKey } from '../../../../shared/constants/permissions'
 import type { ApiErrorResponse, ApiSuccessResponse } from '../../../../shared/contracts/api'
@@ -156,11 +157,11 @@ function countInstanceStatus(
 export function registerInstanceQueryRoutes(app: FastifyInstance) {
   app.get('/app/instance/startup', async (request) => {
     const parsed = instanceResourcesQuerySchema.safeParse(request.query)
-    if (!parsed.success) return businessError('请求参数无效', request)
+    if (!parsed.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     const auth = await authorizeInstance(request, parsed.data.id, 'instance:read')
     if (auth.error) return auth.error
     const instance = await getGameInstanceById(parsed.data.id)
-    if (!instance) return businessError('实例不存在', request)
+    if (!instance) return businessError('实例不存在', request, ErrorCode.NOT_FOUND)
     await recoverInstanceStartup(app, instance)
     return success(getStartupSnapshot(instance.id, instance.lastStartupReport), request)
   })
@@ -168,7 +169,7 @@ export function registerInstanceQueryRoutes(app: FastifyInstance) {
   app.post('/app/instance/list', async (request) => {
     const body = instanceListQuerySchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     return handleListInstances(app, request, body.data)
   })
@@ -176,7 +177,7 @@ export function registerInstanceQueryRoutes(app: FastifyInstance) {
   app.post('/app/instance/status-counts', async (request): Promise<ApiSuccessResponse<InstanceStatusCounts> | ApiErrorResponse> => {
     const body = instanceStatusCountsQuerySchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const scope = await resolveInstanceScope(request, 'instance:read')
     if (scope.error || !scope.instanceIds) {
@@ -194,7 +195,7 @@ export function registerInstanceQueryRoutes(app: FastifyInstance) {
   app.post('/app/instance/room-summaries', async (request): Promise<ApiSuccessResponse<RoomSummariesDto> | ApiErrorResponse> => {
     const body = instanceListQuerySchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const resolved = await resolveVisibleInstances(app, request, 'room:read', body.data)
     if (resolved.error || !resolved.instances) {
@@ -206,7 +207,7 @@ export function registerInstanceQueryRoutes(app: FastifyInstance) {
   app.post('/app/instance/world-summaries', async (request): Promise<ApiSuccessResponse<WorldSummariesDto> | ApiErrorResponse> => {
     const body = instanceListQuerySchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const resolved = await resolveVisibleInstances(app, request, 'world:read', body.data)
     if (resolved.error || !resolved.instances) {
@@ -218,7 +219,7 @@ export function registerInstanceQueryRoutes(app: FastifyInstance) {
   app.post('/app/instance/player-summaries', async (request): Promise<ApiSuccessResponse<PlayerSummariesDto> | ApiErrorResponse> => {
     const body = instanceListQuerySchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const resolved = await resolveVisibleInstances(app, request, 'player:read', body.data)
     if (resolved.error || !resolved.instances) {
@@ -230,7 +231,7 @@ export function registerInstanceQueryRoutes(app: FastifyInstance) {
   app.post('/app/instance/options', async (request): Promise<ApiSuccessResponse<InstanceSummaryItem[]> | ApiErrorResponse> => {
     const body = instanceListQuerySchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const auth = await resolveAnyReadPermission(request, [
       'instance:read',

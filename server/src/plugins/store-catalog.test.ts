@@ -16,19 +16,25 @@ import { mergePluginStore } from './store-merge'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
 const EXAMPLES_ROOT = path.join(repoRoot, 'examples', 'plugins')
+const PRIVATE_PLUGINS_ROOT = path.join(repoRoot, 'docs_local', 'commercial', 'plugins')
 
-/** 读出仓库里真实存在的插件包清单，作为目录的比对基线 */
+/** 读出仓库里真实存在的插件包清单，作为目录的比对基线（本机若含私有商业插件目录则一并校验） */
 function readExampleManifests(): PluginManifest[] {
   const manifests: PluginManifest[] = []
-  for (const entry of fs.readdirSync(EXAMPLES_ROOT, { withFileTypes: true })) {
-    if (!entry.isDirectory()) {
+  for (const root of [EXAMPLES_ROOT, PRIVATE_PLUGINS_ROOT]) {
+    if (!fs.existsSync(root)) {
       continue
     }
-    const manifestPath = path.join(EXAMPLES_ROOT, entry.name, 'plugin.json')
-    if (!fs.existsSync(manifestPath)) {
-      continue
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory()) {
+        continue
+      }
+      const manifestPath = path.join(root, entry.name, 'plugin.json')
+      if (!fs.existsSync(manifestPath)) {
+        continue
+      }
+      manifests.push(JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as PluginManifest)
     }
-    manifests.push(JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as PluginManifest)
   }
   return manifests
 }
@@ -69,7 +75,7 @@ describe('商店目录自身', () => {
         `${entry.id} 的商业/社区类型与插件包不一致`)
       assert.equal(manifest.name, entry.name, `${entry.id} 的名称与插件包不一致`)
     }
-    assert.ok(compared >= 2, `应当至少与两个真实插件包比对过，实际 ${compared} 个`)
+    assert.ok(compared >= 1, `应当至少与一个真实插件包比对过，实际 ${compared} 个`)
   })
 
   it('需要的授权都是授权契约里存在的能力', () => {

@@ -28,7 +28,11 @@ import {
   normalizeWindowsDirectoryPath,
   validateDesktopAsciiDirectoryPath,
 } from '../../../shared/desktop-path'
-import type { DriveSpaceInfo, LocalKleiSaveCandidate } from '../../../shared/contracts/desktop-ipc'
+import type {
+  DesktopExistingDataRootCandidate,
+  DriveSpaceInfo,
+  LocalKleiSaveCandidate,
+} from '../../../shared/contracts/desktop-ipc'
 import { persistLastActiveInstanceId } from './desktop-preferences'
 import { DESKTOP_PATHS, desktopWorldLocation } from './desktop-routes'
 
@@ -49,6 +53,7 @@ const existingInstances = ref<InstanceItem[]>([])
 const existingInstanceCount = ref<number | null>(null)
 const fallbackSuggestedFreeGb = ref<number | null>(null)
 const changingDataRoot = ref(false)
+const discoveredDataRoots = ref<DesktopExistingDataRootCandidate[]>([])
 const worldInstallRoot = ref('D:\\BubbleSharkData\\instances')
 const worldName = ref('MyDSTWorld')
 const worldNameInputRef = ref<InstanceType<typeof NInput> | null>(null)
@@ -229,12 +234,16 @@ function formatSizeMb(bytes: number): string {
 onMounted(async () => {
   if (!bridge) return
   try {
-    const [prefs, suggested, proxy, instancesRes] = await Promise.all([
+    const [prefs, suggested, proxy, instancesRes, discoveredRes] = await Promise.all([
       bridge.getDesktopPreferences().catch(() => null),
       bridge.suggestDefaultDataRoot().catch(() => null),
       bridge.getSystemProxyStatus(),
       hasPermission('instance:read') ? apiInstance.getInstanceList().catch(() => null) : Promise.resolve(null),
+      bridge.discoverExistingDataRoots ? bridge.discoverExistingDataRoots().catch(() => []) : Promise.resolve([]),
     ])
+    if (Array.isArray(discoveredRes)) {
+      discoveredDataRoots.value = discoveredRes
+    }
     if (Array.isArray(suggested?.drives)) {
       drives.value = suggested.drives
     }
@@ -292,6 +301,87 @@ async function handlePickDirectory() {
   }
 }
 
+async function attachExistingDataRoot(targetPath: string) {
+  if (!bridge || !hasPermission('settings:write') || changingDataRoot.value) return
+  changingDataRoot.value = true
+  installError.value = ''
+  try {
+    const res = await bridge.changeDataRoot({
+      nextDataRoot: targetPath,
+      syncDefaultWorldRoot: true,
+      mode: 'attach',
+    })
+    if (!res.ok || !res.preferences) {
+      const msg = res.error || '关联已有数据目录失败'
+      installError.value = msg
+      message.error(msg)
+      return
+    }
+    dataRoot.value = res.preferences.dataRoot
+    worldInstallRoot.value = res.preferences.defaultWorldRoot
+    loadedDefaultWorldRoot.value = normalizeWindowsDirectoryPath(res.preferences.defaultWorldRoot)
+    const listRes = hasPermission('instance:read')
+      ? await apiInstance.getInstanceList().catch(() => null)
+      : null
+    if (Array.isArray(listRes?.data)) {
+      const list = listRes.data as InstanceItem[]
+      existingInstances.value = list
+      existingInstanceCount.value = list.length
+      if (list.length > 0) {
+        message.success(`已恢复已有数据目录，共找回 ${list.length} 个世界`)
+        await router.replace(DESKTOP_PATHS.gallery)
+        return
+      }
+    }
+    message.success('已关联已有面板数据目录')
+    discoveredDataRoots.value = bridge.discoverExistingDataRoots
+      ? await bridge.discoverExistingDataRoots().catch(() => [])
+      : []
+  }
+  catch (err) {
+    const msg = err instanceof Error ? err.message : '关联已有数据目录失败'
+    installError.value = msg
+    message.error(msg)
+  }
+  finally {
+    changingDataRoot.value = false
+  }
+}
+
+async function handleAttachExistingDataRoot() {
+  if (!bridge || !hasPermission('settings:write') || changingDataRoot.value) return
+  const picked = await bridge.pickAsciiDirectory(dataRoot.value || worldInstallRoot.value)
+  if (!picked.ok) {
+    if (picked.error && picked.error !== '已取消选择') {
+      message.warning(picked.error)
+    }
+    return
+  }
+  if (!picked.path) return
+  if (dataRoot.value && isSameWindowsPath(picked.path, dataRoot.value)) {
+    message.info('当前已在使用该数据目录')
+    return
+  }
+  if (bridge.inspectDataRoot) {
+    try {
+      const inspect = await bridge.inspectDataRoot(picked.path)
+      if (!inspect.ok) {
+        message.error(inspect.error || '目标目录不可用')
+        return
+      }
+      if (!inspect.hasDatabase) {
+        message.warning('所选目录未检测到有效的面板数据库（panel\\bubblesharkpanel.sqlite）')
+        return
+      }
+    }
+    catch (err) {
+      message.error(err instanceof Error ? err.message : '探测目标目录失败')
+      return
+    }
+  }
+  await attachExistingDataRoot(picked.path)
+}
+
 async function handleChangeDataRoot() {
   if (!bridge || !hasPermission('settings:write') || changingDataRoot.value) return
   const picked = await bridge.pickAsciiDirectory(dataRoot.value || worldInstallRoot.value)
@@ -304,6 +394,29 @@ async function handleChangeDataRoot() {
   if (!picked.path) return
   if (dataRoot.value && isSameWindowsPath(picked.path, dataRoot.value)) {
     message.info('当前已在使用该数据目录')
+    return
+  }
+
+  let mode: 'migrate' | 'attach' = 'migrate'
+  if (bridge.inspectDataRoot) {
+    const inspect = await bridge.inspectDataRoot(picked.path).catch(() => null)
+    if (inspect) {
+      if (!inspect.ok) {
+        message.error(inspect.error || '目标目录不可用')
+        return
+      }
+      if (inspect.hasDatabase) {
+        mode = 'attach'
+      }
+      else if (!inspect.isEmpty) {
+        message.warning('目标目录非空且未检测到面板数据库，请选择空目录或已有数据目录')
+        return
+      }
+    }
+  }
+
+  if (mode === 'attach') {
+    await attachExistingDataRoot(picked.path)
     return
   }
 
@@ -727,23 +840,60 @@ async function handleSkipToGallery() {
             </p>
           </div>
 
-          <div v-if="isFirstTimeSetup && hasPermission('settings:write')" class="rounded-lg border border-[#302922] bg-[#171412] p-3">
-            <div class="mb-1 flex items-center justify-between gap-2">
+          <div v-if="isFirstTimeSetup && hasPermission('settings:write')" class="rounded-lg border border-[#302922] bg-[#171412] p-3 space-y-2.5">
+            <div class="flex items-center justify-between gap-2">
               <span class="field-label">面板数据目录</span>
               <span v-if="dataRootFreeGb !== null" class="text-xs text-[#A99C8F]">可用 {{ dataRootFreeGb }} GB</span>
             </div>
-            <div class="flex items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="min-w-0 flex-1 truncate font-mono text-xs text-[#CBBFB3]" :title="dataRoot">
                 {{ dataRoot }}
               </span>
-              <NButton
-                size="small"
-                :loading="changingDataRoot"
-                :disabled="preparing || changingDataRoot"
-                @click="handleChangeDataRoot"
+              <div class="flex shrink-0 items-center gap-2">
+                <NButton
+                  size="small"
+                  secondary
+                  :disabled="preparing || changingDataRoot"
+                  @click="handleAttachExistingDataRoot"
+                >
+                  关联已有数据
+                </NButton>
+                <NButton
+                  size="small"
+                  :loading="changingDataRoot"
+                  :disabled="preparing || changingDataRoot"
+                  @click="handleChangeDataRoot"
+                >
+                  更改数据目录
+                </NButton>
+              </div>
+            </div>
+            <div v-if="discoveredDataRoots.length > 0" class="space-y-1.5 border-t border-[#2A241E] pt-2">
+              <div class="text-xs text-[#F5B36B]">
+                检测到本机已有数据目录，可直接恢复旧世界
+              </div>
+              <div
+                v-for="cand in discoveredDataRoots"
+                :key="cand.path"
+                class="flex flex-wrap items-center justify-between gap-2 rounded border border-[#342B22] bg-[#1D1814] px-2.5 py-1.5 text-xs"
               >
-                更改数据目录
-              </NButton>
+                <div class="min-w-0 flex-1">
+                  <div class="truncate font-mono text-[#E4DAD0]" :title="cand.path">
+                    {{ cand.path }}
+                  </div>
+                  <div class="text-[11px] text-[#A99C8F]">
+                    {{ cand.source === 'recovered' ? '抢救恢复目录' : '本机已有目录' }} · {{ cand.instanceCount }} 个世界
+                  </div>
+                </div>
+                <NButton
+                  size="tiny"
+                  type="primary"
+                  :disabled="preparing || changingDataRoot"
+                  @click="attachExistingDataRoot(cand.path)"
+                >
+                  恢复此目录
+                </NButton>
+              </div>
             </div>
           </div>
 

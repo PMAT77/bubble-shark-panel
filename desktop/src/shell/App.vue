@@ -107,8 +107,49 @@ async function handleRespondCert(trust: boolean) {
   await window.bspShell.respondCertificatePrompt(prompt.requestId, trust)
 }
 
-async function handleInstallUpdate() {
-  await window.bspShell.installUpdate()
+const updateActionLabel = computed(() => {
+  const status = state.value?.updateStatus
+  if (!status) return ''
+  if (status.stage === 'installing') return '准备安装…'
+  if (status.stage === 'downloaded' || status.downloaded) {
+    return status.latestVersion ? `重启安装 v${status.latestVersion}` : '重启安装'
+  }
+  if (status.stage === 'downloading' || status.downloading) {
+    return `下载中 ${status.progressPercent ?? 0}%`
+  }
+  if (status.stage === 'error' && status.updateAvailable) {
+    return '更新失败 · 重试'
+  }
+  if (status.updateAvailable) {
+    return status.latestVersion ? `新版本 v${status.latestVersion}` : '发现新版本'
+  }
+  return ''
+})
+
+const updateActionTitle = computed(() => {
+  const status = state.value?.updateStatus
+  if (!status) return ''
+  if (status.stage === 'installing') return '正在安全停服并启动安装程序'
+  if (status.stage === 'downloaded' || status.downloaded) return '点击安全停服并静默安装新版'
+  if (status.stage === 'downloading' || status.downloading) return '正在后台下载更新包，不影响运行中的世界'
+  if (status.stage === 'error' && status.error) return status.error
+  if (status.isPortable) return '前往发布页手动下载便携版'
+  return status.latestVersion ? `点击下载新版本 v${status.latestVersion}` : '发现新版本'
+})
+
+const updateActionDisabled = computed(() => {
+  const status = state.value?.updateStatus
+  return Boolean(status && (status.stage === 'downloading' || status.downloading || status.stage === 'installing'))
+})
+
+async function handleUpdateBadgeClick() {
+  const status = state.value?.updateStatus
+  if (!status || updateActionDisabled.value) return
+  if (status.stage === 'downloaded' || status.downloaded) {
+    await window.bspShell.quitAndInstallUpdate()
+    return
+  }
+  await window.bspShell.downloadUpdate()
 }
 
 async function handleCheckForUpdates() {
@@ -189,13 +230,14 @@ async function handleOpenReleaseNotes() {
           {{ state.runningInstanceCount }} 个世界运行中
         </span>
         <button
-          v-if="state?.updateStatus.updateAvailable"
+          v-if="updateActionLabel"
           class="update-badge-btn"
           type="button"
-          :title="state.updateStatus.latestVersion ? `发现新版本 ${state.updateStatus.latestVersion}` : '发现新版本'"
-          @click="handleInstallUpdate"
+          :disabled="updateActionDisabled"
+          :title="updateActionTitle"
+          @click="handleUpdateBadgeClick"
         >
-          新版本 {{ state.updateStatus.latestVersion || '' }}
+          {{ updateActionLabel }}
         </button>
         <button
           v-else

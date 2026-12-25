@@ -1,3 +1,4 @@
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import type { FastifyInstance } from 'fastify'
 import type { DbGameInstance } from '../../shared/db'
 import type { InstanceResourcesPayload } from '../../../../shared/contracts/instance-resources'
@@ -62,11 +63,11 @@ export async function getInstanceResourceSettings(instance: DbGameInstance, inje
 export function registerInstanceResourceRoutes(app: FastifyInstance): void {
   app.get('/app/instance/resources', async (request) => {
     const parsed = instanceResourcesQuerySchema.safeParse(request.query)
-    if (!parsed.success) return businessError('请求参数无效', request)
+    if (!parsed.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     const auth = await authorizeInstance(request, parsed.data.id, 'instance:read')
     if (auth.error) return auth.error
     const instance = await getGameInstanceById(parsed.data.id)
-    if (!instance) return businessError('实例不存在', request)
+    if (!instance) return businessError('实例不存在', request, ErrorCode.NOT_FOUND)
     return success(await getInstanceResourceSettings(instance), request)
   })
 }

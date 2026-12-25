@@ -1,4 +1,5 @@
 import { and, asc, eq } from 'drizzle-orm'
+import { revokeAllApiTokensByUser } from './api-token-repository'
 import { ensureDb, nowIso } from './connection'
 import {
   gameInstances,
@@ -416,6 +417,9 @@ export async function updateUserStatusById(userId: string, status: number): Prom
     .update(users)
     .set({ status, updatedAt: nowIso() })
     .where(eq(users.id, userId))
+  if (status !== 1) {
+    await revokeAllApiTokensByUser(userId)
+  }
 }
 
 /** 管理员重置密码后强制对方下次登录改密（否则初始密码会变成长期凭据） */
@@ -441,6 +445,7 @@ export async function findUserIdByAccount(account: string): Promise<string | und
 /** 删账号：连同它的角色关联与实例授权一起清掉，避免留下指不到人的行 */
 export async function deleteUserCascade(userId: string): Promise<void> {
   const { drizzleDb } = ensureDb()
+  await revokeAllApiTokensByUser(userId)
   await drizzleDb.delete(userRoles).where(eq(userRoles.userId, userId))
   await drizzleDb.delete(instanceGrants).where(eq(instanceGrants.userId, userId))
   await drizzleDb.delete(userPermissions).where(eq(userPermissions.userId, userId))

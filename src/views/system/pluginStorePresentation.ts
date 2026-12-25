@@ -32,6 +32,12 @@ export const PLUGIN_CAPABILITY_LABELS: Record<string, string> = {
   'storage:kv': '本地存储',
   'network:outbound': '对外联网',
   'operations:read': '读取操作记录',
+  'events:subscribe': '订阅事件流',
+  'console:announce': '发送全服公告',
+  'players:read': '读取在线玩家',
+  'players:kick': '踢出在线玩家',
+  'scheduler:manage': '注册定时任务',
+  'http:route': '挂载扩展接口',
 }
 
 export function capabilityLabel(capability: string): string {

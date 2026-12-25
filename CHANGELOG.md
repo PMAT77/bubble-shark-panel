@@ -2,6 +2,44 @@
 
 本文件记录面向用户的版本变更，格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Fixed
+
+- 修复 Windows 桌面端客户端更新在安装交接时提前退出主进程导致偶发无法拉起安装器、下载过程无进度且吞错的问题：重构为「下载更新 / 重启并安装」两阶段更新状态机，实时向设置页与顶部标题栏同步进度条、字节数、网速与错误提示，支持取消下载、45 秒无推进超时中止、系统代理同步、更新日志落盘 `logs/updater.log`、安全停服确认后静默覆盖升级并自动重启；CI 发布产物同步补充 `.exe.blockmap` 以启用增量更新。
+- 修复 Web 端 AI 日志诊断侧边面板层级（`z-995`）低于顶部导航栏（`z-1005`）导致顶栏与关闭按钮被遮挡的问题，调整面板为 `z-1040` / `top-4`、悬浮按钮为 `z-1035`。
+
+### Added
+
+- Windows 桌面端新增重装数据防丢失与已有世界目录恢复机制：非便携模式禁止将数据或世界目录设为软件安装目录内部，NSIS 卸载脚本增加误放数据抢救备份；首次启动配置缺失时自动沿用本机唯一有效的 `BubbleSharkData`，初始化向导与桌面设置新增「关联已有数据目录」无损接管入口。
+- 新增 **插件体系 v2 与零依赖 SDK（`@bubbleshark/plugin-sdk`）**：
+  - 支持零中心商城服务器的双通道导入：本地 `.zip` / `.tar.gz` 拖拽导入与粘贴直链一键安全拉取导入（逐跳防 SSRF，上限 5 跳），支持同名覆盖升级（保留 `plugin-data/<id>`）、卸载（可选清理数据）、在线重启与脱敏日志查看。
+  - 新增 L2 声明式表单配置（8 种字段类型，密钥脱敏回显与留空保值）、快捷动作按钮与隔离命名空间路由网关 `/api/v1/plugins/:id/ext/*`。
+  - 新增 `events:subscribe`（14 类事件 SSE 流）、`console:announce`、`players:read`、`players:kick`、`scheduler:manage`、`http:route` 能力以及流式备份读取接口 `/capabilities/backups/:backupId/stream`。
+  - Web 端开放「插件」主菜单，Windows 桌面端「桌面设置」同步接入「插件管理」分段。
+  - 新增社区全功能示例 `examples/plugins/chat-webhook-demo/`，并将随面板附带的免费示例 `audit-reporter` 升级为 API v2（独立数据目录、零外部依赖、声明式配置与快捷动作）。
+  - 新增 [插件开发指南](docs/plugin-development.md) 与 [MCP 接入指南](docs/mcp-guide.md)。
+- 新增 **商业授权极简闭环**：
+  - 支持构建期通过 `BSP_BUILTIN_LICENSE_PUBLIC_KEY` / `BSP_BUILTIN_PLUGIN_PUBLIC_KEY` 将官方公钥内嵌至 Docker、Linux Native 与 Windows 桌面端产物（仍兼容运行时环境变量覆盖与多公钥轮换）。
+  - 新增单行激活码协议 `bsp_lic_...` 与 `GET /api/v1/license/status`、`POST /api/v1/license/activate` 接口（先验签再原子写盘，禁止 PAT 调用），「插件管理」与「商业支持与 Pro」均提供「激活授权」弹窗入口（同时兼容手动导入 `license.json`）。
+  - 新增离线一键出单脚本 `scripts/license/issue-order.ts`，同时产出激活码、`license.json`、带 v2 签名的插件 `.zip` 与交付文案；`sign-license.ts` 同步输出单行激活码。
+- 新增内置无状态 **Streamable HTTP MCP Server（`POST /mcp`）** 与可吊销个人访问令牌（`bsp_pat_`）：
+  - 复用面板端口零额外服务；提供 13 个默认只读诊断工具（强制脱敏）与 7 个可选 `safe-ops` 安全运维工具，永久禁用删实例、删/恢复备份、重置/回档世界、任意文件读写、改成员/角色/令牌、面板更新及原始 Lua/Shell。
+  - 支持按实例范围隔离并与账号权限取交集，停用/删除成员时自动级联吊销 PAT；Web 端与桌面端设置页同步提供「MCP 与访问令牌」管理界面。
+
+### Changed
+
+- 规范化内部领域能力层（`server/src/domain/panel-capabilities/`）与 `/api/v1/*` 统一响应信封，同时完整保留 `/app/*` 既有接口向前兼容。
+- 插件代码（`plugins/`）、独立数据（`plugin-data/`）、日志（`plugin-logs/`）与导入暂存（`plugin-import/`）四平台统一物理隔离在面板数据目录下，并对齐 Docker、NAS、Native 与桌面端迁移逻辑。
+- 公开仓库 `examples/plugins/` 仅保留免费社区示例（`audit-reporter`、`chat-webhook-demo`）；插件管理「可获取」页签暂时隐藏「尚未开发」占位卡。
+- 优化桌面端「全部世界总览」空态：新增《饥荒联机版》「绚丽之门」主题手绘矢量空占位图，无世界时隐藏无效筛选框，并区分「尚未配置饥荒世界」与「筛选无匹配」两种空态。
+- 优化「导入外部存档」弹窗排版与交互：移除顶部冗余横幅，统一采用拖拽上传组件风格，预览卡与导入结果仅展示 Mod 数量不再罗列 Mod ID；精简「确认导入存档」文案并在点击「开始导入」后提供即时加载反馈与防误触锁定。
+
+### Security
+
+- 插件商业签名升级为 **v2 全文件 SHA-256 签名**并拦截符号链接与 `.node`/`.dll`/`.so`/`.so.*`/`.dylib`/`.exe` 原生二进制扩展；插件子进程改为最小环境变量白名单与每插件独立随机令牌，防止伪造 `pluginId` 越权；宿主 `sync()` 启动商业插件前复核授权。
+- 修复备份二进制上传在鉴权前落盘导致磁盘耗尽的风险，以及部分接口错误码与 401/403 区分问题；补齐共享 SSRF 防护与敏感凭据脱敏器（覆盖 `bsp_pat_`、`pds-` 等令牌）。
+
 ## [1.3.9] - 2026-12-23
 
 ### Added

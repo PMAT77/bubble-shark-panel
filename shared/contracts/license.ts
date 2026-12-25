@@ -79,6 +79,104 @@ export const licenseStateSchema = z.object({
 })
 export type LicenseState = z.infer<typeof licenseStateSchema>
 
+export const licenseStatusResponseSchema = z.object({
+  license: licenseStateSchema,
+  fingerprint: z.string().nullable(),
+  publicKeyConfigured: z.boolean(),
+})
+export type LicenseStatusResponse = z.infer<typeof licenseStatusResponseSchema>
+
+/** 单行激活码前缀：方便用户一眼识别，也避免与 PAT（`bsp_pat_`）混淆 */
+export const LICENSE_ACTIVATION_CODE_PREFIX = 'bsp_lic_'
+const LICENSE_INPUT_MAX_LENGTH = 65_536
+
+function encodeUtf8ToBase64Url(text: string): string {
+  const bytes = new TextEncoder().encode(text)
+  let binary = ''
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte)
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+}
+
+function decodeBase64UrlToUtf8(encoded: string): string {
+  const normalized = encoded.replace(/-/g, '+').replace(/_/g, '/')
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(normalized)) {
+    throw new Error('激活码包含非法字符')
+  }
+  const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4)
+  const binary = atob(padded)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i)
+  }
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+}
+
+/**
+ * 把签好名的许可对象编码成紧凑单行激活码（`bsp_lic_...`）。
+ * 使用纯 Web/Node 通用 API，前后端均可直接调用，且不怕微信/QQ 聊天换行破坏 JSON。
+ */
+export function encodeLicenseActivationCode(file: LicenseFile): string {
+  const validated = licenseFileSchema.parse(file)
+  return `${LICENSE_ACTIVATION_CODE_PREFIX}${encodeUtf8ToBase64Url(JSON.stringify(validated))}`
+}
+
+export type DecodeLicenseInputResult
+  = | { ok: true, file: LicenseFile, format: 'activation-code' | 'json' }
+    | { ok: false, message: string }
+
+/** 统一解析用户粘贴的授权内容：同时兼容 `bsp_lic_...` 单行激活码与原始 `license.json` */
+export function decodeLicenseInput(raw: string): DecodeLicenseInputResult {
+  const trimmed = raw.trim()
+  if (!trimmed) {
+    return { ok: false, message: '请粘贴激活码或 license.json 内容' }
+  }
+  if (trimmed.length > LICENSE_INPUT_MAX_LENGTH) {
+    return { ok: false, message: '授权内容过长，请确认是否误粘贴了其他文本' }
+  }
+
+  if (trimmed.startsWith(LICENSE_ACTIVATION_CODE_PREFIX)) {
+    const compact = trimmed.replace(/\s+/g, '')
+    const encoded = compact.slice(LICENSE_ACTIVATION_CODE_PREFIX.length)
+    if (!encoded) {
+      return { ok: false, message: '激活码不完整，请重新复制整串激活码' }
+    }
+    let decodedJson: string
+    try {
+      decodedJson = decodeBase64UrlToUtf8(encoded)
+    }
+    catch {
+      return { ok: false, message: '激活码格式损坏，请确认复制完整且未遗漏字符' }
+    }
+    let parsedJson: unknown
+    try {
+      parsedJson = JSON.parse(decodedJson)
+    }
+    catch {
+      return { ok: false, message: '激活码内容无法解析，请确认复制完整' }
+    }
+    const validated = licenseFileSchema.safeParse(parsedJson)
+    if (!validated.success) {
+      return { ok: false, message: '激活码字段不完整，请向发布方重新获取' }
+    }
+    return { ok: true, file: validated.data, format: 'activation-code' }
+  }
+
+  let parsedJson: unknown
+  try {
+    parsedJson = JSON.parse(trimmed)
+  }
+  catch {
+    return { ok: false, message: '格式不正确：请粘贴以 bsp_lic_ 开头的激活码，或完整的 license.json 内容' }
+  }
+  const validated = licenseFileSchema.safeParse(parsedJson)
+  if (!validated.success) {
+    return { ok: false, message: 'JSON 格式不符合授权文件规范，请确认包含 payload 与 signature 字段' }
+  }
+  return { ok: true, file: validated.data, format: 'json' }
+}
+
 /**
  * 载荷的规范化形式，签名与验签共用。
  *

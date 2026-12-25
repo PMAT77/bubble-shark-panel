@@ -52,7 +52,7 @@ it('authenticates before creating upload directories', async () => {
   registerAuthModule(app)
   registerModImportRoutes(app, async () => null)
   const response = await app.inject({ method: 'POST', url: `/app/instances/${id}/mods/import/inspect`, headers: { 'content-type': 'application/x-bsp-mod-archive' }, payload: zip(content('1')) })
-  assert.equal(response.statusCode, 403)
+  assert.equal(response.statusCode, 401)
   assert.equal(fs.existsSync(resolveModImportRoot()), false)
   const admin = await findUserByAccount('superadmin')
   await addUserInstanceGrants(admin!.id, [id], null)

@@ -1,3 +1,4 @@
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import type { FastifyInstance } from 'fastify'
 import type { ApiErrorResponse, ApiSuccessResponse } from '../../../../shared/contracts/api'
 import { worldRegistryQuerySchema, type WorldRegistryDto } from '../../../../shared/contracts/world'
@@ -9,7 +10,7 @@ import { authorizeInstance } from '../system/auth'
 export function registerWorldRegistryRoutes(app: FastifyInstance) {
   app.get('/app/instance/worlds', async (request): Promise<ApiSuccessResponse<WorldRegistryDto> | ApiErrorResponse> => {
     const query = worldRegistryQuerySchema.safeParse(request.query ?? {})
-    if (!query.success) return businessError('请求参数无效', request)
+    if (!query.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     const authorized = await authorizeInstance(request, query.data.instanceId, 'world:read')
     if (authorized.error) return authorized.error
     const resolved = await resolveLocalDstInstance(query.data.instanceId, request, { ensureClusterDirectory: false })

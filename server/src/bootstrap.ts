@@ -20,6 +20,8 @@ import { createDesktopIpcBridge, issueDesktopAdminSession } from './shared/deskt
 import { consumeDesktopDataRootMigration } from './shared/desktop-data-root-migration'
 import { InstanceConsoleLogFile, resolveConsoleLogsDir, setActiveConsoleLogFile } from './shared/instance-runtime/console-log-file'
 import { instanceConsoleLogStore } from './shared/instance-runtime/console-log-store'
+import { attachDstLogEventBridge } from './shared/instance-runtime/dst-log-event-bridge'
+import { ensureBundledPluginsInstalled } from './plugins/bundled-plugins'
 import { closeDatabase, deleteExpiredAuthSessions, getGameInstanceById, initDatabase } from './shared/db/index'
 import { listMisassignedGuestRoleMembers } from './shared/db/guest-account'
 
@@ -36,7 +38,11 @@ export async function bootstrap() {
   const consoleLogFile = new InstanceConsoleLogFile(resolveConsoleLogsDir(config.dbPath))
   setActiveConsoleLogFile(consoleLogFile)
   instanceConsoleLogStore.setSink(consoleLogFile)
+  const detachDstLogEventBridge = attachDstLogEventBridge()
   const app = await createServerApp(config)
+  ensureBundledPluginsInstalled({
+    onLog: message => app.log.info(message),
+  })
   let isClosing = false
   let isListening = false
 
@@ -45,6 +51,7 @@ export async function bootstrap() {
       return
     }
     isClosing = true
+    detachDstLogEventBridge()
     app.log.info(`收到退出信号，准备关闭服务（${reason}）`)
     cancelEmbeddedAutoStart()
     if (isPanelManagedProcessRuntimeMode(config.runtimeMode)) {

@@ -32,8 +32,18 @@ const originalPluginKey = process.env.BSP_PLUGIN_PUBLIC_KEY
 function freshPluginCopy(name: string): string {
   const target = path.join(workDir, name)
   fs.rmSync(target, { recursive: true, force: true })
-  fs.cpSync(path.join(repoRoot, 'examples', 'plugins', 'remote-backup'), target, { recursive: true })
-  fs.rmSync(path.join(target, 'plugin.signature.json'), { force: true })
+  fs.mkdirSync(target, { recursive: true })
+  fs.writeFileSync(path.join(target, 'plugin.json'), `${JSON.stringify({
+    id: 'pro-remote-backup',
+    name: '异地与云备份',
+    version: '1.0.0',
+    apiVersion: 2,
+    kind: 'commercial',
+    entry: 'plugin.mjs',
+    capabilities: ['backups:read', 'backups:write', 'backups:delete', 'network:outbound', 'storage:kv'],
+    commercial: { requiredLicense: 'remote-backup' },
+  }, null, 2)}\n`, 'utf8')
+  fs.writeFileSync(path.join(target, 'plugin.mjs'), 'console.log("commercial fixture ready")\n', 'utf8')
   return target
 }
 
@@ -70,7 +80,11 @@ describe('插件签发', () => {
     const signaturePath = path.join(pluginDir, 'plugin.signature.json')
     const parsed = pluginSignatureSchema.safeParse(JSON.parse(fs.readFileSync(signaturePath, 'utf8')))
     assert.equal(parsed.success, true, `签名文件应当符合契约：${JSON.stringify(parsed.error?.issues)}`)
+    assert.equal(parsed.data?.version, 2)
     assert.equal(parsed.data?.publisher, 'smoke-test')
+    if (parsed.data?.version === 2) {
+      assert.ok(parsed.data.files['plugin.mjs'], 'v2 签名必须覆盖入口文件哈希')
+    }
 
     const loaded = loadPluginDirectory(pluginDir)
     assert.equal(loaded.ok, true, loaded.ok ? '' : `核心拒绝了这个签名：${loaded.message}`)
@@ -80,7 +94,7 @@ describe('插件签发', () => {
     }
   })
 
-  it('清单被改动后原签名失效，重签后恢复', () => {
+  it('清单或代码文件被改动后原签名失效，重签后恢复', () => {
     const pluginDir = freshPluginCopy('remote-backup')
     assert.equal(signPluginDirectory({ pluginDir, keyPath: privateKeyPath }).ok, true)
 
@@ -99,6 +113,15 @@ describe('插件签发', () => {
     assert.equal(resigned.ok, true, resigned.ok ? '' : resigned.message)
     const afterResign = loadPluginDirectory(pluginDir)
     assert.equal(afterResign.ok, true, afterResign.ok ? '' : afterResign.message)
+
+    // 保留原清单，仅篡改代码文件，也必须被拒绝
+    const entryPath = path.join(pluginDir, 'plugin.mjs')
+    fs.appendFileSync(entryPath, '\n// tampered\n', 'utf8')
+    const tamperedCode = loadPluginDirectory(pluginDir)
+    assert.equal(tamperedCode.ok, false, '改了代码文件仍通过验签，说明签名未覆盖文件哈希')
+    if (!tamperedCode.ok) {
+      assert.match(tamperedCode.message, /完整性|签名/)
+    }
   })
 
   it('已有签名时默认拒绝覆盖，--force 才允许', () => {

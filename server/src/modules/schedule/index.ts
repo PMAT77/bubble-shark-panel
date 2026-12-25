@@ -1,3 +1,4 @@
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { ApiErrorResponse, ApiSuccessResponse } from '../../../../shared/contracts/api'
 import type {
@@ -97,7 +98,7 @@ export function registerScheduleModule(app: FastifyInstance) {
     }
     const body = scheduleListRequestSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const tasks = await listScheduleTasks(body.data.instanceId)
     // 数据库快照任务不属于任何实例（哨兵 id），不参与实例范围过滤
@@ -139,7 +140,7 @@ export function registerScheduleModule(app: FastifyInstance) {
       }
       const instance = await getGameInstanceById(instanceId)
       if (!instance) {
-        return businessError('实例不存在', request)
+        return businessError('实例不存在', request, ErrorCode.NOT_FOUND)
       }
     }
 
@@ -170,7 +171,7 @@ export function registerScheduleModule(app: FastifyInstance) {
     }
     const body = scheduleUpdateRequestSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const task = await getScheduleTaskById(body.data.taskId)
     if (!task) {
@@ -215,7 +216,7 @@ export function registerScheduleModule(app: FastifyInstance) {
     }
     const body = scheduleTaskIdRequestSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const target = await getScheduleTaskById(body.data.taskId)
     if (!target) {
@@ -240,7 +241,7 @@ export function registerScheduleModule(app: FastifyInstance) {
     }
     const body = scheduleTaskIdRequestSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const task = await getScheduleTaskById(body.data.taskId)
     if (!task) {

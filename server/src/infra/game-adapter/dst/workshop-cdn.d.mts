@@ -12,5 +12,11 @@ export interface WorkshopContentInput {
   /** Steam SDK objects are confined to the isolated worker. */
   session?: any
 }
-export function createWorkshopSession(options: { cacheRoot: string, httpProxy?: string, noProxy?: string[] }): any
+export function createWorkshopSession(options: {
+  cacheRoot: string
+  httpProxy?: string
+  noProxy?: string[]
+  connectTimeoutMs?: number
+  createClient?: (options: Record<string, unknown>) => any
+}): any
 export function downloadWorkshopContent(input: WorkshopContentInput): Promise<WorkshopContentResult[]>

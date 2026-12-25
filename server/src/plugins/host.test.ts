@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { PLUGIN_HOST_API_VERSION } from '../../../shared/contracts/plugin'
 import { closeDatabase, createGameInstance, initDatabase } from '../shared/db/index'
 import { createPluginRuntime } from './host'
 import type { PluginRuntime } from './host'
@@ -25,12 +26,16 @@ import { readPluginAudit, resolvePluginAuditRoot, summarizeAuditParams } from '.
 
 const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bsp-plugin-host-'))
 const pluginsRoot = path.join(workDir, 'plugins')
+const pluginLogsRoot = path.join(workDir, 'plugin-logs')
+const pluginDataRoot = path.join(workDir, 'plugin-data')
 const auditRoot = path.join(workDir, 'plugin-audit')
 const dbFilePath = path.join(workDir, 'bubblesharkpanel.sqlite')
 const migrationsFolder = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../drizzle')
 
 process.env.DB_PATH = dbFilePath
 process.env.BSP_PLUGINS_ROOT = pluginsRoot
+process.env.BSP_PLUGIN_DATA_ROOT = pluginDataRoot
+process.env.BSP_PLUGIN_LOGS_ROOT = pluginLogsRoot
 process.env.BSP_PLUGIN_AUDIT_ROOT = auditRoot
 
 /**
@@ -303,20 +308,20 @@ describe('plugin runtime', () => {
     assert.equal(loaded.ok, true, loaded.ok ? '' : `示例插件装载失败：${loaded.message}`)
 
     writeEnabledState(['example-audit-reporter'])
-    const exampleRuntime = await createPluginRuntime({ hostApiVersion: 1, onLog: () => {} })
+    const exampleRuntime = await createPluginRuntime({ hostApiVersion: PLUGIN_HOST_API_VERSION, onLog: () => {} })
     exampleRuntime.sync()
 
-    const summaryPath = path.join(target, 'summary.json')
+    const summaryPath = path.join(pluginDataRoot, 'example-audit-reporter', 'summary.json')
     const produced = await waitFor(() => fs.existsSync(summaryPath), 10000)
     assert.equal(
       produced,
       true,
-      `示例插件应当产出 summary.json；日志：${fs.existsSync(path.join(target, 'plugin.log')) ? fs.readFileSync(path.join(target, 'plugin.log'), 'utf8').slice(0, 300) : '(无)'}`,
+      `示例插件应当产出 summary.json；日志：${readPluginLog('example-audit-reporter')}`,
     )
 
     const summary = JSON.parse(fs.readFileSync(summaryPath, 'utf8'))
     assert.equal(summary.instanceCount, 1)
-    assert.equal(summary.hostApiVersion, '1')
+    assert.equal(summary.hostApiVersion, String(PLUGIN_HOST_API_VERSION))
     // 它顺带调用了 /capabilities/audit，说明审计接口对插件可用
     assert.equal(summary.auditStatus, 200)
     assert.ok(Array.isArray(summary.recentCalls) && summary.recentCalls.length > 0)
@@ -329,9 +334,9 @@ describe('plugin runtime', () => {
   })
 })
 
-function readPluginLog(directory: string): string {
+function readPluginLog(pluginIdOrDir: string): string {
   try {
-    return fs.readFileSync(path.join(pluginsRoot, directory, 'plugin.log'), 'utf8').slice(0, 400)
+    return fs.readFileSync(path.join(pluginLogsRoot, `${pluginIdOrDir}.log`), 'utf8').slice(0, 400)
   }
   catch {
     return '(无日志)'

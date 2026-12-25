@@ -31,6 +31,8 @@ docs/*
 !docs/install-nas.md
 !docs/install-windows.md
 !docs/reference.md
+!docs/plugin-development.md
+!docs/mcp-guide.md
 !docs/MEMORY.md
 !docs/GLOSSARY.md
 !docs/migrate-from-other-panel.md

@@ -2,7 +2,7 @@
 
 安装器参数与面板环境变量速查。安装时使用[安装器参数](#安装器参数)与[安装选项](#安装选项)；装完后修改 `/opt/bubblesharkpanel/panel.env` 调整面板行为（Native 执行 `sudo bsp restart` 生效，Docker 执行 `sudo bsp start` 使新环境变量生效）。
 
-跳转：[安装器参数](#安装器参数) · [安装选项](#安装选项) · [访问与地址](#访问与地址) · [账号与安全](#账号与安全) · [镜像与更新](#镜像与更新) · [内存与资源](#内存与资源) · [存储与备份](#存储与备份) · [网络与下载](#网络与下载) · [Steam 与 Mod 市场](#steam-与-mod-市场)
+跳转：[安装器参数](#安装器参数) · [安装选项](#安装选项) · [访问与地址](#访问与地址) · [账号与安全](#账号与安全) · [镜像与更新](#镜像与更新) · [内存与资源](#内存与资源) · [存储与备份](#存储与备份) · [插件与 MCP](#插件与-mcp) · [网络与下载](#网络与下载) · [Steam 与 Mod 市场](#steam-与-mod-市场)
 
 ## 安装器参数
 
@@ -133,6 +133,21 @@
 | `BSP_NETWORK_PROFILE` | `auto` | 设为 `cn` 时 SteamCMD 默认最大安装重试次数自动提高至 `8` |
 | `SERVER_HOST` | `::`（`embedded`） | `embedded` 模式下默认开启双栈监听，宿主不支持 IPv6 时自动回退 `0.0.0.0` |
 | `PUID` / `PGID` | 留空（`root`） | 容器启动入口按此 UID/GID 对齐 `/data/panel`、`/data/logs`、`steamcmd` 权限并 `setpriv` 降权 |
+
+## 插件与 MCP
+
+插件体系与内置 MCP 服务共用面板数据目录与端口，无需额外中心商城或中转服务。开发与接入步骤见 [插件开发指南](plugin-development.md) 与 [MCP 接入指南](mcp-guide.md)。
+
+| 变量 | 默认 | 用途 |
+| --- | --- | --- |
+| `BSP_PLUGINS_ROOT` | `<数据目录>/plugins` | 已安装插件代码目录 |
+| `BSP_PLUGIN_DATA_ROOT` | `<数据目录>/plugin-data` | 插件独立数据目录（存放 `config.json`、`kv.json` 与运行产物，覆盖升级保留） |
+| `BSP_PLUGIN_LOGS_ROOT` | `<数据目录>/plugin-logs` | 插件运行日志目录（单文件超 5 MiB 启动前轮转） |
+| `BSP_PLUGIN_IMPORT_ROOT` | `<数据目录>/plugin-import` | 插件包导入预检暂存目录（与存档导入隔离，1 小时后自动清理） |
+| `BSP_PLUGIN_IMPORT_MAX_BYTES` | `67108864`（64 MiB） | 单个插件压缩包上传与直链拉取大小上限 |
+| `BSP_PLUGIN_PUBLIC_KEY` | 回落 `BSP_LICENSE_PUBLIC_KEY` | 商业插件 v2 签名验签 Ed25519 公钥（支持逗号或换行分隔多公钥轮换） |
+| `BSP_LICENSE_PUBLIC_KEY` | 内置公钥 | 商业授权文件 Ed25519 公钥 |
+| `BSP_LICENSE_FILE` | `<数据目录>/license.json` | 商业授权文件路径 |
 
 ## 网络与下载
 

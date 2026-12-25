@@ -4,6 +4,7 @@ import type {
   ChangeDesktopDataRootInput,
   DesktopPreferencesPatch,
   DesktopReleaseNotesOpenReason,
+  DesktopUpdateStatus,
 } from '@shared/contracts/desktop-ipc'
 
 const meta = (ipcRenderer.sendSync('bsp-desktop:get-meta-sync') as { version: string, isPortable: boolean } | null)
@@ -24,10 +25,25 @@ const desktopBridge: BspDesktopBridge = {
   checkFirewallStatus: (installPaths: string[]) => ipcRenderer.invoke('bsp-desktop:check-firewall', installPaths),
   configureFirewallWithUac: (installPaths: string[]) => ipcRenderer.invoke('bsp-desktop:configure-firewall', installPaths),
   restartBackend: () => ipcRenderer.invoke('bsp-desktop:restart-backend'),
+  getUpdateStatus: () => ipcRenderer.invoke('bsp-desktop:get-update-status'),
   checkAppUpdate: () => ipcRenderer.invoke('bsp-desktop:check-update'),
+  downloadAppUpdate: () => ipcRenderer.invoke('bsp-desktop:download-update'),
+  cancelAppUpdateDownload: () => ipcRenderer.invoke('bsp-desktop:cancel-update-download'),
+  quitAndInstallUpdate: () => ipcRenderer.invoke('bsp-desktop:quit-and-install-update'),
   downloadAndInstallUpdate: () => ipcRenderer.invoke('bsp-desktop:install-update'),
+  onUpdateStatusChange: (listener: (status: DesktopUpdateStatus) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, status: DesktopUpdateStatus) => {
+      listener(status)
+    }
+    ipcRenderer.on('bsp-desktop:update-status', handler)
+    return () => {
+      ipcRenderer.removeListener('bsp-desktop:update-status', handler)
+    }
+  },
   getDesktopPreferences: () => ipcRenderer.invoke('bsp-desktop:get-preferences'),
   updateDesktopPreferences: (patch: DesktopPreferencesPatch) => ipcRenderer.invoke('bsp-desktop:update-preferences', patch),
+  inspectDataRoot: (targetPath: string) => ipcRenderer.invoke('bsp-desktop:inspect-data-root', targetPath),
+  discoverExistingDataRoots: () => ipcRenderer.invoke('bsp-desktop:discover-existing-data-roots'),
   changeDataRoot: (input: ChangeDesktopDataRootInput) => ipcRenderer.invoke('bsp-desktop:change-data-root', input),
   getReleaseNotes: () => ipcRenderer.invoke('bsp-desktop:get-release-notes'),
   markReleaseNotesSeen: (version?: string) => ipcRenderer.invoke('bsp-desktop:mark-release-notes-seen', version),

@@ -34,7 +34,8 @@ import type { DbBackup } from '../../shared/db/index'
 import { loadServerConfig } from '../../shared/config'
 import { sendFileDownload } from '../../shared/http/file-download'
 import { businessError, success } from '../../shared/http/response'
-import { authorizeInstance, requirePermission, resolveAuthorizedContext, resolveInstanceScope } from '../system/auth'
+import { httpStatusForAuthError } from '../../shared/http/v1-response'
+import { authorizeInstance, requirePermission, resolveAuthorizedContext, resolveInstanceScope, verifyAuthorized } from '../system/auth'
 import { DB_BACKUP_INSTANCE_ID, formatTimestampForFile } from '../system/db-snapshot-service'
 import { resolveMigrationsFolder } from '../system/db-restore-service'
 import { verifyPanelDatabaseFile } from '../system/db-snapshot-verify'
@@ -117,17 +118,15 @@ async function authorizeBackupInstance(
  */
 export function registerBackupModule(app: FastifyInstance) {
   const maxUploadBytes = resolveMaxUploadBytes()
-  // 存档导入上传：以原始二进制体接收（前端固定 application/octet-stream），流式落盘控制内存占用
+  // 存档导入上传：只透传原始二进制流，必须先鉴权通过后再流式落盘（防止未认证写盘 DoS）
   app.addContentTypeParser('application/octet-stream', (_request, payload, done) => {
-    void receiveUploadToTempFile(payload as Readable, maxUploadBytes).then((received) => {
-      done(null, received)
-    })
+    done(null, payload)
   })
 
   app.post('/app/instance/backup/create', async (request): Promise<ApiSuccessResponse<BackupMutationResult> | ApiErrorResponse> => {
     const body = backupCreateRequestSchema.safeParse(request.body)
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const authorized = await authorizeInstance(request, body.data.instanceId, 'backup:create')
     if (authorized.error) {
@@ -157,7 +156,7 @@ export function registerBackupModule(app: FastifyInstance) {
     }
     const body = backupListRequestSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     /**
      * 面板数据库快照（instanceId 为哨兵值 panel-db）不属于任何实例，有独立的接口与列表，
@@ -182,9 +181,14 @@ export function registerBackupModule(app: FastifyInstance) {
   })
 
   app.post('/app/instance/backup/download', async (request, reply): Promise<void | FastifyReply> => {
+    const authError = await verifyAuthorized(request)
+    if (authError) {
+      reply.status(httpStatusForAuthError(authError)).send(authError)
+      return
+    }
     const body = backupIdRequestSchema.safeParse(request.body)
     if (!body.success) {
-      reply.status(400).send(businessError('请求参数无效', request))
+      reply.status(400).send(businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS))
       return
     }
     const record = await getBackupById(body.data.backupId)
@@ -194,7 +198,7 @@ export function registerBackupModule(app: FastifyInstance) {
     }
     const authorized = await authorizeBackupInstance(request, record.instanceId, 'backup:read')
     if (authorized) {
-      reply.status(403).send(authorized)
+      reply.status(httpStatusForAuthError(authorized)).send(authorized)
       return
     }
     if (!isInsideBackupsRoot(record.filePath)) {
@@ -215,9 +219,13 @@ export function registerBackupModule(app: FastifyInstance) {
   })
 
   app.post('/app/instance/backup/delete', async (request): Promise<ApiSuccessResponse<BackupMutationResult> | ApiErrorResponse> => {
+    const authError = await verifyAuthorized(request)
+    if (authError) {
+      return authError
+    }
     const body = backupIdRequestSchema.safeParse(request.body)
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const record = await getBackupById(body.data.backupId)
     if (!record) {
@@ -242,9 +250,13 @@ export function registerBackupModule(app: FastifyInstance) {
   })
 
   app.post('/app/instance/backup/restore', async (request): Promise<ApiSuccessResponse<BackupRestoreResult> | ApiErrorResponse> => {
+    const authError = await verifyAuthorized(request)
+    if (authError) {
+      return authError
+    }
     const body = backupRestoreRequestSchema.safeParse(request.body)
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const record = await getBackupById(body.data.backupId)
     if (!record) {
@@ -272,13 +284,17 @@ export function registerBackupModule(app: FastifyInstance) {
   })
   /** 接收本地上传的存档压缩包（zip / tar.gz），解压后识别集群候选（只读识别，不导入） */
   app.post('/app/instance/backup/import/upload', { bodyLimit: maxUploadBytes }, async (request, reply): Promise<void> => {
-    // 上传阶段还没有目标实例（先上传识别、再选实例导入），所以只校验权限点
+    const payload = request.body as Readable | undefined
+    // 上传阶段还没有目标实例（先上传识别、再选实例导入），所以只校验权限点；必须先鉴权再落盘
     const auth = await authorize(request, 'backup:import')
     if (auth.error) {
-      reply.status(401).send(auth.error)
+      payload?.resume?.()
+      reply.status(httpStatusForAuthError(auth.error)).send(auth.error)
       return
     }
-    const received = request.body as ReceiveUploadResult | undefined
+    const received: ReceiveUploadResult = payload
+      ? await receiveUploadToTempFile(payload, maxUploadBytes)
+      : { ok: false, error: '存档包上传失败' }
     if (!received?.ok || !received.uploadId || !received.filePath) {
       reply.status(received?.tooLarge === true ? 413 : 400).send(businessError(received?.error ?? '存档包上传失败', request, ErrorCode.BACKUP_IMPORT_UPLOAD_INVALID))
       return
@@ -335,7 +351,7 @@ export function registerBackupModule(app: FastifyInstance) {
   app.post('/app/instance/backup/import', async (request): Promise<ApiSuccessResponse<SaveImportResult> | ApiErrorResponse> => {
     const body = saveImportRequestSchema.safeParse(request.body)
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const authorized = await authorizeInstance(request, body.data.instanceId, 'backup:import')
     if (authorized.error) {
@@ -371,7 +387,7 @@ export function registerBackupModule(app: FastifyInstance) {
   app.post('/app/backup/import/local-directory', async (request): Promise<ApiSuccessResponse<SaveImportResult> | ApiErrorResponse> => {
     const body = localDirectorySaveImportRequestSchema.safeParse(request.body)
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const authorized = await authorizeInstance(request, body.data.instanceId, 'backup:import')
     if (authorized.error) {
@@ -410,13 +426,17 @@ export function registerBackupModule(app: FastifyInstance) {
    * 临时目录，另起一套只会多出一份相似但细节不同的上传实现。
    */
   app.post('/app/system/db/backup/import', { bodyLimit: maxUploadBytes }, async (request, reply): Promise<void> => {
-    // 面板数据库快照是全局资源（不属于任何实例），只需权限点
+    const payload = request.body as Readable | undefined
+    // 面板数据库快照是全局资源（不属于任何实例），只需权限点；必须先鉴权再落盘
     const auth = await authorize(request, 'backup:import')
     if (auth.error) {
-      reply.status(401).send(auth.error)
+      payload?.resume?.()
+      reply.status(httpStatusForAuthError(auth.error)).send(auth.error)
       return
     }
-    const received = request.body as ReceiveUploadResult | undefined
+    const received: ReceiveUploadResult = payload
+      ? await receiveUploadToTempFile(payload, maxUploadBytes)
+      : { ok: false, error: '快照上传失败' }
     if (!received?.ok || !received.filePath) {
       reply.status(received?.tooLarge === true ? 413 : 400).send(businessError(received?.error ?? '快照上传失败', request, ErrorCode.BACKUP_IMPORT_UPLOAD_INVALID))
       return

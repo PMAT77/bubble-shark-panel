@@ -242,6 +242,14 @@ export class WorkspaceManager {
       this.scheduleVisualRefresh('ready-to-show', { forceRelayout: false })
     })
 
+    win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+      if (!isMainFrame || errorCode === -3) return
+      console.error(`[desktop] Shell 页面加载失败 (code=${errorCode}, url=${validatedURL}): ${errorDescription}`)
+      if (!win.isDestroyed() && !win.isVisible()) {
+        win.show()
+      }
+    })
+
     win.webContents.on('render-process-gone', (_event, details) => {
       if (details.reason === 'clean-exit') return
       if (!this.canAutoRecoverRenderer('shell')) {

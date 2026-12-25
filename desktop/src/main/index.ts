@@ -7,6 +7,7 @@ import {
   buildDefaultDataRoot,
   DesktopConfigStore,
   detectLocalDrives,
+  discoverExistingDataRoots,
   validateAsciiDirectoryPath,
 } from './config-store'
 import { checkDstFirewallStatus, configureDstFirewallWithUac } from './firewall'
@@ -17,14 +18,19 @@ import { DesktopTrayController } from './tray'
 import type {
   ChangeDesktopDataRootInput,
   ChangeDesktopDataRootResult,
+  DesktopDataRootInspectResult,
+  DesktopExistingDataRootCandidate,
   DesktopPreferencesPatch,
   DesktopReleaseNotesOpenReason,
   DesktopRunningInstanceInfo,
+  DesktopUpdateInstallResult,
   DesktopUpdateStatus,
 } from '@shared/contracts/desktop-ipc'
+import { validateDesktopDataPathAgainstInstallDir } from '@shared/desktop-path'
 import {
   cleanupEmptyOriginDataRoot,
   copyDataRootContents,
+  inspectExistingDataRoot,
   isOriginDataRootEmptyForCleanup,
   validateDataRootChangeTarget,
 } from './data-root-migration'
@@ -76,7 +82,9 @@ async function bootstrapApplication(): Promise<void> {
   let runningInstances: DesktopRunningInstanceInfo[] = []
   let pendingCertPrompt: PendingCertificatePrompt | null = null
   let isQuitting = false
+  let isHandingOffToInstaller = false
   let isChangingDataRoot = false
+  const appInstallDir = path.dirname(process.execPath)
 
   let workspaceManager: WorkspaceManager
   let trayController: DesktopTrayController
@@ -152,6 +160,27 @@ async function bootstrapApplication(): Promise<void> {
     app.quit()
   }
 
+  const prepareForUpdateInstall = async (targetVersion: string | null): Promise<{ proceed: boolean, error?: string }> => {
+    if (isQuitting) {
+      return { proceed: false, error: '应用正在退出，请稍候' }
+    }
+    const confirmed = await trayController.confirmQuitIfRunning({ mode: 'update', targetVersion })
+    if (!confirmed) {
+      return { proceed: false }
+    }
+    // 交接给 autoUpdater.quitAndInstall：只释放后端/托盘并隐藏窗口，绝不提前调 app.quit()，
+    // 避免主进程先于安装器子进程退出导致升级闪退。
+    isQuitting = true
+    isHandingOffToInstaller = true
+    proxyBridge.stopPolling()
+    workspaceManager.markForceClosing()
+    workspaceManager.getWindow()?.hide()
+    await backendHost.gracefulShutdown(30_000)
+    sleepPrevention.release()
+    trayController.dispose()
+    return { proceed: true }
+  }
+
   updater = new DesktopUpdater({
     isPortable: configStore.isPortable,
     onStatusChange: (status) => {
@@ -159,10 +188,17 @@ async function bootstrapApplication(): Promise<void> {
         status.updateAvailable ? (status.releaseNotes ?? null) : null,
       )
       broadcastShellState()
+      workspaceManager.sendToLocalView('bsp-desktop:update-status', status)
     },
-    onBeforeQuitAndInstall: async () => {
-      await performQuit(true)
+    onBeforeQuitAndInstall: prepareForUpdateInstall,
+    onInstallLaunchFailed: () => {
+      isQuitting = false
+      isHandingOffToInstaller = false
+      trayController.init()
+      workspaceManager.showWindow()
     },
+    resolveProxy: () => proxyBridge.resolveCurrent(),
+    getLogFilePath: () => path.join(configStore.get().dataRoot, 'logs', 'updater.log'),
   })
 
   const openReleaseNotesInLocalView = (reason: DesktopReleaseNotesOpenReason) => {
@@ -210,6 +246,12 @@ async function bootstrapApplication(): Promise<void> {
     }
   })
 
+  app.on('window-all-closed', () => {
+    if (!isHandingOffToInstaller) {
+      app.quit()
+    }
+  })
+
   // 注册本机特权 IPC（仅允许 127.0.0.1:<localPort> 调用）
   ipcMain.on('bsp-desktop:get-meta-sync', (event) => {
     const senderUrl = event.senderFrame?.url || event.sender.getURL()
@@ -249,6 +291,7 @@ async function bootstrapApplication(): Promise<void> {
     }
     const chosen = picked.filePaths[0]!
     const invalid = validateAsciiDirectoryPath(chosen)
+      ?? validateDesktopDataPathAgainstInstallDir(chosen, appInstallDir, { isPortable: configStore.isPortable })
     if (invalid) {
       return { ok: false, error: invalid }
     }
@@ -385,9 +428,29 @@ async function bootstrapApplication(): Promise<void> {
     return backendHost.restart(proxy)
   })
 
+  ipcMain.handle('bsp-desktop:get-update-status', (event): DesktopUpdateStatus => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    return updater.getStatus()
+  })
+
   ipcMain.handle('bsp-desktop:check-update', async (event): Promise<DesktopUpdateStatus> => {
     assertLocalSender(event, workspaceManager.getLocalPort())
     return updater.checkForUpdates()
+  })
+
+  ipcMain.handle('bsp-desktop:download-update', async (event): Promise<DesktopUpdateStatus> => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    return updater.downloadUpdate()
+  })
+
+  ipcMain.handle('bsp-desktop:cancel-update-download', (event): DesktopUpdateStatus => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    return updater.cancelDownload()
+  })
+
+  ipcMain.handle('bsp-desktop:quit-and-install-update', async (event): Promise<DesktopUpdateInstallResult> => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    return updater.quitAndInstall()
   })
 
   ipcMain.handle('bsp-desktop:install-update', async (event) => {
@@ -415,6 +478,24 @@ async function bootstrapApplication(): Promise<void> {
     return next
   })
 
+  ipcMain.handle('bsp-desktop:inspect-data-root', (event, targetPath: string): DesktopDataRootInspectResult => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    return inspectExistingDataRoot(String(targetPath || ''), {
+      appInstallDir,
+      isPortable: configStore.isPortable,
+    })
+  })
+
+  ipcMain.handle('bsp-desktop:discover-existing-data-roots', async (event): Promise<DesktopExistingDataRootCandidate[]> => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    const drives = await detectLocalDrives()
+    return discoverExistingDataRoots(drives, {
+      currentDataRoot: configStore.get().dataRoot,
+      appInstallDir,
+      isPortable: configStore.isPortable,
+    })
+  })
+
   ipcMain.handle('bsp-desktop:change-data-root', async (event, input: ChangeDesktopDataRootInput): Promise<ChangeDesktopDataRootResult> => {
     assertLocalSender(event, workspaceManager.getLocalPort())
     if (isChangingDataRoot) {
@@ -424,27 +505,34 @@ async function bootstrapApplication(): Promise<void> {
       return { ok: false, error: '当前有运行中的世界，请先安全停服后再更改面板数据目录' }
     }
 
+    const mode = input?.mode === 'attach' ? 'attach' : 'migrate'
     const prevConfig = configStore.get()
-    const check = validateDataRootChangeTarget(prevConfig.dataRoot, input?.nextDataRoot ?? '')
+    const check = validateDataRootChangeTarget(prevConfig.dataRoot, input?.nextDataRoot ?? '', {
+      mode,
+      appInstallDir,
+      isPortable: configStore.isPortable,
+    })
     if (!check.ok) {
       return { ok: false, error: check.error }
     }
 
     isChangingDataRoot = true
     const prevPort = workspaceManager.getLocalPort()
-    const canCleanupOld = isOriginDataRootEmptyForCleanup(prevConfig.dataRoot)
+    const canCleanupOld = mode === 'migrate' && isOriginDataRootEmptyForCleanup(prevConfig.dataRoot)
     const proxy = await proxyBridge.resolveCurrent()
 
     try {
       await backendHost.gracefulShutdown(20_000)
 
-      try {
-        copyDataRootContents(prevConfig.dataRoot, check.normalizedTarget)
-      }
-      catch (error) {
-        const msg = error instanceof Error ? error.message : '迁移数据目录文件失败'
-        await backendHost.start(proxy).catch(() => {})
-        return { ok: false, error: msg }
+      if (mode === 'migrate') {
+        try {
+          copyDataRootContents(prevConfig.dataRoot, check.normalizedTarget)
+        }
+        catch (error) {
+          const msg = error instanceof Error ? error.message : '迁移数据目录文件失败'
+          await backendHost.start(proxy).catch(() => {})
+          return { ok: false, error: msg }
+        }
       }
 
       const nextPrefs = configStore.setDataRoot(check.normalizedTarget, {
@@ -460,6 +548,7 @@ async function bootstrapApplication(): Promise<void> {
         broadcastShellState()
         return {
           ok: true,
+          mode,
           preferences: nextPrefs,
           previousDataRoot: prevConfig.dataRoot,
           cleanedPreviousRoot,
@@ -467,7 +556,7 @@ async function bootstrapApplication(): Promise<void> {
         }
       }
       catch (error) {
-        const msg = error instanceof Error ? error.message : '新数据目录下启动本地后端失败'
+        const msg = error instanceof Error ? error.message : (mode === 'attach' ? '关联已有数据目录后启动本地后端失败' : '新数据目录下启动本地后端失败')
         configStore.update({
           dataRoot: prevConfig.dataRoot,
           defaultWorldRoot: prevConfig.defaultWorldRoot,
@@ -540,6 +629,21 @@ async function bootstrapApplication(): Promise<void> {
   ipcMain.handle('bsp-shell:check-update', async (event) => {
     assertShellSender(event, workspaceManager)
     return updater.checkForUpdates()
+  })
+
+  ipcMain.handle('bsp-shell:download-update', async (event) => {
+    assertShellSender(event, workspaceManager)
+    return updater.downloadUpdate()
+  })
+
+  ipcMain.handle('bsp-shell:cancel-update-download', (event) => {
+    assertShellSender(event, workspaceManager)
+    return updater.cancelDownload()
+  })
+
+  ipcMain.handle('bsp-shell:quit-and-install-update', async (event) => {
+    assertShellSender(event, workspaceManager)
+    return updater.quitAndInstall()
   })
 
   ipcMain.handle('bsp-shell:install-update', async (event) => {

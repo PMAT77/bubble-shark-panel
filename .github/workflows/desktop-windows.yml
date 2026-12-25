@@ -76,6 +76,9 @@ jobs:
 
       - name: Build panel frontend and server bundle
         shell: pwsh
+        env:
+          BSP_BUILTIN_LICENSE_PUBLIC_KEY: ${{ vars.BSP_BUILTIN_LICENSE_PUBLIC_KEY }}
+          BSP_BUILTIN_PLUGIN_PUBLIC_KEY: ${{ vars.BSP_BUILTIN_PLUGIN_PUBLIC_KEY }}
         run: |
           if (-not (Test-Path '.env.production')) {
             Copy-Item '.env.production.example' '.env.production'
@@ -109,7 +112,7 @@ jobs:
         shell: pwsh
         run: |
           Set-Location desktop/release
-          $files = Get-ChildItem -File | Where-Object { $_.Name -match '^BubbleSharkPanel-(Setup|Portable)-.+\.(exe|zip)$' -or $_.Name -eq 'latest.yml' } | Sort-Object Name
+          $files = Get-ChildItem -File | Where-Object { $_.Name -match '^BubbleSharkPanel-(Setup|Portable)-.+\.(exe|zip|blockmap)$' -or $_.Name -eq 'latest.yml' } | Sort-Object Name
           $lines = foreach ($f in $files) {
             $hash = (Get-FileHash -Algorithm SHA256 -Path $f.FullName).Hash.ToLowerInvariant()
             "$hash  $($f.Name)"
@@ -122,6 +125,7 @@ jobs:
           name: windows-desktop-release
           path: |
             desktop/release/*.exe
+            desktop/release/*.exe.blockmap
             desktop/release/*.zip
             desktop/release/latest.yml
             desktop/release/SHA256SUMS-windows.txt
@@ -133,6 +137,7 @@ jobs:
           tag_name: ${{ steps.release_target.outputs.tag }}
           files: |
             desktop/release/BubbleSharkPanel-Setup-*-x64.exe
+            desktop/release/BubbleSharkPanel-Setup-*-x64.exe.blockmap
             desktop/release/BubbleSharkPanel-Portable-*-x64.zip
             desktop/release/latest.yml
             desktop/release/SHA256SUMS-windows.txt

@@ -3,11 +3,11 @@ import { ErrorCode } from '../../../../shared/constants/error-code'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import fs from 'node:fs'
 import path from 'node:path'
-import { findUserByToken } from '../db/index'
+import { findActiveApiTokenByRawToken, findUserByToken, isApiTokenRaw } from '../db/index'
 import { loadServerConfig } from '../config'
 import { summarizeAuditParams } from '../http/audit-params'
 import type { AuditParamSummary } from '../http/audit-params'
-import { normalizeRequestToken } from '../http/token'
+import { resolveHeaderToken } from '../http/token'
 
 /**
  * 用户操作审计：谁在什么时候对面板做了什么。
@@ -58,6 +58,7 @@ const READ_ONLY_POST_PATHS = new Set([
   '/app/ai/diagnose/local',
   '/app/ai/chat/stream',
   '/app/ai/providers/models',
+  '/mcp',
 ])
 /** 登录类接口请求时尚无 token，成功响应体里的 data.account 来自服务端校验结果，可用于回填操作者 */
 const LOGIN_ACCOUNT_BACKFILL_PATHS = new Set([
@@ -155,6 +156,9 @@ export function shouldAuditRequest(method: string, url: string): boolean {
     return false
   }
   const routePath = extractAuditPath(url)
+  if (routePath === '/mcp') {
+    return false
+  }
   if (IGNORED_PATH_PREFIXES.some(prefix => routePath.startsWith(prefix))) {
     return false
   }
@@ -278,11 +282,17 @@ export function readOperationAudit(options: { account?: string, limit?: number }
 
 /** 从请求解析操作者：审计的价值在于「谁做的」，拿不到账号就如实记 null */
 async function resolveOperator(request: FastifyRequest): Promise<AuditOperator> {
-  const token = normalizeRequestToken(request.headers.token)
+  const token = resolveHeaderToken(request.headers)
   if (!token) {
     return { account: null, userId: null }
   }
   try {
+    if (isApiTokenRaw(token)) {
+      const hit = await findActiveApiTokenByRawToken(token)
+      return hit
+        ? { account: `${hit.user.account} [PAT:${hit.token.name}]`, userId: hit.user.id }
+        : { account: null, userId: null }
+    }
     const user = await findUserByToken(token)
     return user ? { account: user.account, userId: user.id } : { account: null, userId: null }
   }

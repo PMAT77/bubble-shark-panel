@@ -89,7 +89,7 @@ export function registerAiModule(app: FastifyInstance) {
     const authError = await requirePermission(request, 'settings:write')
     if (authError) return authError
     const parsed = deleteAiModelProfileSchema.safeParse(request.body ?? {})
-    if (!parsed.success) return businessError('请求参数无效', request)
+    if (!parsed.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     const deleted = await deleteAiModelProfile(parsed.data.id)
     if (!deleted) return businessError('模型档案不存在', request)
     return success({ isSuccess: true }, request)
@@ -99,7 +99,7 @@ export function registerAiModule(app: FastifyInstance) {
     const authError = await requirePermission(request, 'settings:write')
     if (authError) return authError
     const parsed = testAiModelProfileSchema.safeParse(request.body ?? {})
-    if (!parsed.success) return businessError('请求参数无效', request)
+    if (!parsed.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
 
     const existing = parsed.data.id ? await getAiModelProfileById(parsed.data.id) : null
     const protocol = parsed.data.protocol ?? existing?.protocol ?? 'openai-compatible'
@@ -125,7 +125,7 @@ export function registerAiModule(app: FastifyInstance) {
     const authError = await requirePermission(request, 'settings:write')
     if (authError) return authError
     const parsed = fetchAiProviderModelsSchema.safeParse(request.body ?? {})
-    if (!parsed.success) return businessError('请求参数无效', request)
+    if (!parsed.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
 
     const existing = parsed.data.id ? await getAiModelProfileById(parsed.data.id) : null
     const protocol = parsed.data.protocol ?? existing?.protocol ?? 'openai-compatible'
@@ -181,7 +181,7 @@ export function registerAiModule(app: FastifyInstance) {
     const authError = await requirePermission(request, 'settings:write')
     if (authError) return authError
     const parsed = testAiSearchConfigSchema.safeParse(request.body ?? {})
-    if (!parsed.success) return businessError('请求参数无效', request)
+    if (!parsed.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     const existing = await getAiSearchConfigRaw()
     const result = await testAiWebSearchConfig(parsed.data.query, {
       provider: parsed.data.provider,
@@ -215,7 +215,7 @@ export function registerAiModule(app: FastifyInstance) {
   // ── 本地离线规则诊断 ────────────────────────────────────────────────
   app.post('/app/ai/diagnose/local', async (request) => {
     const parsed = aiDiagnoseLocalRequestSchema.safeParse(request.body ?? {})
-    if (!parsed.success) return businessError('请求参数无效', request)
+    if (!parsed.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     const authorized = await authorizeInstance(request, parsed.data.instanceId, 'ai:diagnose')
     if (authorized.error || !authorized.context) {
       return authorized.error ?? businessError('无权限执行 AI 诊断', request)
@@ -226,7 +226,7 @@ export function registerAiModule(app: FastifyInstance) {
     }
     try {
       const ctx = await collectAiDiagnosisContext(parsed.data.instanceId, parsed.data.contextOptions)
-      if (!ctx) return businessError('实例不存在', request)
+      if (!ctx) return businessError('实例不存在', request, ErrorCode.NOT_FOUND)
       const report = runLocalRulesDiagnosis(ctx, parsed.data.message)
       return success({ report }, request)
     }
@@ -238,7 +238,7 @@ export function registerAiModule(app: FastifyInstance) {
   // ── 诊断会话 CRUD（严格按 userId + instanceId 隔离）─────────────────────
   app.get('/app/ai/sessions', async (request) => {
     const parsed = aiSessionsQuerySchema.safeParse(request.query ?? {})
-    if (!parsed.success) return businessError('请求参数无效', request)
+    if (!parsed.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     const authorized = await authorizeInstance(request, parsed.data.instanceId, 'ai:diagnose')
     if (authorized.error || !authorized.context) {
       return authorized.error ?? businessError('无权限访问诊断会话', request)
@@ -249,7 +249,7 @@ export function registerAiModule(app: FastifyInstance) {
 
   app.get('/app/ai/sessions/messages', async (request) => {
     const parsed = aiSessionMessagesQuerySchema.safeParse(request.query ?? {})
-    if (!parsed.success) return businessError('请求参数无效', request)
+    if (!parsed.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     const authorized = await authorizeInstance(request, parsed.data.instanceId, 'ai:diagnose')
     if (authorized.error || !authorized.context) {
       return authorized.error ?? businessError('无权限访问诊断会话', request)
@@ -264,7 +264,7 @@ export function registerAiModule(app: FastifyInstance) {
 
   app.post('/app/ai/sessions/delete', async (request) => {
     const parsed = aiDeleteSessionSchema.safeParse(request.body ?? {})
-    if (!parsed.success) return businessError('请求参数无效', request)
+    if (!parsed.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     const authorized = await authorizeInstance(request, parsed.data.instanceId, 'ai:diagnose')
     if (authorized.error || !authorized.context) {
       return authorized.error ?? businessError('无权限删除诊断会话', request)
@@ -322,7 +322,7 @@ export function registerAiModule(app: FastifyInstance) {
     try {
       const inst = await getGameInstanceById(instanceId)
       if (!inst) {
-        return businessError('实例不存在', request)
+        return businessError('实例不存在', request, ErrorCode.NOT_FOUND)
       }
 
       let sessionId = parsed.data.sessionId
@@ -358,7 +358,7 @@ export function registerAiModule(app: FastifyInstance) {
         ? await collectAiDiagnosisContext(instanceId, contextOptions)
         : null
       if ((!profile || llmIntent !== 'chat') && !ctx) {
-        return businessError('实例不存在', request)
+        return businessError('实例不存在', request, ErrorCode.NOT_FOUND)
       }
 
       const userMessageRecord = await appendAiChatMessage({

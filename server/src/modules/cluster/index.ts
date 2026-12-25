@@ -1,3 +1,4 @@
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import { withInstanceContentOperation } from '../../shared/instance-content/operation'
 import { withDstPortOperation } from '../../shared/instance/dst-port-operation'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
@@ -45,7 +46,7 @@ export function registerClusterModule(app: FastifyInstance) {
   app.get('/app/instance/cluster', async (request): Promise<ApiSuccessResponse<ClusterConfigDto> | ApiErrorResponse> => {
     const query = clusterInstanceQuerySchema.safeParse(request.query ?? {})
     if (!query.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = query.data.instanceId
     // 权限点 + 实例授权：只要 room:read 的账号只能读，且只能读被授权的那几个实例
@@ -70,7 +71,7 @@ export function registerClusterModule(app: FastifyInstance) {
   app.get('/app/instance/cluster/online-players', async (request): Promise<ApiSuccessResponse<ClusterOnlinePlayersDto> | ApiErrorResponse> => {
     const query = clusterInstanceQuerySchema.safeParse(request.query ?? {})
     if (!query.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = query.data.instanceId
     // 在线玩家属于玩家视图，读名单与在线状态用 player:read；踢人与封禁另有更细的权限点
@@ -117,7 +118,7 @@ export function registerClusterModule(app: FastifyInstance) {
   app.put('/app/instance/cluster', async (request): Promise<ApiSuccessResponse<ClusterSaveResult> | ApiErrorResponse> => {
     const body = clusterSavePayloadSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const payload: ClusterSavePayload = body.data
     const instanceId = payload.instanceId

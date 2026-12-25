@@ -61,7 +61,7 @@ const ANONYMOUS_ROUTES = new Map([
   ['/app/instance/console/stream', '票据制：鉴权在 stream-ticket 签发时完成'],
 ])
 
-const ROUTE_RE = /app\.(get|post|put|delete)\(\s*'([^']+)'/
+const ROUTE_RE = /app\.(get|post|put|patch|delete)\(\s*'([^']+)'/
 const FILE_SKIP_RE = /\.test\.ts$/
 const FUNCTION_RE = /(?:async\s+)?function\s+([A-Za-z0-9_$]+)\s*\(/g
 

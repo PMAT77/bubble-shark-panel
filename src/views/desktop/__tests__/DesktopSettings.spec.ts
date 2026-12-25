@@ -12,6 +12,11 @@ const {
   pickAsciiDirectoryMock,
   openPathInExplorerMock,
   changeDataRootMock,
+  inspectDataRootMock,
+  downloadAppUpdateMock,
+  cancelAppUpdateDownloadMock,
+  quitAndInstallUpdateMock,
+  getUpdateStatusMock,
   messageWarningMock,
 } = vi.hoisted(() => ({
   getDesktopNetworkMock: vi.fn(),
@@ -22,8 +27,15 @@ const {
   pickAsciiDirectoryMock: vi.fn(),
   openPathInExplorerMock: vi.fn(),
   changeDataRootMock: vi.fn(),
+  inspectDataRootMock: vi.fn(),
+  downloadAppUpdateMock: vi.fn(),
+  cancelAppUpdateDownloadMock: vi.fn(),
+  quitAndInstallUpdateMock: vi.fn(),
+  getUpdateStatusMock: vi.fn(),
   messageWarningMock: vi.fn(),
 }))
+
+let updateStatusListener: ((status: any) => void) | null = null
 
 let grantedPermissions = new Set<string>([
   'settings:read',
@@ -31,6 +43,8 @@ let grantedPermissions = new Set<string>([
   'instance:read',
   'member:read',
   'role:read',
+  'plugin:read',
+  'plugin:manage',
 ])
 
 vi.mock('@/composables/app/auth', () => ({
@@ -39,10 +53,41 @@ vi.mock('@/composables/app/auth', () => ({
   }),
 }))
 
+vi.mock('@/api/modules/mcp', () => ({
+  default: {
+    getMcpInfo: vi.fn().mockResolvedValue({
+      data: {
+        endpointPath: '/mcp',
+        protocolVersion: '2025-03-26',
+        readonlyTools: [],
+        safeOpsTools: [],
+        forbiddenActions: [],
+      },
+    }),
+    listTokens: vi.fn().mockResolvedValue({ data: { tokens: [] } }),
+    createToken: vi.fn(),
+    revokeToken: vi.fn(),
+  },
+}))
+
+vi.mock('@/api/modules/plugin', () => ({
+  default: {
+    listPlugins: vi.fn().mockResolvedValue({
+      data: {
+        hostApiVersion: 2,
+        pluginsRoot: 'D:\\BubbleSharkData\\plugins',
+        items: [],
+        storeNotice: '这里只列官方插件。',
+      },
+    }),
+  },
+}))
+
 vi.mock('@/api/modules/system', () => ({
   default: {
     getDesktopNetworkSettings: getDesktopNetworkMock,
     saveDesktopNetworkSettings: saveDesktopNetworkMock,
+    getPluginAudit: vi.fn().mockResolvedValue({ data: { auditRoot: 'D:\\audit', records: [] } }),
   },
 }))
 
@@ -100,6 +145,8 @@ describe('DesktopSettings.vue', () => {
       'instance:read',
       'member:read',
       'role:read',
+      'plugin:read',
+      'plugin:manage',
     ])
 
     getInstanceListMock.mockResolvedValue({ data: [] })
@@ -160,10 +207,49 @@ describe('DesktopSettings.vue', () => {
       checkFirewallStatus: vi.fn().mockResolvedValue({ allowed: true, missingPaths: [] }),
       configureFirewallWithUac: vi.fn(),
       restartBackend: vi.fn(),
+      getUpdateStatus: getUpdateStatusMock.mockResolvedValue({
+        supported: true,
+        isPortable: false,
+        stage: 'idle',
+        checking: false,
+        downloading: false,
+        updateAvailable: false,
+        downloaded: false,
+        currentVersion: '1.1.0',
+        latestVersion: null,
+        releaseUrl: 'https://github.com/PMAT77/bubble-shark-panel/releases/latest',
+        progressPercent: null,
+        transferredBytes: null,
+        totalBytes: null,
+        bytesPerSecond: null,
+        downloadedFile: null,
+        error: null,
+      }),
       checkAppUpdate: vi.fn(),
+      downloadAppUpdate: downloadAppUpdateMock,
+      cancelAppUpdateDownload: cancelAppUpdateDownloadMock,
+      quitAndInstallUpdate: quitAndInstallUpdateMock,
       downloadAndInstallUpdate: vi.fn(),
+      onUpdateStatusChange: vi.fn((listener) => {
+        updateStatusListener = listener
+        return () => {
+          updateStatusListener = null
+        }
+      }),
       getDesktopPreferences: getDesktopPreferencesMock,
       updateDesktopPreferences: updateDesktopPreferencesMock,
+      inspectDataRoot: inspectDataRootMock.mockResolvedValue({
+        ok: true,
+        normalizedPath: 'G:\\BubbleSharkData',
+        exists: true,
+        isEmpty: true,
+        hasDatabase: false,
+        instanceCount: 0,
+        instanceNames: [],
+        backupCount: 0,
+        updatedAt: null,
+      }),
+      discoverExistingDataRoots: vi.fn().mockResolvedValue([]),
       changeDataRoot: changeDataRootMock,
       getReleaseNotes: vi.fn().mockResolvedValue({
         currentVersion: '1.1.0',
@@ -281,7 +367,7 @@ describe('DesktopSettings.vue', () => {
       minimizeToTray: true,
       followSystemProxy: true,
     })
-    const migrateBtn = wrapper.findAll('button').find(b => b.text().includes('迁移数据目录'))
+    const migrateBtn = wrapper.findAll('button').find(b => b.text().includes('更改 / 迁移目录'))
     expect(migrateBtn).toBeDefined()
     await migrateBtn!.trigger('click')
     await flushPromises()
@@ -294,8 +380,162 @@ describe('DesktopSettings.vue', () => {
 
     expect(changeDataRootMock).toHaveBeenCalledWith(expect.objectContaining({
       nextDataRoot: 'G:\\BubbleSharkData',
+      mode: 'migrate',
     }))
     expect(wrapper.text()).toContain('G:\\BubbleSharkData')
+  })
+
+  it('switches modal to attach mode when picking a directory containing an existing panel database', async () => {
+    pickAsciiDirectoryMock.mockResolvedValueOnce({ ok: true, path: 'E:\\OldBubbleSharkData' })
+    inspectDataRootMock.mockResolvedValueOnce({
+      ok: true,
+      normalizedPath: 'E:\\OldBubbleSharkData',
+      exists: true,
+      isEmpty: false,
+      hasDatabase: true,
+      instanceCount: 3,
+      instanceNames: ['w1', 'w2', 'w3'],
+      backupCount: 2,
+      updatedAt: '2026-12-20T08:00:00.000Z',
+    })
+
+    const wrapper = mount(DesktopSettings, {
+      global: {
+        stubs: {
+          FaIcon: true,
+          MembersSection: { template: '<div data-testid="members-section-stub" />' },
+          RolesSection: { template: '<div data-testid="roles-section-stub" />' },
+        },
+      },
+    })
+    await flushPromises()
+
+    const migrateBtn = wrapper.findAll('button').find(b => b.text().includes('更改 / 迁移目录'))
+    await migrateBtn!.trigger('click')
+    await flushPromises()
+
+    expect(document.body.textContent).toContain('确认关联已有面板数据目录')
+    expect(document.body.textContent).toContain('3 个世界目录')
+
+    const confirmAttachBtn = Array.from(document.body.querySelectorAll('button'))
+      .find(btn => btn.textContent?.includes('确认关联并恢复'))
+    expect(confirmAttachBtn).toBeDefined()
+    confirmAttachBtn!.click()
+    await flushPromises()
+
+    expect(changeDataRootMock).toHaveBeenCalledWith(expect.objectContaining({
+      nextDataRoot: 'E:\\OldBubbleSharkData',
+      mode: 'attach',
+    }))
+  })
+
+  it('renders live download progress, cancel button, restart-and-install, and error fallback', async () => {
+    cancelAppUpdateDownloadMock.mockResolvedValue({
+      supported: true,
+      isPortable: false,
+      stage: 'available',
+      checking: false,
+      downloading: false,
+      updateAvailable: true,
+      downloaded: false,
+      currentVersion: '1.1.0',
+      latestVersion: '1.2.0',
+      releaseUrl: 'https://github.com/PMAT77/bubble-shark-panel/releases/tag/v1.2.0',
+      progressPercent: null,
+      transferredBytes: null,
+      totalBytes: null,
+      bytesPerSecond: null,
+      downloadedFile: null,
+      error: null,
+    })
+    quitAndInstallUpdateMock.mockResolvedValue({ ok: true })
+
+    const wrapper = mount(DesktopSettings, {
+      global: {
+        stubs: {
+          FaIcon: true,
+          MembersSection: { template: '<div data-testid="members-section-stub" />' },
+          RolesSection: { template: '<div data-testid="roles-section-stub" />' },
+        },
+      },
+    })
+    await flushPromises()
+
+    updateStatusListener?.({
+      supported: true,
+      isPortable: false,
+      stage: 'downloading',
+      checking: false,
+      downloading: true,
+      updateAvailable: true,
+      downloaded: false,
+      currentVersion: '1.1.0',
+      latestVersion: '1.2.0',
+      releaseUrl: 'https://github.com/PMAT77/bubble-shark-panel/releases/tag/v1.2.0',
+      progressPercent: 62,
+      transferredBytes: 62 * 1024 * 1024,
+      totalBytes: 100 * 1024 * 1024,
+      bytesPerSecond: 2 * 1024 * 1024,
+      downloadedFile: null,
+      error: null,
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('62.0 MB / 100.0 MB')
+    expect(wrapper.text()).toContain('2.0 MB/s')
+    const cancelBtn = wrapper.findAll('button').find(b => b.text().includes('取消下载'))
+    expect(cancelBtn).toBeDefined()
+    await cancelBtn!.trigger('click')
+    expect(cancelAppUpdateDownloadMock).toHaveBeenCalledTimes(1)
+
+    updateStatusListener?.({
+      supported: true,
+      isPortable: false,
+      stage: 'downloaded',
+      checking: false,
+      downloading: false,
+      updateAvailable: true,
+      downloaded: true,
+      currentVersion: '1.1.0',
+      latestVersion: '1.2.0',
+      releaseUrl: 'https://github.com/PMAT77/bubble-shark-panel/releases/tag/v1.2.0',
+      progressPercent: 100,
+      transferredBytes: 100 * 1024 * 1024,
+      totalBytes: 100 * 1024 * 1024,
+      bytesPerSecond: null,
+      downloadedFile: 'C:\\cache\\setup.exe',
+      error: null,
+    })
+    await flushPromises()
+
+    const installBtn = wrapper.findAll('button').find(b => b.text().includes('重启并安装 1.2.0'))
+    expect(installBtn).toBeDefined()
+    await installBtn!.trigger('click')
+    expect(quitAndInstallUpdateMock).toHaveBeenCalledTimes(1)
+
+    updateStatusListener?.({
+      supported: true,
+      isPortable: false,
+      stage: 'error',
+      checking: false,
+      downloading: false,
+      updateAvailable: true,
+      downloaded: false,
+      currentVersion: '1.1.0',
+      latestVersion: '1.2.0',
+      releaseUrl: 'https://github.com/PMAT77/bubble-shark-panel/releases/tag/v1.2.0',
+      progressPercent: null,
+      transferredBytes: null,
+      totalBytes: null,
+      bytesPerSecond: null,
+      downloadedFile: null,
+      error: '下载连接被中断，请重试',
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('下载连接被中断')
+    expect(wrapper.text()).toContain('重试下载')
+    expect(wrapper.text()).toContain('浏览器手动下载')
   })
 
   it('disables dataRoot migration button while an instance is running', async () => {
@@ -314,7 +554,7 @@ describe('DesktopSettings.vue', () => {
     })
     await flushPromises()
 
-    const migrateBtn = wrapper.findAll('button').find(b => b.text().includes('迁移数据目录'))
+    const migrateBtn = wrapper.findAll('button').find(b => b.text().includes('更改 / 迁移目录'))
     expect(migrateBtn).toBeDefined()
     expect(migrateBtn!.attributes('disabled')).toBeDefined()
   })
@@ -343,6 +583,18 @@ describe('DesktopSettings.vue', () => {
 
     expect(wrapper.text()).toContain('本地离线规则诊断')
     expect(wrapper.text()).not.toContain('局域网共享与访问控制')
+
+    const mcpNavBtn = wrapper.findAll('nav button').find(b => b.text().includes('AI 连接 / MCP'))
+    expect(mcpNavBtn).toBeDefined()
+    await mcpNavBtn!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('内置 MCP 服务地址')
+
+    const pluginsNavBtn = wrapper.findAll('nav button').find(b => b.text().includes('插件管理'))
+    expect(pluginsNavBtn).toBeDefined()
+    await pluginsNavBtn!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('导入插件包')
   })
 
   it('highlights password field instead of rendering an error banner on weak or empty LAN password', async () => {

@@ -87,18 +87,24 @@ export class DesktopTrayController {
     }
   }
 
-  async confirmQuitIfRunning(): Promise<boolean> {
+  async confirmQuitIfRunning(options: { mode?: 'quit' | 'update', targetVersion?: string | null } = {}): Promise<boolean> {
     if (this.runningInstances.length === 0) {
       return true
     }
     const win = this.options.getMainWindow()
     const names = this.runningInstances.map(i => `· ${i.instanceName}`).join('\n')
+    const isUpdate = options.mode === 'update'
+    const versionLabel = options.targetVersion ? ` v${options.targetVersion}` : ''
     const result = await dialog.showMessageBox(win ?? undefined as never, {
       type: 'warning',
-      title: '确认退出 BubbleSharkPanel',
-      message: `当前有 ${this.runningInstances.length} 个饥荒世界正在运行`,
-      detail: `${names}\n\n退出前将自动执行游戏存档并安全停机，可能需要几秒钟。`,
-      buttons: ['安全停服并退出', '取消'],
+      title: isUpdate ? '确认安全停服并安装更新' : '确认退出 BubbleSharkPanel',
+      message: isUpdate
+        ? `即将安装更新${versionLabel}，当前有 ${this.runningInstances.length} 个饥荒世界正在运行`
+        : `当前有 ${this.runningInstances.length} 个饥荒世界正在运行`,
+      detail: isUpdate
+        ? `${names}\n\n安装前将自动执行游戏存档并安全停服，完成后静默升级并自动重启新版。`
+        : `${names}\n\n退出前将自动执行游戏存档并安全停机，可能需要几秒钟。`,
+      buttons: [isUpdate ? '安全停服并安装更新' : '安全停服并退出', '取消'],
       defaultId: 1,
       cancelId: 1,
     })

@@ -6,11 +6,14 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import {
   canonicalizeLicensePayload,
+  decodeLicenseInput,
+  encodeLicenseActivationCode,
+  LICENSE_ACTIVATION_CODE_PREFIX,
   licenseFileSchema,
   type LicenseCapability,
   type LicensePayload,
 } from '../../../../shared/contracts/license'
-import { clearLicenseCache, readLicenseState, resolveLicenseFilePath } from './index'
+import { clearLicenseCache, readLicenseState, resolveLicenseFilePath, writeLicenseFileAtomically } from './index'
 import { communityLicenseState, inspectLicenseFile } from './verify'
 
 /**
@@ -256,5 +259,56 @@ describe('readLicenseState', () => {
 describe('communityLicenseState', () => {
   it('默认文案强调「与是否购买无关」', () => {
     assert.match(communityLicenseState().message, /与是否购买无关/)
+  })
+})
+
+describe('activation code & atomic write', () => {
+  it('激活码编码与解析支持单行、含换行与原始 JSON', () => {
+    const payload = buildPayload({ customer: '星河社区', capabilities: ['remote-backup', 'audit-log'] })
+    const file = { payload, signature: signPayload(payload) }
+    const code = encodeLicenseActivationCode(file)
+    assert.ok(code.startsWith(LICENSE_ACTIVATION_CODE_PREFIX))
+
+    const decodedSingle = decodeLicenseInput(code)
+    assert.equal(decodedSingle.ok, true)
+    if (decodedSingle.ok) {
+      assert.equal(decodedSingle.format, 'activation-code')
+      assert.deepEqual(decodedSingle.file, file)
+    }
+
+    const wrappedCode = `${code.slice(0, 24)}\n  ${code.slice(24, 60)}\r\n${code.slice(60)}`
+    const decodedWrapped = decodeLicenseInput(wrappedCode)
+    assert.equal(decodedWrapped.ok, true)
+
+    const decodedJson = decodeLicenseInput(JSON.stringify(file))
+    assert.equal(decodedJson.ok, true)
+    if (decodedJson.ok) {
+      assert.equal(decodedJson.format, 'json')
+      assert.deepEqual(decodedJson.file, file)
+    }
+  })
+
+  it('非法激活码与损坏 JSON 被明确拒绝', () => {
+    assert.equal(decodeLicenseInput('').ok, false)
+    assert.equal(decodeLicenseInput('bsp_lic_!!!').ok, false)
+    assert.equal(decodeLicenseInput('{ not json').ok, false)
+    assert.equal(decodeLicenseInput('{"foo":"bar"}').ok, false)
+  })
+
+  it('writeLicenseFileAtomically 先验签再写盘，失败时不覆盖现有有效许可', () => {
+    const validPayload = buildPayload({ customer: '老客户', capabilities: ['audit-log'] })
+    const validFile = { payload: validPayload, signature: signPayload(validPayload) }
+    const first = writeLicenseFileAtomically(validFile)
+    assert.equal(first.ok, true)
+    assert.equal(readLicenseState().customer, '老客户')
+
+    const tamperedFile = {
+      payload: { ...validPayload, customer: '伪造客户', capabilities: ['remote-backup'] as LicenseCapability[] },
+      signature: validFile.signature,
+    }
+    const rejected = writeLicenseFileAtomically(tamperedFile)
+    assert.equal(rejected.ok, false)
+    assert.equal(readLicenseState().customer, '老客户')
+    assert.deepEqual(readLicenseState().capabilities, ['audit-log'])
   })
 })

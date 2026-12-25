@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { afterEach, it } from 'node:test'
-import { cancelDstWorkshopDownloads, runWorkshopDownload, setWorkshopCacheRootForTest, setWorkshopDownloadWorkerForTest } from './workshop-download'
+import { cancelDstWorkshopDownloads, runWorkshopDownload, setWorkshopCacheRootForTest, setWorkshopDownloadWorkerForTest, setWorkshopWorkerFactoryForTest } from './workshop-download'
 import { withSteamcmdAppUpdateLock } from '../../container/steamcmd-app-update-queue'
 import { withInstallPathLock } from '../../../shared/instance-content/install-lock'
 import { ContentTransaction } from '../../backup/content-transaction'
@@ -12,6 +12,7 @@ import { resolveDstUgcModDir } from './ugc-mod-install'
 
 const directories: string[] = []
 afterEach(() => {
+  setWorkshopWorkerFactoryForTest()
   setWorkshopDownloadWorkerForTest()
   setWorkshopCacheRootForTest()
   for (const dir of directories.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
@@ -88,4 +89,117 @@ it('cancels a mod waiting for its installation directory without replacing the o
   assert.equal(fs.readFileSync(path.join(canonical, 'modinfo.lua'), 'utf8'), 'name="old"')
   release()
   await hold
+})
+
+it('reuses worker when proxy is unchanged and retires old worker cleanly when proxy changes', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bsp-cdn-proxy-'))
+  directories.push(root)
+  const cacheRoot = path.join(root, 'cache')
+  setWorkshopCacheRootForTest(cacheRoot)
+
+  const prevProxyEnv = {
+    BSP_STEAM_HTTPS_PROXY: process.env.BSP_STEAM_HTTPS_PROXY,
+    BSP_STEAM_HTTP_PROXY: process.env.BSP_STEAM_HTTP_PROXY,
+    BSP_STEAM_NO_PROXY: process.env.BSP_STEAM_NO_PROXY,
+  }
+  t.after(() => {
+    for (const [key, value] of Object.entries(prevProxyEnv)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
+
+  type FakeWorkerRecord = {
+    httpProxy?: string
+    closed: boolean
+    closeCalls: number
+    pruneCalls: number
+    released: number
+  }
+  const created: FakeWorkerRecord[] = []
+  setWorkshopWorkerFactoryForTest((config) => {
+    const rec: FakeWorkerRecord = {
+      httpProxy: config.httpProxy,
+      closed: false,
+      closeCalls: 0,
+      pruneCalls: 0,
+      released: 0,
+    }
+    created.push(rec)
+    return {
+      get closed() { return rec.closed },
+      acquire(input: { workshopId: string }) {
+        const sourceDir = path.join(cacheRoot, input.workshopId, '101', 'content')
+        fs.mkdirSync(sourceDir, { recursive: true })
+        fs.writeFileSync(path.join(sourceDir, 'modinfo.lua'), 'name="ok"')
+        return {
+          result: Promise.resolve({
+            workshopId: input.workshopId,
+            ok: true,
+            sourceDir,
+            manifestId: '101',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          }),
+          release() { rec.released++ },
+        }
+      },
+      prune() { rec.pruneCalls++ },
+      async close() { rec.closed = true; rec.closeCalls++ },
+    } as any
+  })
+
+  process.env.BSP_STEAM_HTTPS_PROXY = 'http://127.0.0.1:7890'
+  delete process.env.BSP_STEAM_HTTP_PROXY
+  process.env.BSP_STEAM_NO_PROXY = 'localhost,127.0.0.1'
+
+  const baseInput = { instanceId: 'proxy-test', hostInstallPath: root, workshopIds: ['200'] }
+  assert.equal((await runWorkshopDownload(baseInput)).ok, true)
+  assert.equal((await runWorkshopDownload(baseInput)).ok, true)
+  assert.equal(created.length, 1)
+  assert.equal(created[0]!.httpProxy, 'http://127.0.0.1:7890/')
+  assert.equal(created[0]!.pruneCalls, 2)
+
+  // 空闲状态下切换代理：旧 worker 立即关闭，新 worker 以新代理创建
+  process.env.BSP_STEAM_HTTPS_PROXY = 'http://127.0.0.1:7891'
+  assert.equal((await runWorkshopDownload(baseInput)).ok, true)
+  assert.equal(created.length, 2)
+  assert.equal(created[0]!.closed, true)
+  assert.equal(created[0]!.closeCalls, 1)
+  assert.equal(created[1]!.httpProxy, 'http://127.0.0.1:7891/')
+
+  // 活跃租约未释放时切换代理：不强杀旧 worker，也不提前对新 worker 触发 prune()
+  let releaseLock!: () => void
+  let locked!: () => void
+  const lockReady = new Promise<void>(resolve => { locked = resolve })
+  const hold = withInstallPathLock(root, async () => {
+    locked()
+    await new Promise<void>(resolve => { releaseLock = resolve })
+  })
+  await lockReady
+
+  let firstTask!: ReturnType<typeof runWorkshopDownload>
+  const waiting = new Promise<void>(resolve => {
+    firstTask = runWorkshopDownload({
+      ...baseInput,
+      onProgress: event => { if (event.phase === 'waiting_install') resolve() },
+    })
+  })
+  await waiting
+
+  process.env.BSP_STEAM_HTTPS_PROXY = 'http://127.0.0.1:7892'
+  const secondRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bsp-cdn-proxy-2-'))
+  directories.push(secondRoot)
+  assert.equal((await runWorkshopDownload({ instanceId: 'proxy-test-2', hostInstallPath: secondRoot, workshopIds: ['201'] })).ok, true)
+
+  assert.equal(created.length, 3)
+  assert.equal(created[1]!.closed, false)
+  assert.equal(created[2]!.httpProxy, 'http://127.0.0.1:7892/')
+  assert.equal(created[2]!.pruneCalls, 0)
+
+  releaseLock()
+  await hold
+  assert.equal((await firstTask).ok, true)
+  assert.equal(created[1]!.closed, true)
+  assert.equal(created[1]!.closeCalls, 1)
+  assert.equal(created[2]!.pruneCalls, 1)
 })

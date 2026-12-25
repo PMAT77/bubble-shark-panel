@@ -28,8 +28,10 @@ import {
   isInstanceContainerRunning,
   sendInstanceContainerCommand,
 } from '../instance/container-lifecycle'
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import { sendFileDownload } from '../../shared/http/file-download'
 import { businessError, success } from '../../shared/http/response'
+import { httpStatusForAuthError } from '../../shared/http/v1-response'
 import { authorizeInstance } from '../system/auth'
 import { consoleStreamTicketStore } from './stream-ticket'
 import { createConsoleStreamSession } from './stream-session'
@@ -50,7 +52,7 @@ async function resolveLocalInstance(
   }
   const instance = await getGameInstanceById(instanceId)
   if (!instance) {
-    return { ok: false, error: businessError('实例不存在', request) }
+    return { ok: false, error: businessError('实例不存在', request, ErrorCode.NOT_FOUND) }
   }
   if (instance.nodeId !== LOCAL_NODE_ID) {
     return { ok: false, error: businessError('当前仅支持本地节点实例控制台', request) }
@@ -79,7 +81,7 @@ export function registerConsoleModule(app: FastifyInstance) {
   app.get('/app/instance/connect-info', async (request): Promise<ApiSuccessResponse<InstanceConnectInfoDto> | ApiErrorResponse> => {
     const query = consoleInstanceQuerySchema.safeParse(request.query)
     if (!query.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = query.data.instanceId
     const authorized = await authorizeInstance(request, instanceId, 'instance.console:read')
@@ -121,7 +123,7 @@ export function registerConsoleModule(app: FastifyInstance) {
   app.get('/app/instance/console/logs', async (request): Promise<ApiSuccessResponse<InstanceConsoleLogsPayload> | ApiErrorResponse> => {
     const query = consoleLogsQuerySchema.safeParse(request.query)
     if (!query.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = query.data.instanceId
     const authorized = await authorizeInstance(request, instanceId, 'instance.console:read')
@@ -146,7 +148,7 @@ export function registerConsoleModule(app: FastifyInstance) {
   app.get('/app/instance/console/logs/history', async (request): Promise<ApiSuccessResponse<ConsoleLogHistoryDto> | ApiErrorResponse> => {
     const query = consoleInstanceQuerySchema.safeParse(request.query ?? {})
     if (!query.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const authorized = await authorizeInstance(request, query.data.instanceId, 'instance.console:read')
     if (authorized.error) {
@@ -167,12 +169,12 @@ export function registerConsoleModule(app: FastifyInstance) {
   app.get('/app/instance/console/logs/download', async (request, reply): Promise<void | FastifyReply> => {
     const query = consoleInstanceQuerySchema.safeParse(request.query ?? {})
     if (!query.success) {
-      reply.status(400).send(businessError('请求参数无效', request))
+      reply.status(400).send(businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS))
       return
     }
     const authorized = await authorizeInstance(request, query.data.instanceId, 'instance.console:read')
     if (authorized.error) {
-      reply.status(403).send(authorized.error)
+      reply.status(httpStatusForAuthError(authorized.error)).send(authorized.error)
       return
     }
     const resolved = await resolveLocalInstance(query.data.instanceId, request)
@@ -195,7 +197,7 @@ export function registerConsoleModule(app: FastifyInstance) {
   app.post('/app/instance/console/logs/clear', async (request): Promise<ApiSuccessResponse<{ isSuccess: boolean }> | ApiErrorResponse> => {
     const body = consoleInstanceQuerySchema.safeParse(request.body)
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = body.data.instanceId
     const authorized = await authorizeInstance(request, instanceId, 'console:clear')
@@ -213,7 +215,7 @@ export function registerConsoleModule(app: FastifyInstance) {
   app.post('/app/instance/console/command', async (request): Promise<ApiSuccessResponse<{ isSuccess: boolean }> | ApiErrorResponse> => {
     const body = consoleCommandBodySchema.safeParse(request.body)
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const { instanceId, command, shard, worldId } = body.data
     const authorized = await authorizeInstance(request, instanceId, 'console:command')
@@ -241,7 +243,7 @@ export function registerConsoleModule(app: FastifyInstance) {
   app.post('/app/instance/console/stream-ticket', async (request): Promise<ApiSuccessResponse<InstanceConsoleStreamTicketDto> | ApiErrorResponse> => {
     const body = consoleStreamTicketRequestSchema.safeParse(request.body)
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = body.data.instanceId
     /**
@@ -269,13 +271,13 @@ export function registerConsoleModule(app: FastifyInstance) {
   app.get('/app/instance/console/stream', async (request, reply) => {
     const query = consoleStreamQuerySchema.safeParse(request.query)
     if (!query.success) {
-      reply.status(401).send(businessError('Console stream authorization expired or is invalid', request))
+      reply.status(401).send(businessError('控制台日志流授权已过期或无效', request, ErrorCode.UNAUTHORIZED))
       return
     }
     const { instanceId, streamTicket } = query.data
     const ticketRecord = consoleStreamTicketStore.consume(streamTicket, instanceId)
     if (!ticketRecord) {
-      reply.status(401).send(businessError('Console stream authorization expired or is invalid', request))
+      reply.status(401).send(businessError('控制台日志流授权已过期或无效', request, ErrorCode.UNAUTHORIZED))
       return
     }
 

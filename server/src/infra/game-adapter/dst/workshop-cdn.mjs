@@ -53,16 +53,59 @@ class RemoteZipReader extends yauzl.RandomAccessReader {
 }
 
 export function createWorkshopSession(options) {
-  const client = new SteamUser({ dataDirectory: null, autoRelogin: false, enablePicsCache: false,
-    protocol: SteamUser.EConnectionProtocol.WebSocket, ...(options.httpProxy ? { httpProxy: options.httpProxy } : {}) })
+  const clientOptions = {
+    dataDirectory: null,
+    autoRelogin: false,
+    enablePicsCache: false,
+    protocol: SteamUser.EConnectionProtocol.WebSocket,
+    webCompatibilityMode: true,
+    ...(options.httpProxy ? { httpProxy: options.httpProxy } : {}),
+  }
+  const client = (options.createClient ?? (opts => new SteamUser(opts)))(clientOptions)
   const controller = new AbortController()
-  client.on('error', error => controller.abort(error))
-  const ready = once(client, 'loggedOn').then(() => undefined)
+  let closed = false
+  const connectTimeoutMs = Number.isSafeInteger(options.connectTimeoutMs) && options.connectTimeoutMs > 0
+    ? options.connectTimeoutMs
+    : 30_000
+  if (typeof client._doConnection === 'function') {
+    const originalDoConnection = client._doConnection.bind(client)
+    client._doConnection = (...args) => {
+      // steam-user@5.3.0 认证期断连会先置 _connectionClosed=true 再排程重连，导致重连误判已 logOff 并静默返回
+      if (!closed && !client.steamID && client._connectionClosed) {
+        client._connectionClosed = false
+      }
+      return originalDoConnection(...args)
+    }
+  }
+  const connectTimer = setTimeout(() => {
+    if (closed || client.steamID) return
+    const error = Object.assign(new Error('连接 Steam 服务器超时，请检查网络或代理设置后重试'), { failureStage: 'connection' })
+    controller.abort(error)
+    try { client.logOff() } catch { /* ignore */ }
+  }, connectTimeoutMs)
+  connectTimer.unref?.()
+  client.on('error', error => {
+    clearTimeout(connectTimer)
+    controller.abort(error)
+  })
+  const ready = once(client, 'loggedOn', { signal: controller.signal }).then(
+    () => { clearTimeout(connectTimer) },
+    error => {
+      clearTimeout(connectTimer)
+      throw controller.signal.aborted && controller.signal.reason ? controller.signal.reason : error
+    },
+  )
   void ready.catch(() => {})
   client.logOn({ anonymous: true })
   const transport = new WorkshopTransport(client, options)
   return { client, transport, ready, signal: controller.signal, slots: new DownloadSlots(8), reservedBytes: 0,
-    close() { controller.abort(new Error('Steam session closed')); transport.save(); client.logOff() } }
+    close() {
+      closed = true
+      clearTimeout(connectTimer)
+      controller.abort(new Error('Steam session closed'))
+      transport.save()
+      try { client.logOff() } catch { /* ignore */ }
+    } }
 }
 
 function validateChunks(file) {

@@ -47,7 +47,7 @@ export async function restartInstanceCore(
   if (isScheduledUpdateActive(id)) return businessError('实例正在执行定时更新，请先停止实例以取消更新', request)
   const current = await getGameInstanceById(id)
   if (!current) {
-    return businessError('实例不存在', request)
+    return businessError('实例不存在', request, ErrorCode.NOT_FOUND)
   }
   if ((current.runtimeFailureKind === 'memory_protection' || current.lastStartupReport?.caves.protectionStop) && options?.source === 'automatic') return businessError('分片已内存保护停止，只能手动启动或重启', request)
   if (current.nodeId !== LOCAL_NODE_ID) {

@@ -114,9 +114,20 @@ export interface DesktopReleaseNotesState {
   releaseUrl: string
 }
 
+export type DesktopUpdateStage
+  = | 'idle'
+    | 'checking'
+    | 'available'
+    | 'up-to-date'
+    | 'downloading'
+    | 'downloaded'
+    | 'installing'
+    | 'error'
+
 export interface DesktopUpdateStatus {
   supported: boolean
   isPortable: boolean
+  stage: DesktopUpdateStage
   checking: boolean
   downloading: boolean
   updateAvailable: boolean
@@ -125,8 +136,18 @@ export interface DesktopUpdateStatus {
   latestVersion: string | null
   releaseUrl: string | null
   progressPercent: number | null
+  transferredBytes: number | null
+  totalBytes: number | null
+  bytesPerSecond: number | null
+  downloadedFile: string | null
   error: string | null
   releaseNotes?: ReleaseNoteVersionEntry | null
+}
+
+export interface DesktopUpdateInstallResult {
+  ok: boolean
+  cancelled?: boolean
+  error?: string
 }
 
 export interface DesktopPreferencesSnapshot {
@@ -144,14 +165,39 @@ export interface DesktopPreferencesPatch {
   followSystemProxy?: boolean
 }
 
+export interface DesktopDataRootInspectResult {
+  ok: boolean
+  normalizedPath?: string
+  exists: boolean
+  isEmpty: boolean
+  hasDatabase: boolean
+  instanceCount: number
+  instanceNames: string[]
+  backupCount: number
+  updatedAt: string | null
+  error?: string
+}
+
+export interface DesktopExistingDataRootCandidate {
+  path: string
+  source: 'drive-default' | 'recovered'
+  instanceCount: number
+  instanceNames: string[]
+  backupCount: number
+  updatedAt: string | null
+}
+
 export interface ChangeDesktopDataRootInput {
   nextDataRoot: string
   /** 是否同时将默认世界安装目录同步为 `<nextDataRoot>\\instances`；未传时仅在原世界目录跟随旧 dataRoot 时自动同步 */
   syncDefaultWorldRoot?: boolean
+  /** migrate=空目录复制迁移（默认）；attach=无损关联并恢复已有面板数据目录 */
+  mode?: 'migrate' | 'attach'
 }
 
 export interface ChangeDesktopDataRootResult {
   ok: boolean
+  mode?: 'migrate' | 'attach'
   preferences?: DesktopPreferencesSnapshot
   previousDataRoot?: string
   cleanedPreviousRoot?: boolean
@@ -174,10 +220,17 @@ export interface BspDesktopBridge {
   checkFirewallStatus: (installPaths: string[]) => Promise<{ allowed: boolean, missingPaths: string[] }>
   configureFirewallWithUac: (installPaths: string[]) => Promise<{ ok: boolean, cancelled?: boolean, error?: string }>
   restartBackend: () => Promise<{ ok: boolean, port?: number, error?: string }>
+  getUpdateStatus: () => Promise<DesktopUpdateStatus>
   checkAppUpdate: () => Promise<DesktopUpdateStatus>
+  downloadAppUpdate: () => Promise<DesktopUpdateStatus>
+  cancelAppUpdateDownload: () => Promise<DesktopUpdateStatus>
+  quitAndInstallUpdate: () => Promise<DesktopUpdateInstallResult>
   downloadAndInstallUpdate: () => Promise<void>
+  onUpdateStatusChange: (listener: (status: DesktopUpdateStatus) => void) => () => void
   getDesktopPreferences: () => Promise<DesktopPreferencesSnapshot>
   updateDesktopPreferences: (patch: DesktopPreferencesPatch) => Promise<DesktopPreferencesSnapshot>
+  inspectDataRoot: (targetPath: string) => Promise<DesktopDataRootInspectResult>
+  discoverExistingDataRoots: () => Promise<DesktopExistingDataRootCandidate[]>
   changeDataRoot: (input: ChangeDesktopDataRootInput) => Promise<ChangeDesktopDataRootResult>
   getReleaseNotes: () => Promise<DesktopReleaseNotesState>
   markReleaseNotesSeen: (version?: string) => Promise<DesktopReleaseNotesState>

@@ -38,7 +38,7 @@ export const PLUGIN_STORE_CATALOG: readonly PluginStoreEntry[] = [
     access: {
       state: 'obtainable',
       label: '订阅后可获取',
-      detail: '获取插件包与授权文件后，在本页导入插件包，把授权文件放进面板数据目录即可启用。',
+      detail: '获取插件包与激活码后，在本页激活授权并导入插件包即可启用（也兼容手动放置 license.json）。',
     },
   },
   {
@@ -54,7 +54,7 @@ export const PLUGIN_STORE_CATALOG: readonly PluginStoreEntry[] = [
     access: {
       state: 'obtainable',
       label: '订阅后可获取',
-      detail: '获取插件包与授权文件后，在本页导入插件包，把授权文件放进面板数据目录即可启用。',
+      detail: '获取插件包与激活码后，在本页激活授权并导入插件包即可启用（也兼容手动放置 license.json）。',
     },
   },
   {
@@ -63,7 +63,7 @@ export const PLUGIN_STORE_CATALOG: readonly PluginStoreEntry[] = [
     publisher: 'gsh-official',
     summary: '演示插件如何调用面板能力，用来对照写自己的插件。',
     detail:
-      '读取实例列表、读取自己的调用记录，把结果写到插件目录。它不提供运维价值，'
+      '读取表单配置、实例列表与自己的调用记录，把结果写到插件独立数据目录。它不提供运维价值，'
       + '存在的意义是给要自己写插件的人一份能跑通的对照代码，包括清单字段、环境变量约定、'
       + '退出语义与日志去向。无需任何授权。',
     requiredCapabilities: ['instances:read'],

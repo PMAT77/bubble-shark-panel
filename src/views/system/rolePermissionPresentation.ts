@@ -252,8 +252,7 @@ export const MODULE_MENU_REQUIREMENTS: ModuleMenuRequirement[] = [
   { title: '模组管理', anyOf: ['mod:read'], groups: ['Mod'] },
   { title: '备份与恢复', anyOf: ['backup:read'], groups: ['备份'] },
   { title: '计划任务', anyOf: ['schedule:read'], groups: ['计划任务'] },
-  // 插件页当前 `menu: false`：页面与接口都在，入口收起来了，提示里不当作一个入口
-  { title: '插件', anyOf: ['plugin:read'], hidden: true, groups: ['系统'] },
+  { title: '插件', anyOf: ['plugin:read'], groups: ['系统'] },
   { title: '成员管理', anyOf: ['member:read'], groups: ['成员'] },
   { title: '角色管理', anyOf: ['role:read'], groups: ['角色'] },
   { title: '商业支持与 Pro', anyOf: ['license:read'], groups: ['系统'] },

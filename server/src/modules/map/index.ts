@@ -13,6 +13,7 @@ import { hasInstanceWorldManifest, resolveInstanceWorld } from '../../infra/game
 import { resolveLocalDstInstance } from '../../shared/dst/local-dst-instance'
 import { loadServerConfig } from '../../shared/config'
 import { instanceConsoleLogStore } from '../../shared/instance-runtime/console-log-store'
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import { businessError, success } from '../../shared/http/response'
 import { authorizeInstance } from '../system/auth'
 import {
@@ -83,7 +84,7 @@ export function registerMapModule(app: FastifyInstance, deps: {
   app.get('/app/instance/map', async (request): Promise<ApiSuccessResponse<MapDto> | ApiErrorResponse> => {
     const query = mapQuerySchema.safeParse(request.query ?? {})
     if (!query.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const authorized = await authorizeInstance(request, query.data.instanceId, 'world.map:read')
     if (authorized.error) {
@@ -100,7 +101,7 @@ export function registerMapModule(app: FastifyInstance, deps: {
   app.post('/app/instance/map/refresh', async (request): Promise<ApiSuccessResponse<MapDto> | ApiErrorResponse> => {
     const body = mapRefreshPayloadSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const { instanceId, force } = body.data
     // 生成地图会向运行中的世界下发导出命令（游戏要跑一遍 RLE 编码），属于写操作
@@ -153,7 +154,7 @@ export function registerMapModule(app: FastifyInstance, deps: {
      */
     const query = mapImageQuerySchema.safeParse(request.query ?? {})
     if (!query.success) {
-      return reply.status(400).send({ status: 1, error: '请求参数无效' })
+      return reply.status(400).send(businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS))
     }
     const authorized = await authorizeInstance(request, query.data.instanceId, 'world.map:read', {
       allowQueryToken: true,
@@ -170,7 +171,7 @@ export function registerMapModule(app: FastifyInstance, deps: {
     catch (error) { return reply.send(businessError(error instanceof Error ? error.message : '世界目标无效', request)) }
     const imagePath = resolveMapImagePath(resolvePanelDbPath(), query.data.instanceId, worldId)
     if (!fs.existsSync(imagePath)) {
-      return reply.status(404).send({ status: 1, error: '还没有这个分片的地形图' })
+      return reply.status(404).send(businessError('还没有这个分片的地形图', request, ErrorCode.NOT_FOUND))
     }
     // 世界在变、图就会变：不让中间层缓存，避免用户看到上一张图却以为没刷新
     reply.header('Cache-Control', 'no-store')

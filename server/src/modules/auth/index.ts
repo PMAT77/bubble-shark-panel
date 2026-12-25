@@ -312,7 +312,7 @@ export function registerAuthModule(app: FastifyInstance) {
   app.post('/app/account/login', async (request): Promise<ApiSuccessResponse<LoginResponse> | ApiErrorResponse> => {
     const parsed = loginBodySchema.safeParse(request.body ?? {})
     if (!parsed.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const body = parsed.data
     const account = body.account
@@ -423,7 +423,7 @@ export function registerAuthModule(app: FastifyInstance) {
 
     const parsed = guestLoginBodySchema.safeParse(request.body ?? {})
     if (!parsed.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const body = parsed.data
     const ip = getClientIp(request)
@@ -511,7 +511,7 @@ export function registerAuthModule(app: FastifyInstance) {
   app.post('/app/account/logout', async (request): Promise<ApiSuccessResponse<SuccessResponse> | ApiErrorResponse> => {
     const parsed = logoutBodySchema.safeParse(request.body ?? {})
     if (!parsed.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const body = parsed.data
     const token = getTokenByRequest(request)
@@ -591,7 +591,7 @@ export function registerAuthModule(app: FastifyInstance) {
 
     const body = passwordEditBodySchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const password = body.data.password
     const newPassword = body.data.newPassword
@@ -652,7 +652,7 @@ export function registerAuthModule(app: FastifyInstance) {
 
     const body = passwordRecoverBodySchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const account = body.data.account
     const recoveryToken = body.data.recoveryToken

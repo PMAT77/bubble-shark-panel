@@ -7,6 +7,10 @@ import {
   licenseCapabilitySchema,
   licenseFileSchema,
 } from '../../../../shared/contracts/license'
+import {
+  resolveBuiltinLicensePublicKeyRaw,
+  resolveBuiltinPluginPublicKeyRaw,
+} from './builtin-keys'
 import { resolveMachineFingerprint } from './fingerprint'
 
 /**
@@ -93,9 +97,14 @@ function toPem(raw: string): string | null {
   return lines ? `-----BEGIN PUBLIC KEY-----\n${lines.join('\n')}\n-----END PUBLIC KEY-----\n` : null
 }
 
+/** 授权许可公钥原始配置值（环境变量优先，其次构建期内置公钥） */
+export function resolveLicensePublicKeyRaw(): string | null {
+  return readBrandEnv('BSP_LICENSE_PUBLIC_KEY')?.trim() || resolveBuiltinLicensePublicKeyRaw() || null
+}
+
 /** 授权许可的公钥（首个）；保留单值形式供既有调用方使用 */
 export function resolveLicensePublicKeyPem(): string | null {
-  const raw = readBrandEnv('BSP_LICENSE_PUBLIC_KEY')?.trim()
+  const raw = resolveLicensePublicKeyRaw()
   if (!raw) {
     return null
   }
@@ -116,16 +125,24 @@ export function resolveLicensePublicKeyPem(): string | null {
 /**
  * 插件包的验签公钥。
  *
- * 优先取 `BSP_PLUGIN_PUBLIC_KEY`（推荐：与授权分开两把密钥）；
- * 未配置时回落到授权公钥，保证既有部署不用改配置也能继续验签插件。
+ * 优先取 `BSP_PLUGIN_PUBLIC_KEY`（环境变量）→ `BSP_LICENSE_PUBLIC_KEY`（环境变量回落）→
+ * 内置插件公钥 → 内置授权公钥；保证既有部署不用改配置且支持密钥轮换。
  * 返回**原始配置值**（可能含多个公钥），由 `parsePublicKeys` 统一切分。
  */
 export function resolvePluginPublicKeyRaw(): string | null {
-  return readBrandEnv('BSP_PLUGIN_PUBLIC_KEY')?.trim() || readBrandEnv('BSP_LICENSE_PUBLIC_KEY')?.trim() || null
+  return readBrandEnv('BSP_PLUGIN_PUBLIC_KEY')?.trim()
+    || readBrandEnv('BSP_LICENSE_PUBLIC_KEY')?.trim()
+    || resolveBuiltinPluginPublicKeyRaw()
+    || resolveBuiltinLicensePublicKeyRaw()
+    || null
 }
 
 export function loadLicensePublicKeys(): KeyObject[] {
-  return parsePublicKeys(readBrandEnv('BSP_LICENSE_PUBLIC_KEY'))
+  return parsePublicKeys(resolveLicensePublicKeyRaw())
+}
+
+export function hasConfiguredLicensePublicKey(): boolean {
+  return loadLicensePublicKeys().length > 0
 }
 
 export function loadPluginPublicKeys(): KeyObject[] {

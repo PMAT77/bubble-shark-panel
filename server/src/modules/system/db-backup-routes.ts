@@ -105,7 +105,7 @@ export function registerDatabaseBackupRoutes(app: FastifyInstance) {
     }
     const body = dbSnapshotRestoreRequestSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     if (body.data.confirmText.trim() !== DB_SNAPSHOT_RESTORE_CONFIRM_TEXT) {
       return businessError(`请手工输入「${DB_SNAPSHOT_RESTORE_CONFIRM_TEXT}」以确认`, request)

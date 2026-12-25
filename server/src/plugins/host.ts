@@ -4,30 +4,55 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
+import { buildNodeChildEnv } from '../shared/node-child-env'
+import { redactSensitiveText } from '../shared/security/redactor'
 import { readPluginAudit } from './audit-store'
 import { loadPluginDirectory, summarizePluginCapabilities } from './manifest'
-import { resolvePluginsRoot } from './registry'
+import { resolveLicenseGap, resolvePluginDataDir, resolvePluginLogPath, resolvePluginsRoot } from './registry'
 import { startCapabilityServer } from './capability-server'
 import type { CapabilityContext, CapabilityServerHandle } from './capability-server'
-import { buildNodeChildEnv } from '../shared/node-child-env'
 
 /**
  * 插件进程的生命周期管理。
  *
- * 三条设计前提（改动前先确认仍成立）：
- * 1. **进程外**：插件是独立子进程，崩溃、挂死或被杀都不会带走面板；面板也不会替它兜异常。
- * 2. **能力按声明授予**：宿主只把清单里声明过的能力交给它，能力服务据此拒绝越权请求。
- * 3. **失败要看得见**：启动失败、非零退出、重启次数都记在插件状态里，界面上直接显示，
- *    而不是只在日志里留一行。插件"装上了但没跑"是最难排查的状态。
- *
- * 崩溃重启采用有上限的指数退避：反复崩溃的插件最终停在 `crashed`，不会无限重启刷日志。
+ * 安全与可靠性不变量：
+ * 1. **进程外**：插件是独立子进程，崩溃/挂死不影响核心与游戏实例；
+ * 2. **环境变量最小白名单**：绝不透传宿主全量 `process.env`（防止泄露管理员密码、Steam 凭据与密钥）；
+ * 3. **每插件独立随机令牌**：启动时签发、停用时吊销；
+ * 4. **授权门控闭环**：`sync()` 启动商业插件前必须复核 `resolveLicenseGap()`；
+ * 5. **目录物理隔离**：代码（`plugins/<id>`）、数据（`plugin-data/<id>`）、日志（`plugin-logs/<id>.log`）分离。
  */
 
 const RESTART_BASE_DELAY_MS = 1_000
 const RESTART_MAX_DELAY_MS = 30_000
 const RESTART_MAX_ATTEMPTS = 5
-/** 插件输出日志文件名（放在插件自己的目录下，便于用户打包反馈） */
-const PLUGIN_LOG_FILE = 'plugin.log'
+/** 单插件日志文件超过 5 MiB 时启动前截断保留尾部 2 MiB */
+const MAX_PLUGIN_LOG_BYTES = 5 * 1024 * 1024
+const KEEP_PLUGIN_LOG_BYTES = 2 * 1024 * 1024
+
+/** 允许继承给插件子进程的最小系统环境变量白名单 */
+const ALLOWED_PLUGIN_INHERITED_ENV_KEYS = [
+  'PATH',
+  'Path',
+  'PATHEXT',
+  'SystemRoot',
+  'SYSTEMROOT',
+  'COMSPEC',
+  'ComSpec',
+  'WINDIR',
+  'TEMP',
+  'TMP',
+  'TMPDIR',
+  'HOME',
+  'USERPROFILE',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'LANG',
+  'LC_ALL',
+  'TZ',
+  'NODE_ENV',
+  'NO_COLOR',
+] as const
 
 export type PluginRuntimeState = 'stopped' | 'starting' | 'running' | 'finished' | 'crashed'
 
@@ -57,10 +82,37 @@ interface PluginProcessRecord {
 }
 
 export interface PluginRuntime {
-  /** 按当前启用状态拉起插件（面板启动时调用） */
+  /** 按当前启用状态拉起或停用插件（面板启动与启停切换时调用） */
   sync: () => void
-  /** 停掉某个插件的进程（停用时调用） */
+  /** 停掉某个插件的进程（同步触发并吊销令牌） */
   stop: (pluginId: string) => void
+  /** 异步停止并等待进程彻底退出（卸载/覆盖升级前调用） */
+  stopAsync: (pluginId: string) => Promise<void>
+  /** 重启单个插件（异步停止旧进程后重新 sync） */
+  restart: (pluginId: string) => Promise<void>
+  /** 通知运行中插件配置已更新（若插件登记了回环回调） */
+  notifyConfigUpdated: (pluginId: string) => Promise<boolean>
+  /** 转发 L2 声明式动作请求至插件回环回调 */
+  invokeAction: (
+    pluginId: string,
+    actionId: string,
+    payload: unknown,
+    operator: { userId: string, account: string },
+  ) => Promise<{ ok: boolean, statusCode: number, data?: unknown, message?: string }>
+  /** 转发 L2 命名空间路由至插件回环回调 */
+  proxyExtRequest: (
+    pluginId: string,
+    input: {
+      method: string
+      subPath: string
+      query: string
+      headers: Record<string, string>
+      body?: unknown
+      operator: { userId: string, account: string }
+    },
+  ) => Promise<{ statusCode: number, contentType: string, body: string }>
+  /** 读取并脱敏指定插件尾部运行日志 */
+  readLogs: (pluginId: string, lines?: number) => { logPath: string, lines: string[] }
   /** 停掉全部插件并关闭能力服务（面板退出时调用） */
   shutdown: () => Promise<void>
   /** 读取全部插件的运行状态，供接口合并展示 */
@@ -71,14 +123,64 @@ export interface PluginRuntime {
   capabilityBaseUrl: () => string | null
 }
 
-/**
- * 等子进程真正退出。
- *
- * 为什么不能只 `kill()` 再 sleep 一个固定值：kill 只是「请求」退出，实际退出是异步的。
- * 面板退出时若不等，能力服务会在子进程仍持有连接时被关掉，进程也可能残留成孤儿；
- * 测试里更直接——整个测试进程会在子进程还没退的时候结束，被记成用例失败。
- * 超时后不再纠缠：子进程已经不可能自己退了，剩下的交给操作系统回收。
- */
+/** 构造插件子进程环境变量（严格白名单，绝不泄露宿主凭据） */
+export function buildPluginChildEnv(input: {
+  manifestId: string
+  pluginDir: string
+  pluginDataDir: string
+  capabilityUrl: string
+  token: string
+  hostApiVersion: number
+  baseEnv?: NodeJS.ProcessEnv
+  versions?: Record<string, string | undefined>
+}): NodeJS.ProcessEnv {
+  const sourceEnv = input.baseEnv ?? process.env
+  const filtered: NodeJS.ProcessEnv = {}
+  for (const key of ALLOWED_PLUGIN_INHERITED_ENV_KEYS) {
+    if (sourceEnv[key] !== undefined) {
+      filtered[key] = sourceEnv[key]
+    }
+  }
+  const env: NodeJS.ProcessEnv = {
+    ...filtered,
+    GSH_PLUGIN_ID: input.manifestId,
+    GSH_PLUGIN_DIR: input.pluginDir,
+    GSH_PLUGIN_DATA_DIR: input.pluginDataDir,
+    GSH_PLUGIN_API_VERSION: String(input.hostApiVersion),
+    GSH_CAPABILITY_URL: input.capabilityUrl,
+    GSH_PLUGIN_TOKEN: input.token,
+    BSP_PLUGIN_ID: input.manifestId,
+    BSP_PLUGIN_DIR: input.pluginDir,
+    BSP_PLUGIN_DATA_DIR: input.pluginDataDir,
+    BSP_PLUGIN_API_VERSION: String(input.hostApiVersion),
+    BSP_CAPABILITY_URL: input.capabilityUrl,
+    BSP_PLUGIN_TOKEN: input.token,
+  }
+  return buildNodeChildEnv(env, input.versions)
+}
+
+function rotatePluginLogIfOversized(logPath: string): void {
+  try {
+    const stat = fs.statSync(logPath, { throwIfNoEntry: false })
+    if (!stat || stat.size <= MAX_PLUGIN_LOG_BYTES) {
+      return
+    }
+    const fd = fs.openSync(logPath, 'r')
+    try {
+      const start = Math.max(0, stat.size - KEEP_PLUGIN_LOG_BYTES)
+      const buffer = Buffer.alloc(stat.size - start)
+      fs.readSync(fd, buffer, 0, buffer.length, start)
+      fs.writeFileSync(logPath, buffer)
+    }
+    finally {
+      fs.closeSync(fd)
+    }
+  }
+  catch {
+    // 轮转失败不阻断启动
+  }
+}
+
 async function waitForExit(child: ChildProcess | null, timeoutMs: number): Promise<void> {
   if (!child || child.exitCode !== null || child.signalCode !== null) {
     return
@@ -99,18 +201,9 @@ async function waitForExit(child: ChildProcess | null, timeoutMs: number): Promi
   })
 }
 
-/** 退出时等待单个插件进程自行退出的上限；Windows 上进程退出明显慢于 Linux */
 const STOP_EXIT_TIMEOUT_MS = 3_000
-/** 强杀之后允许它被操作系统回收的时间：给过机会还不退，就不能再等 */
 const STOP_EXIT_KILL_GRACE_MS = 500
 
-/**
- * 请插件进程退出：先好声好气（SIGTERM / TerminateProcess），宽限期内没退就结束它。
- *
- * 为什么必须补最后一刀：`kill()` 只是发出终止请求，进程何时真正回收由操作系统决定。
- * 实测 Windows 上被终止的插件进程可以拖住父进程的事件循环约 30 秒（子进程句柄仍在），
- * 会让面板退出、以及测试进程收尾都卡在"跑完了但退不掉"。宽限期一过就不再讲礼貌。
- */
 async function stopPluginProcess(child: ChildProcess | null): Promise<void> {
   if (!child) {
     return
@@ -124,18 +217,11 @@ async function stopPluginProcess(child: ChildProcess | null): Promise<void> {
   await waitForExit(child, STOP_EXIT_KILL_GRACE_MS)
 }
 
-/**
- * 启动插件进程。
- *
- * 环境变量是插件与宿主之间唯一的启动约定：
- * - `BSP_PLUGIN_ID` / `BSP_PLUGIN_DIR`：我是谁、我在哪；
- * - `BSP_CAPABILITY_URL` / `BSP_PLUGIN_TOKEN`：能力服务的地址与一次性令牌；
- * - `BSP_PLUGIN_API_VERSION`：宿主实现的接口版本。
- * 令牌只通过环境变量传递，不出现在命令行参数里（进程列表对同机其它用户可见）。
- */
 function spawnPluginProcess(input: {
   manifest: PluginManifest
   pluginDir: string
+  pluginDataDir: string
+  logPath: string
   capabilityUrl: string
   token: string
   hostApiVersion: number
@@ -143,29 +229,21 @@ function spawnPluginProcess(input: {
   onError: (error: Error) => void
 }): ChildProcess {
   const entryPath = path.join(input.pluginDir, input.manifest.entry)
-  const logPath = path.join(input.pluginDir, PLUGIN_LOG_FILE)
-  const logFd = fs.openSync(logPath, 'a')
+  fs.mkdirSync(input.pluginDataDir, { recursive: true })
+  fs.mkdirSync(path.dirname(input.logPath), { recursive: true })
+  rotatePluginLogIfOversized(input.logPath)
+  const logFd = fs.openSync(input.logPath, 'a')
 
   const child = spawn(process.execPath, [entryPath], {
-    cwd: input.pluginDir,
-    env: buildNodeChildEnv({
-      ...process.env,
-      GSH_PLUGIN_ID: input.manifest.id,
-      GSH_PLUGIN_DIR: input.pluginDir,
-      GSH_PLUGIN_API_VERSION: String(input.hostApiVersion),
-      GSH_CAPABILITY_URL: input.capabilityUrl,
-      GSH_PLUGIN_TOKEN: input.token,
-      BSP_PLUGIN_ID: input.manifest.id,
-      BSP_PLUGIN_DIR: input.pluginDir,
-      BSP_PLUGIN_API_VERSION: String(input.hostApiVersion),
-      BSP_CAPABILITY_URL: input.capabilityUrl,
-      BSP_PLUGIN_TOKEN: input.token,
+    cwd: input.pluginDataDir,
+    env: buildPluginChildEnv({
+      manifestId: input.manifest.id,
+      pluginDir: input.pluginDir,
+      pluginDataDir: input.pluginDataDir,
+      capabilityUrl: input.capabilityUrl,
+      token: input.token,
+      hostApiVersion: input.hostApiVersion,
     }),
-    /**
-     * 插件的输出接到它自己目录下的日志文件：既不在面板日志里制造噪音，
-     * 也保证插件日志能随插件目录一起被打包反馈；用文件描述符而不是管道，
-     * 避免宿主与插件之间因管道背压互相拖住。
-     */
     stdio: ['ignore', logFd, logFd],
     windowsHide: true,
   })
@@ -194,17 +272,12 @@ export async function createPluginRuntime(
 ): Promise<PluginRuntime> {
   const records = new Map<string, PluginProcessRecord>()
   const granted = new Map<string, Set<PluginCapability>>()
-  const context: CapabilityContext = { grantedCapabilities: granted }
+  const context: CapabilityContext = {
+    grantedCapabilities: granted,
+    getManifest: pluginId => records.get(pluginId)?.manifest,
+  }
   const restartBaseDelayMs = options.restartBaseDelayMs ?? RESTART_BASE_DELAY_MS
   const log = (pluginId: string, message: string) => options.onLog?.({ pluginId, message })
-  /**
-   * 退出后不再安排任何重启。
-   *
-   * 只清一遍 `restartTimer` 是不够的：子进程退出是异步的，`kill()` 之后 onExit 仍可能在
-   * shutdown 过程中到达，并挂上新的退避定时器——最长 30 秒。那个定时器会让事件循环一直有活干，
-   * 面板退出与测试进程收尾都要干等它跑完；等它真的触发时数据库已经关了，还会抛
-   * 「SQLite database is not initialized」。所以用显式状态拦住，而不是逐处清理。
-   */
   let stopped = false
 
   let capability: CapabilityServerHandle | null = null
@@ -214,7 +287,6 @@ export async function createPluginRuntime(
     })
   }
   catch (error) {
-    // 能力服务起不来时插件无法工作，但面板必须照常运行
     options.onLog?.({
       pluginId: '*',
       message: `插件能力服务启动失败，插件将被跳过：${error instanceof Error ? error.message : String(error)}`,
@@ -234,12 +306,8 @@ export async function createPluginRuntime(
     }
     if (record.restarts >= RESTART_MAX_ATTEMPTS) {
       record.state = 'crashed'
-      /**
-       * 这里把「连续失败多少次」补进原因里：前几次崩溃留下的 lastError 只说了一次
-       * 「退出码 3」，管理员会以为它只崩了一次；真正要看到的是"已经反复崩了、宿主不再重启"。
-       */
       const previous = record.lastError ? `（最近一次：${record.lastError}）` : ''
-      record.lastError = `连续 ${record.restarts} 次异常退出，已停止重启${previous}。请查看插件目录下的 ${PLUGIN_LOG_FILE}。`
+      record.lastError = `连续 ${record.restarts} 次异常退出，已停止重启${previous}。请查看插件运行日志。`
       record.child = null
       record.pid = null
       log(record.manifest.id, record.lastError)
@@ -264,11 +332,16 @@ export async function createPluginRuntime(
       return
     }
     record.state = 'starting'
+    const token = capability.issuePluginToken(record.manifest.id)
+    const pluginDataDir = resolvePluginDataDir(record.manifest.id)
+    const logPath = resolvePluginLogPath(record.manifest.id)
     const child = spawnPluginProcess({
       manifest: record.manifest,
       pluginDir: record.directory,
+      pluginDataDir,
+      logPath,
       capabilityUrl: capability.baseUrl,
-      token: capability.token,
+      token,
       hostApiVersion: options.hostApiVersion,
       onError: (error) => {
         record.state = 'crashed'
@@ -280,16 +353,11 @@ export async function createPluginRuntime(
       onExit: (code, signal) => {
         record.child = null
         record.pid = null
+        capability?.revokePluginToken(record.manifest.id)
         if (record.stopping) {
           record.state = 'stopped'
           return
         }
-        /**
-         * 退出语义分两类，混在一起会把两种插件都搞坏：
-         * - **零码退出**：插件自己做完了事（例如一次性同步任务）。记为 `finished` 且**不重启**——
-         *   否则一个跑完就退的插件会被无限拉起，日志里全是重启记录；
-         * - **非零退出或被信号终止**：视为崩溃，记录原因并在退避后重启。
-         */
         if (!signal && code === 0) {
           record.state = 'finished'
           record.lastError = '插件已正常退出（退出码 0）。'
@@ -307,7 +375,6 @@ export async function createPluginRuntime(
     record.child = child
     record.pid = child.pid ?? null
     record.startedAt = new Date().toISOString()
-    // 子进程能 spawn 出来就视为已启动；插件是否真的工作由它自己的能力调用与日志体现
     record.state = 'running'
   }
 
@@ -357,8 +424,17 @@ export async function createPluginRuntime(
       }
       const loaded = loadPluginDirectory(directory)
       if (!loaded.ok) {
+        stop(pluginId)
         log(pluginId, `插件装载失败，跳过启动：${loaded.message}`)
         continue
+      }
+      if (loaded.manifest.kind === 'commercial') {
+        const gap = resolveLicenseGap(loaded.manifest.capabilities)
+        if (gap) {
+          stop(pluginId)
+          log(pluginId, `商业插件缺少有效授权，跳过启动：${gap}`)
+          continue
+        }
       }
       const summary = summarizePluginCapabilities(loaded.manifest)
       ensureRecord({
@@ -366,14 +442,8 @@ export async function createPluginRuntime(
         directory,
         capabilities: summary.capabilities,
       })
-      // 授予能力：这是宿主对插件的实际授权，能力服务据此判定
       granted.set(pluginId, new Set(summary.capabilities))
       const record = records.get(pluginId)!
-      /**
-       * `crashed` 且已经用满重启次数时不再拉起：崩溃上限是**不可逆**的，
-       * 否则任何一次 `sync()`（例如管理员刷一下插件开关）都会把它重新拉起来，
-       * 让"已停止重启"的结论与界面显示互相矛盾。
-       */
       const restartBudgetExhausted = record.state === 'crashed' && record.restarts >= RESTART_MAX_ATTEMPTS
       if (!restartBudgetExhausted
         && (record.state === 'stopped' || record.state === 'crashed' || record.state === 'finished')) {
@@ -387,12 +457,13 @@ export async function createPluginRuntime(
 
   function stop(pluginId: string): void {
     const record = records.get(pluginId)
+    granted.delete(pluginId)
+    capability?.revokePluginToken(pluginId)
     if (!record) {
       return
     }
     record.stopping = true
     clearRestartTimer(record)
-    granted.delete(pluginId)
     const child = record.child
     if (child && child.pid) {
       child.kill()
@@ -402,9 +473,172 @@ export async function createPluginRuntime(
     record.state = 'stopped'
   }
 
+  async function stopAsync(pluginId: string): Promise<void> {
+    const record = records.get(pluginId)
+    granted.delete(pluginId)
+    capability?.revokePluginToken(pluginId)
+    if (!record) {
+      return
+    }
+    record.stopping = true
+    clearRestartTimer(record)
+    const child = record.child
+    record.child = null
+    record.pid = null
+    record.state = 'stopped'
+    await stopPluginProcess(child)
+  }
+
   return {
     sync,
     stop,
+    stopAsync,
+    async restart(pluginId: string) {
+      await stopAsync(pluginId)
+      sync()
+    },
+    async notifyConfigUpdated(pluginId: string) {
+      const cb = capability?.getCallback(pluginId)
+      if (!cb) return false
+      try {
+        const res = await fetch(`http://127.0.0.1:${cb.port}/__bsp/config-updated`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-bsp-callback-secret': cb.secret,
+          },
+          body: JSON.stringify({ pluginId, updatedAt: new Date().toISOString() }),
+          signal: AbortSignal.timeout(5_000),
+          redirect: 'error',
+        })
+        return res.ok
+      }
+      catch {
+        return false
+      }
+    },
+    async invokeAction(pluginId, actionId, payload, operator) {
+      const cb = capability?.getCallback(pluginId)
+      if (!cb) {
+        return { ok: false, statusCode: 503, message: '插件未运行或未注册动作回调接口' }
+      }
+      try {
+        const res = await fetch(`http://127.0.0.1:${cb.port}/__bsp/action/${encodeURIComponent(actionId)}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-bsp-callback-secret': cb.secret,
+            'x-bsp-operator-id': operator.userId,
+            'x-bsp-operator-account': encodeURIComponent(operator.account),
+          },
+          body: JSON.stringify({ actionId, payload: payload ?? {} }),
+          signal: AbortSignal.timeout(15_000),
+          redirect: 'error',
+        })
+        const text = await res.text()
+        let parsed: unknown = null
+        try {
+          parsed = text ? JSON.parse(text) : null
+        }
+        catch {
+          parsed = { raw: text.slice(0, 4000) }
+        }
+        if (!res.ok) {
+          const msg = parsed && typeof parsed === 'object' && 'error' in parsed && typeof (parsed as { error?: unknown }).error === 'string'
+            ? (parsed as { error: string }).error
+            : `插件动作返回异常（HTTP ${res.status}）`
+          return { ok: false, statusCode: res.status, message: msg, data: parsed }
+        }
+        return { ok: true, statusCode: res.status, data: parsed }
+      }
+      catch (error) {
+        return { ok: false, statusCode: 502, message: `调用插件动作失败：${error instanceof Error ? error.message : String(error)}` }
+      }
+    },
+    async proxyExtRequest(pluginId, input) {
+      const cb = capability?.getCallback(pluginId)
+      if (!cb) {
+        return {
+          statusCode: 503,
+          contentType: 'application/json; charset=utf-8',
+          body: JSON.stringify({ ok: false, error: '插件未运行或未注册扩展路由' }),
+        }
+      }
+      const cleanSubPath = input.subPath.replace(/^\/+/, '')
+      if (cleanSubPath.includes('..') || cleanSubPath.startsWith('/')) {
+        return {
+          statusCode: 400,
+          contentType: 'application/json; charset=utf-8',
+          body: JSON.stringify({ ok: false, error: '扩展路由路径非法' }),
+        }
+      }
+      const queryPart = input.query ? `?${input.query.replace(/^\?/, '')}` : ''
+      const targetUrl = `http://127.0.0.1:${cb.port}/__bsp/ext/${cleanSubPath}${queryPart}`
+      const method = input.method.toUpperCase()
+      const headers: Record<string, string> = {
+        ...input.headers,
+        'x-bsp-callback-secret': cb.secret,
+        'x-bsp-operator-id': input.operator.userId,
+        'x-bsp-operator-account': encodeURIComponent(input.operator.account),
+      }
+      delete headers.host
+      delete headers.authorization
+      delete headers.token
+      delete headers.cookie
+      const hasBody = !['GET', 'HEAD', 'OPTIONS'].includes(method) && input.body !== undefined
+      if (hasBody && !headers['content-type'] && !headers['Content-Type']) {
+        headers['content-type'] = 'application/json'
+      }
+      try {
+        const res = await fetch(targetUrl, {
+          method,
+          headers,
+          body: hasBody ? (typeof input.body === 'string' ? input.body : JSON.stringify(input.body)) : undefined,
+          signal: AbortSignal.timeout(15_000),
+          redirect: 'error',
+        })
+        const contentType = res.headers.get('content-type') || 'application/json; charset=utf-8'
+        const buf = await res.arrayBuffer()
+        if (buf.byteLength > 2 * 1024 * 1024) {
+          return {
+            statusCode: 502,
+            contentType: 'application/json; charset=utf-8',
+            body: JSON.stringify({ ok: false, error: '插件扩展路由响应体超过 2 MiB 上限' }),
+          }
+        }
+        return {
+          statusCode: res.status,
+          contentType,
+          body: new TextDecoder().decode(buf),
+        }
+      }
+      catch (error) {
+        return {
+          statusCode: 502,
+          contentType: 'application/json; charset=utf-8',
+          body: JSON.stringify({ ok: false, error: `转发插件扩展路由失败：${error instanceof Error ? error.message : String(error)}` }),
+        }
+      }
+    },
+    readLogs(pluginId: string, requestedLines = 200) {
+      const logPath = resolvePluginLogPath(pluginId)
+      const limit = Number.isFinite(requestedLines) ? Math.min(Math.max(Math.floor(requestedLines), 1), 500) : 200
+      if (!fs.existsSync(logPath)) {
+        return { logPath, lines: [] }
+      }
+      try {
+        const content = fs.readFileSync(logPath, 'utf8')
+        const rawLines = content.split(/\r?\n/)
+        if (rawLines.length > 0 && rawLines[rawLines.length - 1] === '') {
+          rawLines.pop()
+        }
+        const tail = rawLines.slice(-limit).map(line => redactSensitiveText(line).text)
+        return { logPath, lines: tail }
+      }
+      catch {
+        return { logPath, lines: [] }
+      }
+    },
     async shutdown() {
       stopped = true
       const pending: (ChildProcess | null)[] = []
@@ -419,7 +653,6 @@ export async function createPluginRuntime(
         pending.push(child)
       }
       granted.clear()
-      // 等子进程真的退出：别把孤儿进程和未关闭的连接留给下一次启动（或留给测试进程收尾）
       await Promise.all(pending.map(child => stopPluginProcess(child)))
       await capability?.close()
       capability = null
@@ -443,7 +676,6 @@ export async function createPluginRuntime(
   }
 }
 
-/** 读取启用列表；与 registry 的状态文件同一份数据，避免两处解析不一致 */
 function readEnabledIds(pluginsRoot: string): Set<string> {
   const statePath = path.join(pluginsRoot, 'plugins.state.json')
   try {

@@ -17,7 +17,7 @@
 
 import type { PermissionKey } from '../../../shared/constants/permissions'
 
-export type SystemSettingsTabName = 'settings' | 'notify' | 'mod-blacklist' | 'ai' | 'audit'
+export type SystemSettingsTabName = 'settings' | 'notify' | 'mod-blacklist' | 'ai' | 'mcp' | 'audit'
 
 export interface SystemSettingsTab {
   /** 对应 `settings.vue` 里同名插槽 */
@@ -44,6 +44,11 @@ export const SYSTEM_SETTINGS_TABS: SystemSettingsTab[] = [
   {
     name: 'ai',
     label: 'AI 模型',
+    auth: ['settings:read'],
+  },
+  {
+    name: 'mcp',
+    label: 'AI 连接 / MCP',
     auth: ['settings:read'],
   },
   {

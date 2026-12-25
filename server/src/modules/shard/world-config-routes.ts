@@ -1,3 +1,4 @@
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import type { FastifyInstance } from 'fastify'
 import { worldConfigQuerySchema, worldConfigSaveSchema, worldTargetSchema } from '../../../../shared/contracts/world-config'
 import { authorizeInstance } from '../system/auth'
@@ -18,7 +19,7 @@ import { readInstanceWorldOverview } from './world-overview-service'
 export function registerWorldConfigRoutes(app: FastifyInstance) {
   app.get('/app/instance/worlds/overview', async request => {
     const parsed = worldConfigQuerySchema.safeParse(request.query)
-    if (!parsed.success) return businessError('请求参数无效', request)
+    if (!parsed.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     const auth = await authorizeInstance(request, parsed.data.instanceId, 'world:read')
     if (auth.error) return auth.error
     const resolved = await resolveLocalDstInstance(parsed.data.instanceId, request, { ensureClusterDirectory: false })
@@ -29,7 +30,7 @@ export function registerWorldConfigRoutes(app: FastifyInstance) {
 
   app.get('/app/instance/worlds/config', async request => {
     const parsed = worldConfigQuerySchema.safeParse(request.query)
-    if (!parsed.success) return businessError('请求参数无效', request)
+    if (!parsed.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     const auth = await authorizeInstance(request, parsed.data.instanceId, 'world:read')
     if (auth.error) return auth.error
     const resolved = await resolveLocalDstInstance(parsed.data.instanceId, request, { ensureClusterDirectory: false })
@@ -84,7 +85,7 @@ export function registerWorldConfigRoutes(app: FastifyInstance) {
   })
   app.post('/app/instance/worlds/read-seed', async request => {
     const parsed = worldTargetSchema.safeParse(request.body)
-    if (!parsed.success) return businessError('请求参数无效', request)
+    if (!parsed.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     const auth = await authorizeInstance(request, parsed.data.instanceId, 'world:read')
     if (auth.error) return auth.error
     const resolved = await resolveLocalDstInstance(parsed.data.instanceId, request, { ensureClusterDirectory: false })

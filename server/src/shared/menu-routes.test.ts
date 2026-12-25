@@ -24,13 +24,10 @@ import type { MenuRouteItem } from './menu-routes'
  */
 
 /**
- * 暂时从侧边栏隐藏的模块。
- *
- * 隐藏不是「删掉」：这些模块的路由、接口与页面组件都还在，只是入口收起来了，
- * 所以「主导航都有可点入口」那条检查对它们不适用——但必须**显式**列在这里，
- * 而不是靠测试漏过去。将来恢复时删掉名单里的一项，对应用例会立刻要求它重新可点。
+ * 暂时从侧边栏隐藏的模块名单。
+ * 插件模块已完成 v2 扩展生态与 L2 配置表单升级，已重新在主导航开放。
  */
-const TEMPORARILY_HIDDEN_MODULES = new Set(['插件'])
+const TEMPORARILY_HIDDEN_MODULES = new Set<string>([])
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
 
@@ -280,14 +277,15 @@ describe('菜单与路由一致性', () => {
   })
 
 
-  it('商业支持是独立的主导航模块，插件页面保留但暂从菜单隐藏', () => {
+  it('商业支持与插件都是独立的主导航模块', () => {
     const topTitles = menuRouteList.map(item => item.meta.title)
     assert.ok(
       topTitles.includes('商业支持与 Pro'),
       `「商业支持与 Pro」应当是主导航模块，实际顶级模块：${topTitles.join('、')}`,
     )
-    // 插件仍在菜单数据里（页面可访问），但模块入口暂时收起——见 TEMPORARILY_HIDDEN_MODULES
-    assert.ok(topTitles.includes('插件'), `「插件」的模块数据不应当被删掉，实际顶级模块：${topTitles.join('、')}`)
+    assert.ok(topTitles.includes('插件'), `「插件」应当是主导航模块，实际顶级模块：${topTitles.join('、')}`)
+    const pluginGroup = menuRouteList.find(item => item.meta.title === '插件')
+    assert.notEqual(pluginGroup?.meta.menu, false, '「插件」模块已开放，不得继续设为 menu: false')
 
     const pages = collectPages()
     const plugins = pages.find(item => item.meta.title === '插件')

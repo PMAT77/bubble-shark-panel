@@ -8,13 +8,14 @@ import {
   NInput,
   NInputNumber,
   NModal,
+  NProgress,
   NSwitch,
   NTabPane,
   NTabs,
   NTag,
   useMessage,
 } from 'naive-ui'
-import { computed, inject, onMounted, reactive, ref, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { routeLocationKey } from 'vue-router'
 import apiInstance, { type InstanceItem } from '@/api/modules/instance'
 import apiSystem, { type DesktopNetworkSettings } from '@/api/modules/system'
@@ -24,7 +25,10 @@ import { keyboardTabProps } from '@/utils/keyboardTab'
 import MembersSection from '@/views/system/MembersSection.vue'
 import RolesSection from '@/views/system/RolesSection.vue'
 import AiModelSettingsSection from '@/views/system/AiModelSettingsSection.vue'
+import McpAccessSection from '@/views/system/McpAccessSection.vue'
+import PluginsSection from '@/views/system/PluginsSection.vue'
 import type {
+  DesktopDataRootInspectResult,
   DesktopPreferencesSnapshot,
   DesktopReleaseNotesState,
   DesktopUpdateStatus,
@@ -39,7 +43,7 @@ defineOptions({
   name: 'DesktopSettings',
 })
 
-type DesktopSettingsSection = 'general' | 'model'
+type DesktopSettingsSection = 'general' | 'model' | 'mcp' | 'plugins'
 
 const message = useMessage()
 const { auth: hasPermission } = useAppAuth()
@@ -51,6 +55,12 @@ const refreshWorkbench = inject(DESKTOP_WORKBENCH_REFRESH_KEY, null)
 function resolveRequestedSection(tab: unknown): DesktopSettingsSection {
   if ((tab === 'model' || tab === 'ai') && hasPermission('settings:read')) {
     return 'model'
+  }
+  if (tab === 'mcp' && hasPermission('settings:read')) {
+    return 'mcp'
+  }
+  if (tab === 'plugins' && hasPermission('plugin:read')) {
+    return 'plugins'
   }
   return 'general'
 }
@@ -72,6 +82,10 @@ const navItems = computed(() => {
   ]
   if (hasPermission('settings:read')) {
     items.push({ id: 'model', label: 'AI 模型', icon: 'ri:sparkling-2-line' })
+    items.push({ id: 'mcp', label: 'AI 连接 / MCP', icon: 'ri:plug-line' })
+  }
+  if (hasPermission('plugin:read')) {
+    items.push({ id: 'plugins', label: '插件管理', icon: 'ri:puzzle-line' })
   }
   return items
 })
@@ -98,7 +112,9 @@ const detectedProxy = ref<string | null>(null)
 const savingWorldRoot = ref(false)
 const changingDataRoot = ref(false)
 const showDataRootModal = ref(false)
+const dataRootModalMode = ref<'migrate' | 'attach'>('migrate')
 const pendingDataRoot = ref('')
+const pendingDataRootInspect = ref<DesktopDataRootInspectResult | null>(null)
 const syncWorldRootOnDataChange = ref(true)
 const savingPrefs = ref(false)
 
@@ -115,7 +131,9 @@ const firewallBusy = ref(false)
 
 const updateStatus = ref<DesktopUpdateStatus | null>(null)
 const checkingUpdate = ref(false)
+const downloadingUpdate = ref(false)
 const installingUpdate = ref(false)
+let unsubscribeUpdateStatus: (() => void) | null = null
 const releaseNotesModalOpen = ref(false)
 const releaseNotesLoading = ref(false)
 const releaseNotesState = ref<DesktopReleaseNotesState | null>(null)
@@ -173,6 +191,21 @@ async function loadAll() {
 
 onMounted(() => {
   void loadAll()
+  if (bridge?.getUpdateStatus) {
+    void bridge.getUpdateStatus().then((status) => {
+      updateStatus.value = status
+    }).catch(() => {})
+  }
+  if (bridge?.onUpdateStatusChange) {
+    unsubscribeUpdateStatus = bridge.onUpdateStatusChange((next) => {
+      updateStatus.value = next
+    })
+  }
+})
+
+onBeforeUnmount(() => {
+  unsubscribeUpdateStatus?.()
+  unsubscribeUpdateStatus = null
 })
 
 const lanStatusText = computed(() => {
@@ -321,35 +354,71 @@ async function handlePickNewDataRoot() {
   }
 
   pendingDataRoot.value = picked.path
+  pendingDataRootInspect.value = null
   const currentDefaultWorld = prefs.value?.defaultWorldRoot ?? ''
   const currentAutoWorld = prefs.value?.dataRoot ? joinWindowsPath(prefs.value.dataRoot, 'instances') : ''
   syncWorldRootOnDataChange.value = Boolean(currentDefaultWorld && currentAutoWorld && isSameWindowsPath(currentDefaultWorld, currentAutoWorld))
+
+  if (bridge.inspectDataRoot) {
+    try {
+      const inspect = await bridge.inspectDataRoot(picked.path)
+      if (!inspect.ok) {
+        message.error(inspect.error || '目标目录不可用')
+        return
+      }
+      if (inspect.hasDatabase) {
+        dataRootModalMode.value = 'attach'
+        pendingDataRootInspect.value = inspect
+        syncWorldRootOnDataChange.value = true
+        showDataRootModal.value = true
+        return
+      }
+      if (!inspect.isEmpty) {
+        message.warning('目标目录非空且未检测到面板数据库，请选择空目录或包含旧版数据的目录')
+        return
+      }
+    }
+    catch (err) {
+      message.error(err instanceof Error ? err.message : '探测目标目录失败')
+      return
+    }
+  }
+
+  dataRootModalMode.value = 'migrate'
   showDataRootModal.value = true
 }
 
 async function handleConfirmChangeDataRoot() {
   if (!bridge || !hasPermission('settings:write') || changingDataRoot.value || !pendingDataRoot.value) return
+  const mode = dataRootModalMode.value
   changingDataRoot.value = true
   try {
     const res = await bridge.changeDataRoot({
       nextDataRoot: pendingDataRoot.value,
       syncDefaultWorldRoot: syncWorldRootOnDataChange.value,
+      mode,
     })
     if (!res.ok || !res.preferences) {
-      message.error(res.error || '迁移面板数据目录失败')
+      message.error(res.error || (mode === 'attach' ? '关联已有数据目录失败' : '迁移面板数据目录失败'))
       return
     }
     prefs.value = res.preferences
     showDataRootModal.value = false
-    message.success(
-      res.cleanedPreviousRoot
-        ? '面板数据目录已迁移并生效'
-        : '面板数据目录已迁移并生效（原目录文件已保留，核对无误后可手动清理）',
-    )
+    pendingDataRootInspect.value = null
+    if (mode === 'attach') {
+      message.success('已关联并恢复已有面板数据目录')
+    }
+    else {
+      message.success(
+        res.cleanedPreviousRoot
+          ? '面板数据目录已迁移并生效'
+          : '面板数据目录已迁移并生效（原目录文件已保留，核对无误后可手动清理）',
+      )
+    }
     await Promise.all([loadAll(), refreshWorkbench?.()])
   }
   catch (err) {
-    message.error(err instanceof Error ? err.message : '迁移面板数据目录失败')
+    message.error(err instanceof Error ? err.message : (mode === 'attach' ? '关联已有数据目录失败' : '迁移面板数据目录失败'))
   }
   finally {
     changingDataRoot.value = false
@@ -437,25 +506,130 @@ async function handleConfigureFirewall() {
   }
 }
 
+function formatUpdateBytes(bytes?: number | null): string {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return ''
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function formatUpdateSpeed(bytesPerSecond?: number | null): string {
+  if (typeof bytesPerSecond !== 'number' || !Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return ''
+  if (bytesPerSecond < 1024 * 1024) return `${Math.round(bytesPerSecond / 1024)} KB/s`
+  return `${(bytesPerSecond / (1024 * 1024)).toFixed(1)} MB/s`
+}
+
+const isUpdateDownloading = computed(() =>
+  Boolean(downloadingUpdate.value || updateStatus.value?.stage === 'downloading' || updateStatus.value?.downloading),
+)
+
+const isUpdateDownloaded = computed(() =>
+  Boolean(updateStatus.value?.stage === 'downloaded' || updateStatus.value?.downloaded),
+)
+
+const isUpdateInstalling = computed(() =>
+  Boolean(installingUpdate.value || updateStatus.value?.stage === 'installing'),
+)
+
+const updateProgressDetail = computed(() => {
+  const s = updateStatus.value
+  if (!s) return ''
+  const parts: string[] = []
+  if (s.transferredBytes !== null && s.totalBytes !== null && s.totalBytes > 0) {
+    parts.push(`${formatUpdateBytes(s.transferredBytes)} / ${formatUpdateBytes(s.totalBytes)}`)
+  }
+  else if (s.transferredBytes !== null && s.transferredBytes > 0) {
+    parts.push(`已下载 ${formatUpdateBytes(s.transferredBytes)}`)
+  }
+  const speed = formatUpdateSpeed(s.bytesPerSecond)
+  if (speed) parts.push(speed)
+  return parts.join(' · ')
+})
+
 async function handleCheckUpdate() {
   if (!bridge || checkingUpdate.value) return
   checkingUpdate.value = true
   try {
     updateStatus.value = await bridge.checkAppUpdate()
+    if (updateStatus.value?.error) {
+      message.warning(updateStatus.value.error)
+    }
+  }
+  catch (err) {
+    message.error(err instanceof Error ? err.message : '检查更新失败')
   }
   finally {
     checkingUpdate.value = false
   }
 }
 
-async function handleInstallUpdate() {
-  if (!bridge || installingUpdate.value) return
+async function handleDownloadUpdate() {
+  if (!bridge || isUpdateDownloading.value) return
+  if (updateStatus.value?.isPortable) {
+    await handleOpenManualDownload()
+    return
+  }
+  downloadingUpdate.value = true
+  try {
+    if (bridge.downloadAppUpdate) {
+      const next = await bridge.downloadAppUpdate()
+      updateStatus.value = next
+      if (next.stage === 'error' && next.error) {
+        message.error(next.error)
+      }
+      else if (next.downloaded) {
+        message.success(`新版本 v${next.latestVersion ?? ''} 已下载完成，点击「重启并安装」即可升级`)
+      }
+    }
+    else {
+      await bridge.downloadAndInstallUpdate()
+    }
+  }
+  catch (err) {
+    message.error(err instanceof Error ? err.message : '下载更新失败')
+  }
+  finally {
+    downloadingUpdate.value = false
+  }
+}
+
+async function handleCancelUpdateDownload() {
+  if (!bridge?.cancelAppUpdateDownload) return
+  try {
+    updateStatus.value = await bridge.cancelAppUpdateDownload()
+    message.info('已取消更新下载')
+  }
+  catch (err) {
+    message.error(err instanceof Error ? err.message : '取消下载失败')
+  }
+}
+
+async function handleQuitAndInstall() {
+  if (!bridge || isUpdateInstalling.value) return
   installingUpdate.value = true
   try {
-    await bridge.downloadAndInstallUpdate()
+    const res = bridge.quitAndInstallUpdate
+      ? await bridge.quitAndInstallUpdate()
+      : (await bridge.downloadAndInstallUpdate(), { ok: true })
+    if (!res.ok && !res.cancelled && res.error) {
+      message.error(res.error)
+    }
+  }
+  catch (err) {
+    message.error(err instanceof Error ? err.message : '启动安装程序失败')
   }
   finally {
     installingUpdate.value = false
+  }
+}
+
+async function handleOpenManualDownload() {
+  if (!bridge) return
+  const url = updateStatus.value?.releaseUrl || 'https://github.com/PMAT77/bubble-shark-panel/releases/latest'
+  try {
+    await bridge.openExternalUrl(url)
+  }
+  catch (err) {
+    message.error(err instanceof Error ? err.message : '打开下载页面失败')
   }
 }
 
@@ -693,7 +867,7 @@ async function handleReleaseNotesSeen() {
                     :disabled="changingDataRoot || activeInstancesBusy"
                     @click="handlePickNewDataRoot"
                   >
-                    迁移数据目录
+                    更改 / 迁移目录
                   </NButton>
                 </div>
               </div>
@@ -779,47 +953,108 @@ async function handleReleaseNotesSeen() {
 
           <!-- 5. 桌面端版本与更新 -->
           <NCard v-if="bridge" title="桌面客户端更新" size="small">
-            <div class="flex flex-wrap items-center justify-between gap-3 text-sm">
-              <div>
-                <div>当前版本：v{{ bridge.version }}</div>
-                <div v-if="updateStatus?.error" class="mt-0.5 text-xs text-amber-400">
-                  {{ updateStatus.error }}
+            <div class="space-y-3 text-sm">
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="min-w-0 flex-1">
+                  <div>当前版本：v{{ bridge.version }}</div>
+                  <div v-if="updateStatus?.stage === 'error' && updateStatus.error" class="mt-0.5 text-xs text-amber-400">
+                    {{ updateStatus.error }}
+                  </div>
+                  <div v-else-if="isUpdateInstalling" class="mt-0.5 text-xs text-[#F5B36B]">
+                    正在安全停服并启动安装程序，请勿强制结束进程…
+                  </div>
+                  <div v-else-if="isUpdateDownloaded" class="mt-0.5 text-xs text-emerald-400">
+                    v{{ updateStatus?.latestVersion }} 已下载并校验完成，重启后将静默升级
+                  </div>
+                  <div v-else-if="isUpdateDownloading" class="mt-0.5 text-xs text-muted-foreground">
+                    后台下载中，不影响正在运行的世界{{ updateProgressDetail ? ` · ${updateProgressDetail}` : '' }}
+                  </div>
+                  <div v-else-if="updateStatus?.updateAvailable" class="mt-0.5 text-xs text-[#F5B36B]">
+                    发现新版本 v{{ updateStatus.latestVersion }}
+                  </div>
+                  <div v-else-if="updateStatus && !updateStatus.checking && !updateStatus.updateAvailable" class="mt-0.5 text-xs text-muted-foreground">
+                    当前已是最新版本
+                  </div>
                 </div>
-                <div v-else-if="updateStatus && !updateStatus.checking && !updateStatus.updateAvailable" class="mt-0.5 text-xs text-muted-foreground">
-                  当前已是最新版本
+                <div class="flex flex-wrap items-center gap-2">
+                  <NButton size="small" @click="openReleaseNotes">
+                    更新日志
+                  </NButton>
+                  <NButton
+                    v-if="updateStatus?.updateAvailable && updateStatus.releaseNotes"
+                    size="small"
+                    secondary
+                    @click="openAvailableUpdateNotes"
+                  >
+                    查看新版本内容
+                  </NButton>
+                  <NButton
+                    v-if="!isUpdateDownloading && !isUpdateInstalling"
+                    size="small"
+                    :loading="checkingUpdate"
+                    @click="handleCheckUpdate"
+                  >
+                    检查更新
+                  </NButton>
+                  <NButton
+                    v-if="isUpdateDownloading"
+                    size="small"
+                    secondary
+                    @click="handleCancelUpdateDownload"
+                  >
+                    取消下载
+                  </NButton>
+                  <NButton
+                    v-else-if="isUpdateDownloaded && !updateStatus?.isPortable"
+                    size="small"
+                    type="primary"
+                    :loading="isUpdateInstalling"
+                    @click="handleQuitAndInstall"
+                  >
+                    {{ isUpdateInstalling ? '准备安装…' : `重启并安装 ${updateStatus?.latestVersion ?? ''}`.trim() }}
+                  </NButton>
+                  <NButton
+                    v-else-if="updateStatus?.updateAvailable"
+                    size="small"
+                    type="primary"
+                    @click="handleDownloadUpdate"
+                  >
+                    {{ updateStatus.isPortable ? `前往下载 ${updateStatus.latestVersion}` : updateStatus.stage === 'error' ? '重试下载' : `下载更新 ${updateStatus.latestVersion}` }}
+                  </NButton>
+                  <NButton
+                    v-if="updateStatus?.stage === 'error' && updateStatus.releaseUrl"
+                    size="small"
+                    secondary
+                    @click="handleOpenManualDownload"
+                  >
+                    浏览器手动下载
+                  </NButton>
                 </div>
               </div>
-              <div class="flex flex-wrap items-center gap-2">
-                <NButton size="small" @click="openReleaseNotes">
-                  更新日志
-                </NButton>
-                <NButton
-                  v-if="updateStatus?.updateAvailable && updateStatus.releaseNotes"
-                  size="small"
-                  secondary
-                  @click="openAvailableUpdateNotes"
-                >
-                  查看新版本内容
-                </NButton>
-                <NButton size="small" :loading="checkingUpdate" @click="handleCheckUpdate">
-                  检查更新
-                </NButton>
-                <NButton
-                  v-if="updateStatus?.updateAvailable"
-                  size="small"
-                  type="primary"
-                  :loading="installingUpdate"
-                  @click="handleInstallUpdate"
-                >
-                  {{ updateStatus.isPortable ? `前往下载 ${updateStatus.latestVersion}` : `下载并安装 ${updateStatus.latestVersion}` }}
-                </NButton>
-              </div>
+
+              <NProgress
+                v-if="isUpdateDownloading"
+                type="line"
+                :percentage="updateStatus?.progressPercent ?? 0"
+                :height="6"
+                color="#E8923A"
+              />
             </div>
           </NCard>
         </template>
 
         <AiModelSettingsSection
           v-else-if="activeSection === 'model' && hasPermission('settings:read')"
+          variant="desktop"
+        />
+
+        <McpAccessSection
+          v-else-if="activeSection === 'mcp' && hasPermission('settings:read')"
+          variant="desktop"
+        />
+
+        <PluginsSection
+          v-else-if="activeSection === 'plugins' && hasPermission('plugin:read')"
           variant="desktop"
         />
       </div>
@@ -833,23 +1068,39 @@ async function handleReleaseNotesSeen() {
       @seen="handleReleaseNotesSeen"
     />
 
-    <NModal v-model:show="showDataRootModal" preset="card" title="确认迁移面板数据目录" style="width: 500px; max-width: 94vw;">
+    <NModal
+      v-model:show="showDataRootModal"
+      preset="card"
+      :title="dataRootModalMode === 'attach' ? '确认关联已有面板数据目录' : '确认迁移面板数据目录'"
+      style="width: 500px; max-width: 94vw;"
+    >
       <div class="space-y-3 text-sm">
         <div class="rounded border border-border/60 bg-black/20 p-3 text-xs space-y-1.5">
           <div>
-            <span class="text-muted-foreground">原目录：</span>
+            <span class="text-muted-foreground">{{ dataRootModalMode === 'attach' ? '当前目录：' : '原目录：' }}</span>
             <span class="font-mono break-all">{{ prefs?.dataRoot }}</span>
           </div>
           <div>
-            <span class="text-muted-foreground">新目录：</span>
+            <span class="text-muted-foreground">{{ dataRootModalMode === 'attach' ? '关联目录：' : '新目录：' }}</span>
             <span class="font-mono break-all text-amber-400">{{ pendingDataRoot }}</span>
+          </div>
+          <div v-if="dataRootModalMode === 'attach' && pendingDataRootInspect" class="pt-1 text-[#82d99d]">
+            检测到有效面板数据库 · {{ pendingDataRootInspect.instanceCount }} 个世界目录
+            <span v-if="pendingDataRootInspect.backupCount > 0"> · {{ pendingDataRootInspect.backupCount }} 个备份</span>
+            <span v-if="pendingDataRootInspect.updatedAt" class="text-muted-foreground">
+              （更新于 {{ new Date(pendingDataRootInspect.updatedAt).toLocaleString() }}）
+            </span>
           </div>
         </div>
         <NCheckbox v-model:checked="syncWorldRootOnDataChange">
           同时将默认世界安装目录设为 <span class="font-mono text-xs">{{ suggestedSyncedWorldRoot }}</span>
         </NCheckbox>
         <p class="text-xs text-muted-foreground">
-          迁移期间会短暂重启本地服务；数据库、备份、SteamCMD 与日志将复制到新目录，已有世界文件保留在原安装路径不动。
+          {{
+            dataRootModalMode === 'attach'
+              ? '将短暂重启本地服务并直接接管该目录中的数据库与世界配置，不会覆盖或删除任何原文件。'
+              : '迁移期间会短暂重启本地服务；数据库、备份、SteamCMD 与日志将复制到新目录，已有世界文件保留在原安装路径不动。'
+          }}
         </p>
       </div>
       <template #footer>
@@ -858,7 +1109,7 @@ async function handleReleaseNotesSeen() {
             取消
           </NButton>
           <NButton type="primary" :loading="changingDataRoot" @click="handleConfirmChangeDataRoot">
-            确认迁移
+            {{ dataRootModalMode === 'attach' ? '确认关联并恢复' : '确认迁移' }}
           </NButton>
         </div>
       </template>

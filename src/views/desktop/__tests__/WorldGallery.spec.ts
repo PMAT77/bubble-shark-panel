@@ -1,8 +1,9 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { NAlert, NModal, NSelect } from 'naive-ui'
+import { NAlert, NInput, NModal, NSelect } from 'naive-ui'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import WorldGallery from '../WorldGallery.vue'
-import { DESKTOP_ROUTE_NAMES } from '../desktop-routes'
+import WorldEmptyIllustration from '../components/WorldEmptyIllustration.vue'
+import { DESKTOP_PATHS, DESKTOP_ROUTE_NAMES } from '../desktop-routes'
 
 const {
   pushMock,
@@ -69,6 +70,7 @@ describe('WorldGallery.vue', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.clear()
+    sessionStorage.clear()
     window.bspDesktop = {
       version: '1.1.0',
       isPortable: false,
@@ -84,10 +86,17 @@ describe('WorldGallery.vue', () => {
       checkFirewallStatus: vi.fn(),
       configureFirewallWithUac: vi.fn(),
       restartBackend: vi.fn(),
+      getUpdateStatus: vi.fn(),
       checkAppUpdate: vi.fn(),
+      downloadAppUpdate: vi.fn(),
+      cancelAppUpdateDownload: vi.fn(),
+      quitAndInstallUpdate: vi.fn(),
       downloadAndInstallUpdate: vi.fn(),
+      onUpdateStatusChange: vi.fn(() => () => {}),
       getDesktopPreferences: vi.fn(),
       updateDesktopPreferences: vi.fn(),
+      inspectDataRoot: vi.fn(),
+      discoverExistingDataRoots: vi.fn(),
       changeDataRoot: vi.fn(),
       getReleaseNotes: vi.fn(),
       markReleaseNotesSeen: vi.fn(),
@@ -374,5 +383,50 @@ describe('WorldGallery.vue', () => {
     resolveImport()
     await flushPromises()
     wrapper.unmount()
+  })
+
+  it('renders custom empty illustration and hides filter input when no worlds exist', async () => {
+    sessionStorage.setItem('bspDesktopSkippedWizard', '1')
+    getInstanceListMock.mockResolvedValue({ data: [] })
+
+    const wrapper = mount(WorldGallery, { global: { stubs: { FaIcon: true } } })
+    await flushPromises()
+
+    expect(wrapper.findComponent(WorldEmptyIllustration).exists()).toBe(true)
+    expect(wrapper.find('svg[aria-hidden="true"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('尚未配置饥荒世界')
+    expect(wrapper.find('input[placeholder="筛选世界"]').exists()).toBe(false)
+
+    const createBtn = wrapper.findAll('button').find(b => b.text().trim() === '开始引导创建')
+    expect(createBtn).toBeDefined()
+    await createBtn!.trigger('click')
+    expect(pushMock).toHaveBeenCalledWith(DESKTOP_PATHS.setup)
+  })
+
+  it('renders filter empty state instead of no-world placeholder when search misses', async () => {
+    getInstanceListMock.mockResolvedValue({
+      data: [
+        { id: 'inst-1', name: '篝火测试服', status: 'stopped', gamePort: 10999 },
+      ],
+    })
+
+    const wrapper = mount(WorldGallery, { global: { stubs: { FaIcon: true } } })
+    await flushPromises()
+
+    const filterInput = wrapper.findComponent(NInput)
+    expect(filterInput.exists()).toBe(true)
+    filterInput.vm.$emit('update:value', '不存在的世界')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('未找到匹配「不存在的世界」的世界')
+    expect(wrapper.text()).not.toContain('尚未配置饥荒世界')
+    expect(wrapper.findComponent(WorldEmptyIllustration).exists()).toBe(false)
+
+    const clearBtn = wrapper.findAll('button').find(b => b.text().trim() === '清空筛选')
+    expect(clearBtn).toBeDefined()
+    await clearBtn!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('篝火测试服')
   })
 })

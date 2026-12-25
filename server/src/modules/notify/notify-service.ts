@@ -8,7 +8,7 @@ import {
   updateNotifyChannel,
 } from '../../shared/db/index'
 import type { DbNotifyChannel, DbNotifySettings } from '../../shared/db/index'
-import { emitPanelEvent, subscribePanelEvent } from './events'
+import { emitPanelEvent, isNotifyChannelEventType, subscribePanelEvent } from './events'
 import type { PanelEvent } from './events'
 import { buildNotification, parseChannelConfig, sendNotification } from './channels'
 
@@ -80,6 +80,10 @@ export async function deliverToChannel(
 }
 
 export async function dispatchToChannels(app: FastifyInstance, event: PanelEvent): Promise<void> {
+  // 仅向通知渠道分发既有 6 类告警事件，防止聊天/玩家进出等高频扩展事件轰炸告警群
+  if (!isNotifyChannelEventType(event.type)) {
+    return
+  }
   const settings = await getNotifySettings()
   if (!settings.enabled) {
     return

@@ -1,3 +1,4 @@
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import { randomUUID } from 'node:crypto'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { ApiErrorResponse, ApiSuccessResponse } from '../../../../shared/contracts/api'
@@ -68,7 +69,7 @@ export function registerShardModule(app: FastifyInstance) {
   app.get('/app/instance/shards', async (request): Promise<ApiSuccessResponse<ShardListDto> | ApiErrorResponse> => {
     const query = shardInstanceQuerySchema.safeParse(request.query ?? {})
     if (!query.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = query.data.instanceId
     const authorized = await authorizeInstance(request, instanceId, 'world:read')
@@ -98,7 +99,7 @@ export function registerShardModule(app: FastifyInstance) {
   app.post('/app/instance/shards/init-caves', async (request): Promise<ApiSuccessResponse<ShardInitCavesResult> | ApiErrorResponse> => {
     const query = shardInstanceQuerySchema.safeParse(request.query ?? {})
     if (!query.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const instanceId = query.data.instanceId
     const authorized = await authorizeInstance(request, instanceId, 'world:write')
@@ -122,7 +123,7 @@ export function registerShardModule(app: FastifyInstance) {
   app.put('/app/instance/shards', async (request): Promise<ApiSuccessResponse<ShardSaveResult> | ApiErrorResponse> => {
     const body = shardSavePayloadSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const payload: ShardSavePayload = body.data
     const instanceId = payload.instanceId
@@ -174,7 +175,7 @@ export function registerShardModule(app: FastifyInstance) {
   app.post('/app/instance/shards/read-world-seed', async (request): Promise<ApiSuccessResponse<ShardWorldSeedProbe> | ApiErrorResponse> => {
     const body = shardReadWorldSeedPayloadSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const authorized = await authorizeInstance(request, body.data.instanceId, 'world:read')
     if (authorized.error) {
@@ -201,7 +202,7 @@ export function registerShardModule(app: FastifyInstance) {
   app.get('/app/instance/shards/snapshots', async (request): Promise<ApiSuccessResponse<ShardSnapshotsDto> | ApiErrorResponse> => {
     const query = shardSnapshotsQuerySchema.safeParse(request.query ?? {})
     if (!query.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const authorized = await authorizeInstance(request, query.data.instanceId, 'world:read')
     if (authorized.error) {
@@ -241,7 +242,7 @@ export function registerShardModule(app: FastifyInstance) {
   app.post('/app/instance/shards/rollback', async (request): Promise<ApiSuccessResponse<ShardMaintenanceResult> | ApiErrorResponse> => {
     const body = shardRollbackPayloadSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const payload = body.data
     const authorized = await authorizeInstance(request, payload.instanceId, 'world:rollback')
@@ -267,7 +268,7 @@ export function registerShardModule(app: FastifyInstance) {
   app.post('/app/instance/shards/reset-world-with-seed', async (request): Promise<ApiSuccessResponse<ShardResetWorldWithSeedResult> | ApiErrorResponse> => {
     const body = shardResetWorldWithSeedPayloadSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const authorized = await authorizeInstance(request, body.data.instanceId, 'world:reset')
     if (authorized.error) {
@@ -289,7 +290,7 @@ export function registerShardModule(app: FastifyInstance) {
   app.post('/app/instance/shards/reset-world', async (request): Promise<ApiSuccessResponse<ShardMaintenanceResult> | ApiErrorResponse> => {
     const body = shardResetWorldPayloadSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const payload = body.data
     const authorized = await authorizeInstance(request, payload.instanceId, 'world:reset')

@@ -1,3 +1,4 @@
+import { ErrorCode } from '../../../../shared/constants/error-code'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { ApiErrorResponse, ApiSuccessResponse } from '../../../../shared/contracts/api'
 import {
@@ -142,6 +143,106 @@ export async function queryInstanceOnlineRoster(instance: ResolvedLocalDstInstan
   })
 }
 
+/** 供路由与 MCP 复用的踢出玩家核心流程（保持单一实现与控制台探测/复查逻辑） */
+export async function executePlayerKick(input: {
+  instanceId: string
+  kuId: string
+  requestedWorld?: WorldId
+  logger?: {
+    info: (obj: Record<string, unknown>, msg: string) => void
+    warn: (obj: Record<string, unknown>, msg: string) => void
+  }
+}): Promise<{ ok: true, verified: boolean, message: string } | { ok: false, message: string, code?: string }> {
+  const { instanceId, kuId, requestedWorld, logger } = input
+  if (!kuId.trim()) {
+    return { ok: false, message: '游戏没有给出这个玩家的 ID，无法踢出' }
+  }
+  if (!isSafeCommandUserId(kuId)) {
+    return { ok: false, message: '这个玩家的 ID 形状异常，面板无法安全地下发踢出命令' }
+  }
+  const fakeReq = { id: 'internal-kick' } as FastifyRequest
+  const resolved = await resolveLocalDstInstance(instanceId, fakeReq, { messages: PLAYER_RESOLVE_MESSAGES })
+  if (!resolved.ok) {
+    return { ok: false, message: resolved.error.error || '实例不可用', code: resolved.error.code }
+  }
+  try {
+    const plans = await planShardQueries(resolved.instance)
+    if (requestedWorld && !plans.some(plan => plan.shard === requestedWorld)) {
+      return { ok: false, message: '该实例不存在指定世界' }
+    }
+    const before = await queryOnlineSnapshots(instanceId, plans, PROBE_TIMEOUT_MS)
+    await rememberOnlineNames(instanceId, before)
+    const location = resolvePlayerLocation(before, kuId)
+    if (location.status === 'offline') {
+      return { ok: true, verified: true, message: '该玩家已经不在房间里' }
+    }
+
+    let targetShard: WorldId = location.shard ?? requestedWorld ?? plans.find(plan => plan.world?.role === 'master')?.shard ?? 'master'
+    if (location.status === 'unknown' && !requestedWorld) {
+      return { ok: false, message: '暂时无法确定玩家所在世界，请刷新在线名单后重试' }
+    }
+
+    const probe = await probeConsole(instanceId, targetShard)
+    if (!probe.alive) {
+      logger?.warn({ instanceId, shard: targetShard }, '控制台自检没有回声，判定为通路不可用')
+      return { ok: false, message: '面板发不出命令到房间，请重启面板后重试' }
+    }
+
+    const ownerTarget = isRoomOwner(probe.hostUserId, kuId)
+    const action: PlayerActionKind = ownerTarget ? 'despawn' : 'kick'
+    if (ownerTarget) {
+      logger?.info({ instanceId, kuId }, '目标是房间主人：改用移出世界')
+    }
+
+    let current = location
+    for (let round = 0; round < KICK_ATTEMPT_LIMIT; round += 1) {
+      const cursor = currentLogCursor(instanceId)
+      const command = ownerTarget ? buildDespawnCommand(kuId) : buildKickCommand(kuId)
+      const sent = await sendInstanceContainerCommand(instanceId, command, targetShard)
+      if (!sent.ok) {
+        if (round === 0) {
+          return { ok: false, message: sent.message ?? '踢出失败' }
+        }
+        break
+      }
+
+      await delay(RECHECK_DELAY_MS)
+      const after = await queryOnlineSnapshots(instanceId, plans, RECHECK_TIMEOUT_MS)
+      current = resolvePlayerLocation(after, kuId)
+      if (logger) {
+        logPlayerAction({ log: logger } as FastifyRequest, instanceId, {
+          action,
+          kuId,
+          shard: targetShard,
+          sinceId: cursor,
+          outcome: current.status,
+        })
+      }
+      if (current.status !== 'online') {
+        break
+      }
+      targetShard = current.shard ?? targetShard
+    }
+
+    if (current.status === 'online' && logger) {
+      await dumpClientTable({ log: logger } as FastifyRequest, instanceId, targetShard)
+    }
+
+    const outcome = describePlayerActionOutcome({
+      stillOnline: current.status === 'online' ? true : current.status === 'offline' ? false : null,
+      action,
+    })
+    return {
+      ok: true,
+      verified: outcome.verified,
+      message: outcome.message,
+    }
+  }
+  catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : '踢出失败' }
+  }
+}
+
 /**
  * player 模块：DST 玩家名单（adminlist.txt / blocklist.txt / whitelist.txt）、
  * 在线玩家与踢出 / 封禁。
@@ -154,7 +255,7 @@ export function registerPlayerModule(app: FastifyInstance) {
   app.get('/app/instance/players', async (request): Promise<ApiSuccessResponse<PlayerListDto> | ApiErrorResponse> => {
     const query = playerListQuerySchema.safeParse(request.query ?? {})
     if (!query.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const authorized = await authorizeInstance(request, query.data.instanceId, 'player:read')
     if (authorized.error) {
@@ -184,7 +285,7 @@ export function registerPlayerModule(app: FastifyInstance) {
   app.put('/app/instance/players', async (request): Promise<ApiSuccessResponse<PlayerListSaveResult> | ApiErrorResponse> => {
     const body = playerListSavePayloadSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const payload = body.data
     const authorized = await authorizeInstance(request, payload.instanceId, 'player:write')
@@ -217,7 +318,7 @@ export function registerPlayerModule(app: FastifyInstance) {
   app.get('/app/instance/players/online', async (request): Promise<ApiSuccessResponse<PlayerOnlineRosterDto> | ApiErrorResponse> => {
     const query = playerProfileQuerySchema.safeParse(request.query ?? {})
     if (!query.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const authorized = await authorizeInstance(request, query.data.instanceId, 'player:read')
     if (authorized.error) {
@@ -240,7 +341,7 @@ export function registerPlayerModule(app: FastifyInstance) {
   app.get('/app/instance/players/profiles', async (request): Promise<ApiSuccessResponse<PlayerProfileSearchResult> | ApiErrorResponse> => {
     const query = playerProfileQuerySchema.safeParse(request.query ?? {})
     if (!query.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const authorized = await authorizeInstance(request, query.data.instanceId, 'player:read')
     if (authorized.error) {
@@ -280,7 +381,7 @@ export function registerPlayerModule(app: FastifyInstance) {
   app.post('/app/instance/players/profiles/sync', async (request): Promise<ApiSuccessResponse<PlayerProfileSyncResult> | ApiErrorResponse> => {
     const body = playerProfileQuerySchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const authorized = await authorizeInstance(request, body.data.instanceId, 'player.profile:write')
     if (authorized.error) {
@@ -304,7 +405,7 @@ export function registerPlayerModule(app: FastifyInstance) {
   app.put('/app/instance/players/profiles/note', async (request): Promise<ApiSuccessResponse<PlayerProfileSearchResult> | ApiErrorResponse> => {
     const body = playerProfileNotePayloadSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const authorized = await authorizeInstance(request, body.data.instanceId, 'player.profile:write')
     if (authorized.error) {
@@ -339,125 +440,27 @@ export function registerPlayerModule(app: FastifyInstance) {
   app.post('/app/instance/players/kick', async (request): Promise<ApiSuccessResponse<PlayerKickResult> | ApiErrorResponse> => {
     const body = playerKickPayloadSchema.safeParse(request.body ?? {})
     if (!body.success) {
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const { instanceId, kuId } = body.data
     const authorized = await authorizeInstance(request, instanceId, 'player:kick')
     if (authorized.error) {
       return authorized.error
     }
-    /**
-     * 踢出比封禁宽松：离线 / 局域网进来的路人没有 Klei 账号，ID 形状不受面板控制，
-     * 但清场同样需要踢得掉他。所以这里只要求「能安全拼进 Lua 命令」——
-     * 拼不进去的一律拒绝，绝不把未校验的字符串交给命令层。
-     */
-    if (!kuId.trim()) {
-      return businessError('游戏没有给出这个玩家的 ID，无法踢出', request)
+    const result = await executePlayerKick({
+      instanceId,
+      kuId,
+      requestedWorld: body.data.worldId ?? body.data.shard,
+      logger: request.log,
+    })
+    if (!result.ok) {
+      return businessError(result.message, request)
     }
-    if (!isSafeCommandUserId(kuId)) {
-      return businessError('这个玩家的 ID 形状异常，面板无法安全地下发踢出命令', request)
-    }
-    const resolved = await resolveLocalDstInstance(instanceId, request, { messages: PLAYER_RESOLVE_MESSAGES })
-    if (!resolved.ok) {
-      return resolved.error
-    }
-    try {
-      const plans = await planShardQueries(resolved.instance)
-      const requestedWorld = body.data.worldId ?? body.data.shard
-      if (requestedWorld && !plans.some(plan => plan.shard === requestedWorld)) return businessError('该实例不存在指定世界', request)
-      const before = await queryOnlineSnapshots(instanceId, plans, PROBE_TIMEOUT_MS)
-      await rememberOnlineNames(instanceId, before)
-      const location = resolvePlayerLocation(before, kuId)
-      if (location.status === 'offline') {
-        return success({
-          isSuccess: true,
-          verified: true,
-          message: '该玩家已经不在房间里',
-        }, request)
-      }
-
-      // 当前查询定位优先于客户端旧位置；跨世界迁移后不能把动作发到旧世界。
-      let targetShard: WorldId = location.shard ?? requestedWorld ?? plans.find(plan => plan.world?.role === 'master')?.shard ?? 'master'
-      if (location.status === 'unknown' && !requestedWorld) return businessError('暂时无法确定玩家所在世界，请刷新在线名单后重试', request)
-
-      // 先确认面板写得进游戏、游戏也真的执行了，再谈踢不踢得掉
-      const probe = await probeConsole(instanceId, targetShard)
-      if (!probe.alive) {
-        request.log.warn({ instanceId, shard: targetShard }, '控制台自检没有回声，判定为通路不可用')
-        return businessError('面板发不出命令到房间，请重启面板后重试', request)
-      }
-
-      /**
-       * 目标是房间主人时换一条路：把他移出世界。
-       *
-       * 集群令牌属于房间主人时，服务器自己那条 [Host] 连接与他共用同一个 userid，
-       * `TheNet:Kick` 会落到那条假连接上（实测：不报错、人也不掉线）。官方的
-       * `c_despawn` 内部先按 userid 在连接表里找人（跳过 [Host]），再到 AllPlayers
-       * 里找唯一的玩家实体，把人送回角色选择界面——这是这条连接上唯一能生效的动作。
-       */
-      const ownerTarget = isRoomOwner(probe.hostUserId, kuId)
-      const action: PlayerActionKind = ownerTarget ? 'despawn' : 'kick'
-      if (ownerTarget) {
-        request.log.info({ instanceId, kuId }, '目标是房间主人：改用移出世界')
-      }
-
-      /**
-       * 最多下发两条命令。
-       *
-       * 第一轮之后玩家还在房间里，说明这一条没起作用：他可能刚迁到另一个世界
-       * （命令发错了分片），也可能就是这一次没被游戏执行。两条命令的代价远小于
-       * 「管理员点了没反应、还得自己再点一次」，所以换分片重发或原样补发一次。
-       * 只在「复查确认他还在」时才补发——查不到结果时再发一条只会更乱。
-       */
-      let current = location
-      for (let round = 0; round < KICK_ATTEMPT_LIMIT; round += 1) {
-        const cursor = currentLogCursor(instanceId)
-        const command = ownerTarget ? buildDespawnCommand(kuId) : buildKickCommand(kuId)
-        const sent = await sendInstanceContainerCommand(instanceId, command, targetShard)
-        if (!sent.ok) {
-          if (round === 0) {
-            return businessError(sent.message ?? '踢出失败', request)
-          }
-          // 补发没送达：按已经下发过的那一条如实回报
-          break
-        }
-
-        await delay(RECHECK_DELAY_MS)
-        const after = await queryOnlineSnapshots(instanceId, plans, RECHECK_TIMEOUT_MS)
-        current = resolvePlayerLocation(after, kuId)
-        logPlayerAction(request, instanceId, {
-          action,
-          kuId,
-          shard: targetShard,
-          sinceId: cursor,
-          outcome: current.status,
-        })
-        if (current.status !== 'online') {
-          break
-        }
-        // 玩家可能刚迁到另一个世界：命令发错分片时补发一次，而不是直接判失败
-        targetShard = current.shard ?? targetShard
-      }
-
-      if (current.status === 'online') {
-        // 两条命令都没把人弄走：把游戏侧看到的连接表抄进日志，下一轮排查不用再猜
-        await dumpClientTable(request, instanceId, targetShard)
-      }
-
-      const outcome = describePlayerActionOutcome({
-        stillOnline: current.status === 'online' ? true : current.status === 'offline' ? false : null,
-        action,
-      })
-      return success({
-        isSuccess: true,
-        verified: outcome.verified,
-        message: outcome.message,
-      }, request)
-    }
-    catch (error) {
-      const message = error instanceof Error ? error.message : '踢出失败'
-      return businessError(message, request)
-    }
+    return success({
+      isSuccess: true,
+      verified: result.verified,
+      message: result.message,
+    }, request)
   })
 
   app.post('/app/instance/players/ban', async (request): Promise<ApiSuccessResponse<PlayerBanResult> | ApiErrorResponse> => {
@@ -469,7 +472,7 @@ export function registerPlayerModule(app: FastifyInstance) {
       if (typeof rawKuId === 'string' && rawKuId.trim() && !isValidKuId(rawKuId)) {
         return businessError('这个玩家不是 Klei 账号，封禁对他无效：临时身份的 ID 每次进服都会变', request)
       }
-      return businessError('请求参数无效', request)
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const { instanceId, kuId } = body.data
     const authorized = await authorizeInstance(request, instanceId, 'player:ban')

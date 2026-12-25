@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { generateKeyPairSync, sign as signWithKey } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -7,9 +8,17 @@ import { fileURLToPath } from 'node:url'
 import Fastify from 'fastify'
 import type { FastifyInstance } from 'fastify'
 import { commercialSupportSchema } from '../../../../shared/contracts/commercial'
+import {
+  canonicalizeLicensePayload,
+  encodeLicenseActivationCode,
+  licenseStatusResponseSchema,
+  type LicensePayload,
+} from '../../../../shared/contracts/license'
 import { registerAuthModule } from '../auth/index'
-import { registerSystemModule } from './index'
-import { closeDatabase, initDatabase } from '../../shared/db/index'
+import { registerCommercialSupportRoutes } from './commercial'
+import { closeDatabase, findUserByToken, initDatabase } from '../../shared/db/index'
+import { createApiTokenRecord } from '../../shared/db/api-token-repository'
+import { clearLicenseCache } from '../../shared/license/index'
 
 /**
  * 「商业支持与 Pro」接口的测试。
@@ -34,8 +43,32 @@ interface ApiEnvelope<T> {
   data: T
 }
 
+const licenseKeypair = generateKeyPairSync('ed25519')
+const licenseFilePath = path.join(workDir, 'license.json')
+const originalLicenseFile = process.env.BSP_LICENSE_FILE
+const originalLicensePubKey = process.env.BSP_LICENSE_PUBLIC_KEY
+
+function makeSignedLicense(overrides: Partial<LicensePayload> = {}) {
+  const payload: LicensePayload = {
+    version: 1,
+    customer: '路由测试客户',
+    capabilities: ['remote-backup'],
+    issuedAt: new Date('2026-09-01T00:00:00.000Z').toISOString(),
+    expiresAt: null,
+    fingerprint: null,
+    ...overrides,
+  }
+  const signature = signWithKey(
+    null,
+    Buffer.from(canonicalizeLicensePayload(payload), 'utf8'),
+    licenseKeypair.privateKey,
+  ).toString('base64')
+  return { payload, signature }
+}
+
 let app: FastifyInstance
 let token = ''
+let patToken = ''
 
 function parseBody<T>(body: string): ApiEnvelope<T> {
   return JSON.parse(body) as ApiEnvelope<T>
@@ -43,6 +76,9 @@ function parseBody<T>(body: string): ApiEnvelope<T> {
 
 describe('commercial support routes', () => {
   before(async () => {
+    process.env.BSP_LICENSE_FILE = licenseFilePath
+    process.env.BSP_LICENSE_PUBLIC_KEY = (licenseKeypair.publicKey.export({ type: 'spki', format: 'der' }) as Buffer).toString('base64')
+    clearLicenseCache()
     await initDatabase(dbFilePath, migrationsFolder, {
       adminUsername: 'superadmin',
       adminPassword: '123456',
@@ -50,7 +86,7 @@ describe('commercial support routes', () => {
     })
     app = Fastify({ logger: false })
     registerAuthModule(app)
-    registerSystemModule(app)
+    registerCommercialSupportRoutes(app)
     await app.ready()
     const login = await app.inject({
       method: 'POST',
@@ -60,11 +96,29 @@ describe('commercial support routes', () => {
     const body = parseBody<{ token: string }>(login.body)
     assert.equal(body.status, 1, `登录失败：${login.body}`)
     token = body.data.token
+
+    const user = await findUserByToken(token)
+    assert.ok(user, '应当能查到登录用户')
+    const createdPat = await createApiTokenRecord({
+      userId: user.id,
+      name: 'test-pat',
+      mcpProfile: 'readonly',
+      scopes: ['plugin:read', 'plugin:manage', 'license:read'],
+      instanceScope: 'all',
+      instanceIds: [],
+      expiresInDays: null,
+    })
+    patToken = createdPat.rawToken
   })
 
   after(async () => {
     await app.close()
     closeDatabase()
+    if (originalLicenseFile === undefined) delete process.env.BSP_LICENSE_FILE
+    else process.env.BSP_LICENSE_FILE = originalLicenseFile
+    if (originalLicensePubKey === undefined) delete process.env.BSP_LICENSE_PUBLIC_KEY
+    else process.env.BSP_LICENSE_PUBLIC_KEY = originalLicensePubKey
+    clearLicenseCache()
     fs.rmSync(workDir, { recursive: true, force: true })
   })
 
@@ -132,5 +186,71 @@ describe('commercial support routes', () => {
         process.env.BSP_COMMERCIAL_WECHAT = original
       }
     }
+  })
+
+  it('GET /api/v1/license/status 返回授权状态与公钥配置标志', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/v1/license/status',
+      headers: { token },
+    })
+    assert.equal(res.statusCode, 200)
+    const body = JSON.parse(res.body) as { ok: boolean, data: unknown }
+    assert.equal(body.ok, true)
+    const parsed = licenseStatusResponseSchema.safeParse(body.data)
+    assert.equal(parsed.success, true)
+    assert.equal(parsed.data?.publicKeyConfigured, true)
+  })
+
+  it('POST /api/v1/license/activate 支持激活码与 JSON、拒绝篡改且不覆盖旧许可、拒绝 PAT', async () => {
+    const patRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/license/activate',
+      headers: { authorization: `Bearer ${patToken}` },
+      payload: { input: encodeLicenseActivationCode(makeSignedLicense()) },
+    })
+    assert.equal(patRes.statusCode, 403)
+
+    const codeRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/license/activate',
+      headers: { token },
+      payload: { input: encodeLicenseActivationCode(makeSignedLicense({ customer: '激活码客户', capabilities: ['audit-log'] })) },
+    })
+    assert.equal(codeRes.statusCode, 200)
+    const codeBody = JSON.parse(codeRes.body) as { ok: boolean, data: { license: { status: string, customer: string, capabilities: string[] } } }
+    assert.equal(codeBody.ok, true)
+    assert.equal(codeBody.data.license.status, 'active')
+    assert.equal(codeBody.data.license.customer, '激活码客户')
+
+    const tampered = makeSignedLicense({ customer: '篡改者', capabilities: ['audit-log'] })
+    tampered.payload.capabilities = ['remote-backup']
+    const badRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/license/activate',
+      headers: { token },
+      payload: { input: JSON.stringify(tampered) },
+    })
+    assert.equal(badRes.statusCode, 400)
+
+    const afterBad = await app.inject({
+      method: 'GET',
+      url: '/api/v1/license/status',
+      headers: { token },
+    })
+    const afterBadBody = JSON.parse(afterBad.body) as { ok: boolean, data: { license: { customer: string, capabilities: string[] } } }
+    assert.equal(afterBadBody.data.license.customer, '激活码客户')
+    assert.deepEqual(afterBadBody.data.license.capabilities, ['audit-log'])
+
+    const jsonRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/license/activate',
+      headers: { token },
+      payload: { input: JSON.stringify(makeSignedLicense({ customer: 'JSON客户', capabilities: ['remote-backup'] })) },
+    })
+    assert.equal(jsonRes.statusCode, 200)
+    const jsonBody = JSON.parse(jsonRes.body) as { ok: boolean, data: { license: { customer: string, capabilities: string[] } } }
+    assert.equal(jsonBody.data.license.customer, 'JSON客户')
+    assert.deepEqual(jsonBody.data.license.capabilities, ['remote-backup'])
   })
 })

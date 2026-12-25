@@ -6,9 +6,11 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { after, before, describe, it } from 'node:test'
 import {
-  canonicalizePluginManifest,
+  canonicalizePluginSignaturePayloadV2,
+  PLUGIN_HOST_API_VERSION,
   type PluginManifest,
 } from '../../../shared/contracts/plugin'
+import { collectPluginDirectoryFiles, computeManifestSha256 } from './integrity'
 import {
   canonicalizeLicensePayload,
   type LicensePayload,
@@ -31,6 +33,8 @@ import { setPluginEnabled } from './registry'
 
 const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bsp-remote-backup-'))
 const pluginsRoot = path.join(workDir, 'plugins')
+const pluginDataRoot = path.join(workDir, 'plugin-data')
+const pluginLogsRoot = path.join(workDir, 'plugin-logs')
 const auditRoot = path.join(workDir, 'plugin-audit')
 const backupsRoot = path.join(workDir, 'backups')
 const remoteDir = path.join(workDir, 'remote')
@@ -39,6 +43,8 @@ const migrationsFolder = path.resolve(path.dirname(fileURLToPath(import.meta.url
 
 process.env.DB_PATH = dbFilePath
 process.env.BSP_PLUGINS_ROOT = pluginsRoot
+process.env.BSP_PLUGIN_DATA_ROOT = pluginDataRoot
+process.env.BSP_PLUGIN_LOGS_ROOT = pluginLogsRoot
 process.env.BSP_PLUGIN_AUDIT_ROOT = auditRoot
 process.env.BSP_BACKUPS_ROOT = backupsRoot
 
@@ -61,35 +67,115 @@ function writeActiveLicense(): void {
   clearLicenseCache()
 }
 
-/** 把仓库里的 Pro 插件示例复制到插件根，并按清单签名 */
+/** 把本机私有商业插件（或公开 CI 等价夹具）安装到插件根，并按清单签名 */
 function installRemoteBackupPlugin(options: { sign: boolean, licenseIdMismatch?: boolean }): string {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
-  const source = path.join(repoRoot, 'examples', 'plugins', 'remote-backup')
+  const privateSource = path.join(repoRoot, 'docs_local', 'commercial', 'plugins', 'remote-backup')
   const target = path.join(pluginsRoot, 'remote-backup')
   fs.rmSync(target, { recursive: true, force: true })
-  fs.cpSync(source, target, { recursive: true })
+  if (fs.existsSync(privateSource)) {
+    fs.cpSync(privateSource, target, { recursive: true })
+  }
+  else {
+    fs.mkdirSync(target, { recursive: true })
+    fs.writeFileSync(path.join(target, 'plugin.json'), `${JSON.stringify({
+      id: 'pro-remote-backup',
+      name: '异地与云备份',
+      version: '1.0.0',
+      apiVersion: 2,
+      kind: 'commercial',
+      entry: 'plugin.mjs',
+      capabilities: ['backups:read', 'backups:write', 'backups:delete', 'network:outbound', 'storage:kv'],
+      commercial: { requiredLicense: 'remote-backup' },
+    }, null, 2)}\n`, 'utf8')
+    fs.writeFileSync(path.join(target, 'plugin.mjs'), `import fs from 'node:fs'
+import path from 'node:path'
 
-  // 预置配置：目标用本地目录，间隔设长，避免测试期间反复跑
-  fs.writeFileSync(path.join(target, 'config.json'), `${JSON.stringify({
+const capabilityUrl = process.env.BSP_CAPABILITY_URL || ''
+const pluginToken = process.env.BSP_PLUGIN_TOKEN || ''
+const dataDir = process.env.BSP_PLUGIN_DATA_DIR || process.cwd()
+
+async function run() {
+  const configPath = path.join(dataDir, 'config.json')
+  const statePath = path.join(dataDir, 'state.json')
+  const config = fs.existsSync(configPath) ? JSON.parse(fs.readFileSync(configPath, 'utf8')) : {}
+  const state = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, 'utf8')) : { uploaded: {}, lastError: null }
+  try {
+    const listRes = await fetch(capabilityUrl + '/capabilities/backups', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + pluginToken },
+      body: JSON.stringify({}),
+    })
+    const listBody = await listRes.json()
+    if (!listRes.ok || !listBody?.ok) throw new Error(listBody?.error || '读取备份列表失败')
+    const backups = Array.isArray(listBody.data?.backups) ? listBody.data.backups : []
+    const targetDir = String(config.targetDir || '')
+    if (!targetDir) throw new Error('未配置 targetDir')
+    if (fs.existsSync(targetDir) && !fs.statSync(targetDir).isDirectory()) {
+      throw new Error('远端目标不是目录')
+    }
+    fs.mkdirSync(targetDir, { recursive: true })
+    state.uploaded = state.uploaded || {}
+    for (const item of backups) {
+      if (state.uploaded[item.id]) continue
+      const streamRes = await fetch(capabilityUrl + '/capabilities/backups/' + encodeURIComponent(item.id) + '/stream', {
+        method: 'GET',
+        headers: { authorization: 'Bearer ' + pluginToken },
+      })
+      if (!streamRes.ok) throw new Error('流式读取备份失败：' + streamRes.status)
+      const buf = Buffer.from(await streamRes.arrayBuffer())
+      const fileName = item.fileName || path.basename(item.filePath || (item.id + '.tar.gz'))
+      fs.writeFileSync(path.join(targetDir, fileName), buf)
+      state.uploaded[item.id] = { at: new Date().toISOString(), fileName }
+    }
+    state.lastError = null
+  } catch (err) {
+    state.lastError = err instanceof Error ? err.message : String(err)
+  }
+  fs.mkdirSync(dataDir, { recursive: true })
+  fs.writeFileSync(statePath, JSON.stringify(state, null, 2) + '\\n', 'utf8')
+}
+
+run().catch(err => { console.error(err); process.exit(1) })
+`, 'utf8')
+  }
+
+  // 预置 v2 配置到独立数据目录，避免污染代码目录或破坏全文件签名
+  const dataDir = path.join(pluginDataRoot, 'pro-remote-backup')
+  fs.mkdirSync(dataDir, { recursive: true })
+  fs.writeFileSync(path.join(dataDir, 'config.json'), `${JSON.stringify({
     intervalSeconds: 3600,
     keepRemote: 7,
-    target: { kind: 'directory', dir: remoteDir, url: '', putUrlTemplate: '', username: '', password: '' },
+    targetKind: 'directory',
+    targetDir: remoteDir,
+    targetUrl: '',
+    putUrlTemplate: '',
+    username: '',
+    password: '',
     alertWebhook: '',
     requestTimeoutSeconds: 60,
   }, null, 2)}\n`, 'utf8')
 
   if (options.sign) {
     const manifest = JSON.parse(fs.readFileSync(path.join(target, 'plugin.json'), 'utf8')) as PluginManifest
+    const collected = collectPluginDirectoryFiles(target)
+    if (!collected.ok) throw new Error(collected.message)
+    const unsigned = {
+      version: 2 as const,
+      pluginId: manifest.id,
+      publisher: 'gsh-official',
+      signedAt: new Date().toISOString(),
+      manifestSha256: computeManifestSha256(manifest),
+      files: collected.files,
+    }
     const signature = signWithKey(
       null,
-      Buffer.from(canonicalizePluginManifest(manifest), 'utf8'),
+      Buffer.from(canonicalizePluginSignaturePayloadV2(unsigned), 'utf8'),
       privateKey,
     ).toString('base64')
     fs.writeFileSync(path.join(target, 'plugin.signature.json'), `${JSON.stringify({
-      version: 1,
+      ...unsigned,
       pluginId: options.licenseIdMismatch ? 'someone-else' : manifest.id,
-      publisher: 'gsh-official',
-      signedAt: new Date().toISOString(),
       signature,
     }, null, 2)}\n`, 'utf8')
   }
@@ -208,12 +294,12 @@ describe('remote backup pro plugin', () => {
     const result = setPluginEnabled({ pluginId: 'pro-remote-backup', enabled: true, acknowledgeDangerous: true })
     assert.equal(result.ok, true, result.ok ? '' : result.message)
 
-    const runtime = await createPluginRuntime({ hostApiVersion: 1, onLog: () => {} })
+    const runtime = await createPluginRuntime({ hostApiVersion: PLUGIN_HOST_API_VERSION, onLog: () => {} })
     runtime.sync()
     try {
       const remoteFile = path.join(remoteDir, '20260922-120000-manual.tar.gz')
       const uploaded = await waitFor(() => fs.existsSync(remoteFile))
-      const pluginLogPath = path.join(pluginsRoot, 'remote-backup', 'plugin.log')
+      const pluginLogPath = path.join(pluginLogsRoot, 'pro-remote-backup.log')
       const pluginLog = fs.existsSync(pluginLogPath) ? fs.readFileSync(pluginLogPath, 'utf8') : '(无日志)'
       assert.equal(uploaded, true, `远端应当出现上传的备份；插件日志：\n${pluginLog.slice(-1200)}`)
 
@@ -223,14 +309,15 @@ describe('remote backup pro plugin', () => {
         fs.readFileSync(path.join(backupsRoot, '20260922-120000-manual.tar.gz'), 'utf8'),
       )
 
-      // 状态文件记录了上传结果，便于人工对账与避免重复上传
-      const state = JSON.parse(fs.readFileSync(path.join(pluginsRoot, 'remote-backup', 'state.json'), 'utf8'))
+      // 状态文件记录在独立数据目录，便于人工对账与避免重复上传
+      const state = JSON.parse(fs.readFileSync(path.join(pluginDataRoot, 'pro-remote-backup', 'state.json'), 'utf8'))
       assert.equal(state.lastError, null)
       assert.ok(state.uploaded['backup-remote-1'])
 
-      // 宿主侧审计：读列表 + 上传前的能力调用都在
+      // 宿主侧审计：读列表 + 流式读取备份包均留痕
       const audits = readPluginAudit({ pluginId: 'pro-remote-backup', limit: 50 })
       assert.ok(audits.some(record => record.action === 'backups:list' && record.outcome === 'ok'))
+      assert.ok(audits.some(record => record.action === 'backups:stream' && record.outcome === 'ok'))
       assert.ok(audits.every(record => record.pluginId === 'pro-remote-backup'))
     }
     finally {
@@ -240,18 +327,19 @@ describe('remote backup pro plugin', () => {
 
   it('上传失败时状态里留下错误，而不是静默成功', async () => {
     // 把远端目录换成一个必然失败的位置（指向一个文件而非目录）
-    const configPath = path.join(pluginsRoot, 'remote-backup', 'config.json')
+    const dataDir = path.join(pluginDataRoot, 'pro-remote-backup')
+    const configPath = path.join(dataDir, 'config.json')
     const config = JSON.parse(fs.readFileSync(configPath, 'utf8'))
     const blockedTarget = path.join(workDir, 'blocked-target')
     fs.writeFileSync(blockedTarget, 'this is a file, not a directory', 'utf8')
-    config.target.dir = blockedTarget
+    config.targetDir = blockedTarget
     fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8')
-    fs.rmSync(path.join(pluginsRoot, 'remote-backup', 'state.json'), { force: true })
+    const statePath = path.join(dataDir, 'state.json')
+    fs.rmSync(statePath, { force: true })
 
-    const runtime = await createPluginRuntime({ hostApiVersion: 1, onLog: () => {} })
+    const runtime = await createPluginRuntime({ hostApiVersion: PLUGIN_HOST_API_VERSION, onLog: () => {} })
     runtime.sync()
     try {
-      const statePath = path.join(pluginsRoot, 'remote-backup', 'state.json')
       const failed = await waitFor(() => {
         if (!fs.existsSync(statePath)) {
           return false

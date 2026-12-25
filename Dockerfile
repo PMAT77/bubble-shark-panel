@@ -31,6 +31,7 @@ COPY scripts ./scripts
 COPY vite ./vite
 COPY public ./public
 COPY examples/plugins/audit-reporter ./examples/plugins/audit-reporter
+COPY examples/plugins/official-easytier ./examples/plugins/official-easytier
 COPY index.html loading.html .env.production.example ./
 COPY tsconfig.json tsconfig.app.json tsconfig.node.json ./
 COPY vite.config.ts vitest.config.ts uno.config.ts postcss.config.js components.json ./

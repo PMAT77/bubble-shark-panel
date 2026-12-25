@@ -2,8 +2,10 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import {
+  BUNDLED_PLUGINS,
   clearBundledPluginDismissed,
   ensureBundledPluginsInstalled,
   verifyOfficialBundledPluginIntegrity,
@@ -184,5 +186,36 @@ describe('随面板附带示例插件初始化', () => {
     assert.deepEqual(repaired.updated, ['official-easytier'])
     assert.equal(fs.readFileSync(path.join(installedDir, 'plugin.mjs'), 'utf8'), '// v1.0.0\n')
     assert.equal(verifyOfficialBundledPluginIntegrity(installedDir, 'official-easytier', fakeSourceRoot), true)
+  })
+
+  it('随包插件源文件存在且 Docker 构建上下文与根 Dockerfile 均已放行', () => {
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
+    const dockerignoreLines = fs.readFileSync(path.join(repoRoot, '.dockerignore'), 'utf8').split(/\r?\n/)
+    const mdIgnoreIdx = dockerignoreLines.findIndex(line => line.trim() === '**/*.md')
+    assert.ok(mdIgnoreIdx >= 0, '.dockerignore 应当存在 **/*.md 忽略规则')
+    const dockerfileContent = fs.readFileSync(path.join(repoRoot, 'Dockerfile'), 'utf8')
+
+    for (const spec of BUNDLED_PLUGINS) {
+      for (const fileName of spec.files) {
+        const srcFile = path.join(repoRoot, 'examples', 'plugins', spec.dirName, fileName)
+        assert.equal(fs.existsSync(srcFile), true, `缺少随包插件源文件：examples/plugins/${spec.dirName}/${fileName}`)
+      }
+      if (spec.files.includes('README.md')) {
+        const allowedAfterMdIgnore = dockerignoreLines
+          .slice(mdIgnoreIdx + 1)
+          .map(line => line.trim())
+          .some(line => line === '!examples/plugins/*/README.md' || line === `!examples/plugins/${spec.dirName}/README.md`)
+        assert.equal(
+          allowedAfterMdIgnore,
+          true,
+          `.dockerignore 必须在 **/*.md 之后放行 examples/plugins/${spec.dirName}/README.md`,
+        )
+      }
+      assert.equal(
+        dockerfileContent.includes(`COPY examples/plugins/${spec.dirName} ./examples/plugins/${spec.dirName}`),
+        true,
+        `根 Dockerfile 缺少 COPY examples/plugins/${spec.dirName}`,
+      )
+    }
   })
 })

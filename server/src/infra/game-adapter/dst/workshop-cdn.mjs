@@ -83,7 +83,7 @@ export function createWorkshopSession(options) {
     controller.abort(error)
     try { client.logOff() } catch { /* ignore */ }
   }, connectTimeoutMs)
-  connectTimer.unref?.()
+  // 等待 Steam 登录超时期间需保持事件循环活跃；所有终止路径均已 clearTimeout(connectTimer)。
   client.on('error', error => {
     clearTimeout(connectTimer)
     controller.abort(error)

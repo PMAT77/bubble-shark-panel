@@ -20,6 +20,7 @@ logs
 !.env.production.example
 panel.env
 **/*.md
+!examples/plugins/*/README.md
 docs
 .agent
 .agents

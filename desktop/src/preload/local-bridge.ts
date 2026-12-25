@@ -8,7 +8,7 @@ import type {
 } from '@shared/contracts/desktop-ipc'
 
 const meta = (ipcRenderer.sendSync('bsp-desktop:get-meta-sync') as { version: string, isPortable: boolean } | null)
-  ?? { version: '1.4.1', isPortable: false }
+  ?? { version: '1.4.2', isPortable: false }
 
 const desktopBridge: BspDesktopBridge = {
   version: meta.version,

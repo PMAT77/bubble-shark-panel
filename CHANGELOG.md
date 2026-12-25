@@ -2,6 +2,13 @@
 
 本文件记录面向用户的版本变更，格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.4.2] - 2026-12-25
+
+### Fixed
+
+- 修复 Steam 创意工坊登录超时定时器在 Node.js 22 环境下因提前解除事件循环保活导致连接超时检测异常中止的问题。
+- 修复 `.dockerignore` 与根 `Dockerfile` 遗漏随包插件文件导致容器镜像构建失败的问题，补齐 `v1.4.x` 线的 Docker 统一镜像、Native systemd 部署包、离线镜像包与 Windows 桌面端完整跨平台发布（完整功能更新详见 `v1.4.0`）。
+
 ## [1.4.1] - 2026-12-25
 
 ### Fixed

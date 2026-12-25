@@ -73,7 +73,7 @@ function installRemoteBackupPlugin(options: { sign: boolean, licenseIdMismatch?:
   const privateSource = path.join(repoRoot, 'docs_local', 'commercial', 'plugins', 'remote-backup')
   const target = path.join(pluginsRoot, 'remote-backup')
   fs.rmSync(target, { recursive: true, force: true })
-  if (fs.existsSync(privateSource)) {
+  if (process.env.BSP_FORCE_PUBLIC_PLUGIN_FIXTURE !== '1' && fs.existsSync(privateSource)) {
     fs.cpSync(privateSource, target, { recursive: true })
   }
   else {
@@ -103,12 +103,18 @@ async function run() {
   try {
     const listRes = await fetch(capabilityUrl + '/capabilities/backups', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + pluginToken },
+      headers: {
+        'content-type': 'application/json',
+        'x-bsp-plugin-token': pluginToken,
+        authorization: 'Bearer ' + pluginToken,
+      },
       body: JSON.stringify({}),
     })
     const listBody = await listRes.json()
     if (!listRes.ok || !listBody?.ok) throw new Error(listBody?.error || '读取备份列表失败')
-    const backups = Array.isArray(listBody.data?.backups) ? listBody.data.backups : []
+    const backups = Array.isArray(listBody.data)
+      ? listBody.data
+      : (Array.isArray(listBody.data?.backups) ? listBody.data.backups : [])
     const targetDir = String(config.targetDir || '')
     if (!targetDir) throw new Error('未配置 targetDir')
     if (fs.existsSync(targetDir) && !fs.statSync(targetDir).isDirectory()) {
@@ -120,7 +126,10 @@ async function run() {
       if (state.uploaded[item.id]) continue
       const streamRes = await fetch(capabilityUrl + '/capabilities/backups/' + encodeURIComponent(item.id) + '/stream', {
         method: 'GET',
-        headers: { authorization: 'Bearer ' + pluginToken },
+        headers: {
+          'x-bsp-plugin-token': pluginToken,
+          authorization: 'Bearer ' + pluginToken,
+        },
       })
       if (!streamRes.ok) throw new Error('流式读取备份失败：' + streamRes.status)
       const buf = Buffer.from(await streamRes.arrayBuffer())

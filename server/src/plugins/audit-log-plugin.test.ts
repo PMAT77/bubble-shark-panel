@@ -71,6 +71,9 @@ function writeLicense(capabilities: LicensePayload['capabilities']): void {
 }
 
 function resolveAuditLogSourceDir(): string | null {
+  if (process.env.BSP_FORCE_PUBLIC_PLUGIN_FIXTURE === '1') {
+    return null
+  }
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
   const privateSource = path.join(repoRoot, 'docs_local', 'commercial', 'plugins', 'audit-log')
   return fs.existsSync(privateSource) ? privateSource : null
@@ -89,13 +92,10 @@ function writeAuditLogFixture(target: string): void {
     commercial: { requiredLicense: 'audit-log' },
     actions: [{ id: 'archive-now', label: '立即归档' }],
   }, null, 2)}\n`, 'utf8')
-  fs.writeFileSync(path.join(target, 'plugin.mjs'), `import fs from 'node:fs'
+  fs.writeFileSync(path.join(target, 'plugin.mjs'), `import { randomBytes } from 'node:crypto'
+import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
-
-const capabilityUrl = process.env.BSP_CAPABILITY_URL || ''
-const pluginToken = process.env.BSP_PLUGIN_TOKEN || ''
-const dataDir = process.env.BSP_PLUGIN_DATA_DIR || process.cwd()
 
 const REDACT_KEYS = new Set(['token', 'password', 'secret', 'apikey', 'authorization'])
 function redact(value) {
@@ -114,11 +114,19 @@ function csvEscape(v) {
   return '"' + s.replace(/"/g, '""') + '"'
 }
 export async function runOnce(config = {}, state = {}) {
+  const capabilityUrl = process.env.BSP_CAPABILITY_URL || ''
+  const pluginToken = process.env.BSP_PLUGIN_TOKEN || ''
+  const dataDir = process.env.BSP_PLUGIN_DATA_DIR || process.cwd()
+  fs.mkdirSync(dataDir, { recursive: true })
   let records = []
   try {
     const res = await fetch(capabilityUrl + '/capabilities/operations', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + pluginToken },
+      headers: {
+        'content-type': 'application/json',
+        'x-bsp-plugin-token': pluginToken,
+        authorization: 'Bearer ' + pluginToken,
+      },
       body: JSON.stringify({ limit: Number(config.fetchLimit || 500) }),
     })
     const body = await res.json()
@@ -133,7 +141,6 @@ export async function runOnce(config = {}, state = {}) {
   const fresh = records.filter(r => Number(r.id || 0) > lastSeenId)
   if (fresh.length === 0) {
     state.lastError = null
-    fs.mkdirSync(dataDir, { recursive: true })
     fs.writeFileSync(path.join(dataDir, 'state.json'), JSON.stringify(state, null, 2) + '\\n', 'utf8')
     return { ok: true, message: '没有新的审计记录', written: 0, sensitive: 0 }
   }
@@ -190,10 +197,18 @@ export async function runOnce(config = {}, state = {}) {
 }
 
 async function startMain() {
+  const capabilityUrl = process.env.BSP_CAPABILITY_URL || ''
+  const pluginToken = process.env.BSP_PLUGIN_TOKEN || ''
   if (!capabilityUrl || !pluginToken) return
   await runOnce({}, { lastSeenId: 0 })
+  const callbackSecret = randomBytes(16).toString('hex')
   const server = http.createServer(async (req, res) => {
-    if (req.method === 'POST' && req.url === '/actions/archive-now') {
+    if (req.method === 'POST' && req.url === '/__bsp/action/archive-now') {
+      if (req.headers['x-bsp-callback-secret'] !== callbackSecret) {
+        res.writeHead(401, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: false, error: '回调密钥无效' }))
+        return
+      }
       const result = await runOnce({}, { lastSeenId: 0 })
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify(result))
@@ -207,8 +222,12 @@ async function startMain() {
   if (addr && typeof addr !== 'string') {
     await fetch(capabilityUrl + '/capabilities/runtime/register-callback', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + pluginToken },
-      body: JSON.stringify({ port: addr.port, token: pluginToken }),
+      headers: {
+        'content-type': 'application/json',
+        'x-bsp-plugin-token': pluginToken,
+        authorization: 'Bearer ' + pluginToken,
+      },
+      body: JSON.stringify({ port: addr.port, secret: callbackSecret }),
     })
   }
 }
@@ -312,7 +331,7 @@ function auditConfig(overrides: Record<string, unknown> = {}): Record<string, un
   }
 }
 
-let realRuntime: ReturnType<typeof createPluginRuntime> extends Promise<infer T> ? T : never
+let realRuntime: Awaited<ReturnType<typeof createPluginRuntime>> | null = null
 
 before(async () => {
   fs.mkdirSync(remoteDir, { recursive: true })
@@ -330,27 +349,34 @@ before(async () => {
   const enable = setPluginEnabled({ pluginId: 'pro-audit-log', enabled: true, acknowledgeDangerous: true })
   assert.equal(enable.ok, true, enable.ok ? '' : enable.message)
   realRuntime = await createPluginRuntime({ hostApiVersion: PLUGIN_HOST_API_VERSION, onLog: () => {} })
-  realRuntime.sync()
-
   const dataDir = path.join(pluginDataRoot, 'pro-audit-log')
-  const statePath = path.join(dataDir, 'state.json')
-  const deadline = Date.now() + 15000
-  while (Date.now() < deadline && !fs.existsSync(statePath)) {
-    await new Promise(resolve => setTimeout(resolve, 100))
-  }
-  // 验证 v2 快捷动作回调（archive-now）可用
-  let actionOk = false
-  const actionDeadline = Date.now() + 8000
-  while (Date.now() < actionDeadline && !actionOk) {
-    const res = await realRuntime.invokeAction('pro-audit-log', 'archive-now', {}, { userId: 'u-admin', account: 'superadmin' })
-    if (res.ok) {
-      actionOk = true
-      break
+  try {
+    realRuntime.sync()
+
+    const statePath = path.join(dataDir, 'state.json')
+    const deadline = Date.now() + 15000
+    while (Date.now() < deadline && !fs.existsSync(statePath)) {
+      await new Promise(resolve => setTimeout(resolve, 100))
     }
-    await new Promise(resolve => setTimeout(resolve, 100))
+    // 验证 v2 快捷动作回调（archive-now）可用
+    let actionOk = false
+    const actionDeadline = Date.now() + 8000
+    while (Date.now() < actionDeadline && !actionOk) {
+      const res = await realRuntime.invokeAction('pro-audit-log', 'archive-now', {}, { userId: 'u-admin', account: 'superadmin' })
+      if (res.ok) {
+        actionOk = true
+        break
+      }
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    assert.equal(actionOk, true, 'v2 快捷动作 archive-now 应当调用成功')
   }
-  assert.equal(actionOk, true, 'v2 快捷动作 archive-now 应当调用成功')
-  await realRuntime.shutdown()
+  finally {
+    if (realRuntime) {
+      await realRuntime.shutdown()
+      realRuntime = null
+    }
+  }
 
   // 之后再补几条"人造"记录，覆盖敏感操作与被拒场景
   appendOperationAudit({
@@ -382,7 +408,16 @@ before(async () => {
 })
 
 after(async () => {
-  await new Promise<void>(resolve => stubServer ? stubServer.close(() => resolve()) : resolve())
+  if (realRuntime) {
+    await realRuntime.shutdown()
+    realRuntime = null
+  }
+  if (stubServer) {
+    const serverToClose = stubServer
+    stubServer = null
+    serverToClose.closeAllConnections?.()
+    await new Promise<void>(resolve => serverToClose.close(() => resolve()))
+  }
   closeDatabase()
   fs.rmSync(workDir, { recursive: true, force: true })
 })

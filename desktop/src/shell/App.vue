@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { getChristmasWindowInfo, isChristmasPreviewSearch } from '@shared/christmas-egg'
 import type { ShellStateSnapshot } from '../main/types'
 
 const state = ref<ShellStateSnapshot | null>(null)
@@ -11,12 +12,46 @@ const addError = ref('')
 const adding = ref(false)
 const restarting = ref(false)
 const checkingUpdate = ref(false)
+const isChristmasSeason = ref(false)
+const hatBouncing = ref(false)
 
 let unsubscribe: (() => void) | null = null
+let christmasTimer: number | null = null
+let hatBounceTimer: number | null = null
+let brandTapTimestamps: number[] = []
+
+function refreshChristmasWindow() {
+  const forcePreview = isChristmasPreviewSearch(window.location.search)
+  isChristmasSeason.value = getChristmasWindowInfo(new Date(), { forcePreview }).active
+}
+
+async function handleBrandClick() {
+  if (!isChristmasSeason.value) return
+  const now = Date.now()
+  brandTapTimestamps = brandTapTimestamps.filter(ts => now - ts <= 1500)
+  brandTapTimestamps.push(now)
+  if (brandTapTimestamps.length < 3) return
+  brandTapTimestamps = []
+
+  hatBouncing.value = false
+  if (hatBounceTimer !== null) {
+    window.clearTimeout(hatBounceTimer)
+  }
+  requestAnimationFrame(() => {
+    hatBouncing.value = true
+    hatBounceTimer = window.setTimeout(() => {
+      hatBouncing.value = false
+      hatBounceTimer = null
+    }, 520)
+  })
+  await window.bspShell.triggerChristmasEgg()
+}
 
 const isLocalWorkspace = computed(() => !state.value || state.value.activeWorkspaceId === 'local')
 
 onMounted(async () => {
+  refreshChristmasWindow()
+  christmasTimer = window.setInterval(refreshChristmasWindow, 60_000)
   state.value = await window.bspShell.getState()
   isMaximized.value = await window.bspShell.isWindowMaximized()
   unsubscribe = window.bspShell.onStateChange((next) => {
@@ -26,6 +61,14 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   unsubscribe?.()
+  if (christmasTimer !== null) {
+    window.clearInterval(christmasTimer)
+    christmasTimer = null
+  }
+  if (hatBounceTimer !== null) {
+    window.clearTimeout(hatBounceTimer)
+    hatBounceTimer = null
+  }
 })
 
 async function openAddModal() {
@@ -173,8 +216,32 @@ async function handleOpenReleaseNotes() {
     <!-- 顶部 40px 无边框标题栏 -->
     <header class="titlebar">
       <div class="titlebar-left">
-        <div class="titlebar-brand">
-          <span class="flame-dot" />
+        <div
+          class="titlebar-brand"
+          :class="{ 'is-festive': isChristmasSeason }"
+          :title="isChristmasSeason ? '连点 3 次有圣诞惊喜' : undefined"
+          @click="handleBrandClick"
+        >
+          <span class="flame-dot-wrap">
+            <span class="flame-dot" />
+            <svg
+              v-if="isChristmasSeason"
+              viewBox="0 0 28 24"
+              class="shell-santa-hat"
+              :class="{ 'is-bouncing': hatBouncing }"
+              aria-hidden="true"
+            >
+              <path
+                d="M4 17 C5 8, 13 3, 21 7.5 C23.5 9, 24.5 11, 24.5 13 L20 13 C19 10.5, 17 9.5, 15 10.5 C18.5 12.5, 20.5 15, 20.5 17 Z"
+                fill="#D63B3B"
+                stroke="#3A1010"
+                stroke-width="1.2"
+                stroke-linejoin="round"
+              />
+              <rect x="2" y="16" width="20" height="5" rx="2.5" fill="#FAF6F0" stroke="#6E5F52" stroke-width="0.9" />
+              <circle cx="24.8" cy="13.4" r="2.7" fill="#FAF6F0" stroke="#6E5F52" stroke-width="0.9" />
+            </svg>
+          </span>
           <span class="brand-name">BubbleSharkPanel</span>
         </div>
 
@@ -406,6 +473,20 @@ async function handleOpenReleaseNotes() {
   gap: 8px;
   font-size: 12px;
   flex-shrink: 0;
+  -webkit-app-region: no-drag;
+}
+
+.titlebar-brand.is-festive {
+  cursor: pointer;
+}
+
+.flame-dot-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
 }
 
 .flame-dot {
@@ -414,6 +495,39 @@ async function handleOpenReleaseNotes() {
   border-radius: 50%;
   background: #e8923a;
   box-shadow: 0 0 8px rgba(232, 146, 58, 0.75);
+}
+
+.shell-santa-hat {
+  position: absolute;
+  top: -10px;
+  left: -3px;
+  width: 18px;
+  height: 16px;
+  pointer-events: none;
+  transform: rotate(-10deg);
+  transform-origin: center bottom;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .shell-santa-hat.is-bouncing {
+    animation: shell-hat-bounce 480ms cubic-bezier(0.22, 1.4, 0.36, 1);
+  }
+}
+
+@keyframes shell-hat-bounce {
+  0% {
+    transform: rotate(-10deg) translateY(0) scale(1);
+  }
+  35% {
+    transform: rotate(12deg) translateY(-3px) scale(1.18);
+  }
+  65% {
+    transform: rotate(-16deg) translateY(1px) scale(0.95);
+  }
+  100% {
+    transform: rotate(-10deg) translateY(0) scale(1);
+  }
 }
 
 .brand-name {

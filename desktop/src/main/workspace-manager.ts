@@ -83,6 +83,7 @@ export interface WorkspaceManagerCallbacks {
   onCertificatePrompt: (prompt: PendingCertificatePrompt) => void
   onMinimizeToTray: () => void
   onShellReloaded?: () => void
+  onWindowResumed?: (hiddenDurationMs: number) => void
 }
 
 function getCertFingerprint(cert: Electron.Certificate): string {
@@ -298,12 +299,13 @@ export class WorkspaceManager {
     if (!win) return
     const wasHiddenOrMinimized = !win.isVisible() || win.isMinimized()
     const deepRecovery = this.shouldUseDeepRecovery(wasHiddenOrMinimized)
+    const hiddenDurationMs = this.consumeHiddenDuration()
     if (win.isMinimized()) win.restore()
     if (!win.isVisible()) win.show()
     win.focus()
-    this.hiddenSinceMs = null
     this.surfaceNeedsRecovery = false
     this.scheduleVisualRefresh('show-window', { forceRelayout: true, deepRecovery })
+    this.notifyWindowResumed(hiddenDurationMs)
   }
 
   setOverlayOpen(open: boolean): void {
@@ -525,11 +527,27 @@ export class WorkspaceManager {
     return this.hiddenSinceMs !== null && Date.now() - this.hiddenSinceMs >= LONG_BACKGROUND_THRESHOLD_MS
   }
 
+  private consumeHiddenDuration(): number {
+    if (this.hiddenSinceMs === null) {
+      return 0
+    }
+    const elapsed = Math.max(0, Date.now() - this.hiddenSinceMs)
+    this.hiddenSinceMs = null
+    return elapsed
+  }
+
+  private notifyWindowResumed(hiddenDurationMs: number): void {
+    if (hiddenDurationMs > 0) {
+      this.callbacks.onWindowResumed?.(hiddenDurationMs)
+    }
+  }
+
   private handleWindowRevealed(reason: string): void {
     const deepRecovery = this.shouldUseDeepRecovery(true)
-    this.hiddenSinceMs = null
+    const hiddenDurationMs = this.consumeHiddenDuration()
     this.surfaceNeedsRecovery = false
     this.scheduleVisualRefresh(reason, { forceRelayout: true, deepRecovery })
+    this.notifyWindowResumed(hiddenDurationMs)
   }
 
   private handleSystemVisualResume(reason: string): void {

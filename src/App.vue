@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import dayjs from '@/utils/dayjs'
 import { APP_TITLE } from '@/utils/app-title'
+import AppChristmasOverlay from '@/components/AppChristmasOverlay/index.vue'
 import Provider from './ui/provider/index.vue'
 import 'dayjs/locale/zh-cn'
 import type { PermissionKey } from '../shared/constants/permissions'
@@ -76,5 +77,6 @@ onMounted(() => {
     <AppBackToTop />
     <FaToast :theme="appSettingsStore.currentColorScheme" />
     <AppSystemInfo />
+    <AppChristmasOverlay />
   </Provider>
 </template>

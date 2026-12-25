@@ -274,15 +274,18 @@ describe('WorkspaceManager visual recovery & lifecycle', () => {
   function setupReadyManager(callbacks?: {
     onMinimizeToTray?: () => void
     onShellReloaded?: () => void
+    onWindowResumed?: (hiddenDurationMs: number) => void
   }) {
     const configStore = createMockConfigStore()
     const onCertificatePrompt = vi.fn()
     const onMinimizeToTray = vi.fn(callbacks?.onMinimizeToTray)
     const onShellReloaded = vi.fn(callbacks?.onShellReloaded)
+    const onWindowResumed = vi.fn(callbacks?.onWindowResumed)
     manager = new WorkspaceManager(configStore, {
       onCertificatePrompt,
       onMinimizeToTray,
       onShellReloaded,
+      onWindowResumed,
     })
     const win = manager.createWindow() as unknown as InstanceType<typeof EventEmitter> & {
       webContents: any
@@ -538,5 +541,24 @@ describe('WorkspaceManager visual recovery & lifecycle', () => {
     expect(win.webContents.invalidate).not.toHaveBeenCalled()
     expect(localView.webContents.invalidate).not.toHaveBeenCalled()
     expect(win.hide).not.toHaveBeenCalled()
+  })
+
+  it('notifies onWindowResumed once with elapsed hidden duration and ignores GPU bounce', () => {
+    const onWindowResumed = vi.fn()
+    const { win } = setupReadyManager({ onWindowResumed })
+
+    win.emit('hide')
+    win.visible = false
+    vi.advanceTimersByTime(31 * 60_000)
+
+    manager!.showWindow()
+    expect(onWindowResumed).toHaveBeenCalledTimes(1)
+    expect(onWindowResumed.mock.calls[0]![0]).toBeGreaterThanOrEqual(31 * 60_000)
+
+    // 模拟 GPU bounce：隐藏再显示但未真实长时间隐藏，不应触发 onWindowResumed
+    onWindowResumed.mockClear()
+    electronMocks.app.emit('child-process-gone', {}, { type: 'GPU', reason: 'crashed', exitCode: 1 })
+    vi.advanceTimersByTime(1000)
+    expect(onWindowResumed).not.toHaveBeenCalled()
   })
 })

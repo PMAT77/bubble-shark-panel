@@ -237,4 +237,6 @@ export interface BspDesktopBridge {
   getReleaseNotes: () => Promise<DesktopReleaseNotesState>
   markReleaseNotesSeen: (version?: string) => Promise<DesktopReleaseNotesState>
   onOpenReleaseNotes: (listener: (reason: DesktopReleaseNotesOpenReason) => void) => () => void
+  onWindowResumed?: (listener: (payload: { hiddenDurationMs: number }) => void) => () => void
+  onChristmasTrigger?: (listener: (payload: { source: 'shell' }) => void) => () => void
 }

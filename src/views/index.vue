@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { CapabilityCard } from './home-capabilities'
+import { useChristmasEgg } from '@/composables/useChristmasEgg'
 import { HOME_CAPABILITIES } from './home-capabilities'
 import { resolveHomeEntryPath } from './home-entry'
 
@@ -8,6 +9,14 @@ defineOptions({
 })
 
 const router = useRouter()
+const { registerChristmasLogoTap } = useChristmasEgg()
+const logoHatBounceKey = ref(0)
+
+function handleBrandLogoClick(event: MouseEvent) {
+  if (registerChristmasLogoTap(event).triggered) {
+    logoHatBounceKey.value += 1
+  }
+}
 
 const LINKS = {
   docs: 'https://github.com/PMAT77/bubble-shark-panel#readme',
@@ -102,7 +111,9 @@ function goLogin() {
       <!-- Top Bar -->
       <div class="mb-6 flex items-center justify-between">
         <div class="flex gap-3 items-center">
-          <AppLogoMark size-class="h-[30px] w-[40px]" class="p-1 border rounded-lg" />
+          <div class="cursor-pointer select-none" @click="handleBrandLogoClick">
+            <AppLogoMark size-class="h-[30px] w-[40px]" class="p-1 border rounded-lg" :hat-bounce-key="logoHatBounceKey" />
+          </div>
           <span class="tracking-tight font-semibold">BubbleSharkPanel</span>
           <span class="text-xs text-muted-foreground px-2 py-0.5 border rounded-full">
             Community · MIT
@@ -246,7 +257,7 @@ function goLogin() {
           >
             <div class="flex flex-col h-full">
               <div class="p-6 border-b flex gap-4 items-start">
-                <AppLogoMark size-class="h-10 w-10" />
+                <AppLogoMark size-class="h-10 w-10" :festive="false" />
                 <div>
                   <div class="text-sm tracking-tight font-semibold">
                     {{ capability.name }}

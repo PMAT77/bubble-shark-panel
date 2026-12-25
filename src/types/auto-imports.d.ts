@@ -17,6 +17,7 @@ declare global {
   const createApp: typeof import('vue').createApp
   const createModDownloadQueuePoller: typeof import('../composables/modDownloadQueuePoller').createModDownloadQueuePoller
   const createPinia: typeof import('pinia').createPinia
+  const createSecretSequenceMatcher: typeof import('../composables/useChristmasEgg').createSecretSequenceMatcher
   const customRef: typeof import('vue').customRef
   const defineAsyncComponent: typeof import('vue').defineAsyncComponent
   const defineComponent: typeof import('vue').defineComponent
@@ -33,6 +34,7 @@ declare global {
   const inject: typeof import('vue').inject
   const instanceSupportsDstRoom: typeof import('../composables/useGameInstance').instanceSupportsDstRoom
   const isAbortError: typeof import('../composables/useLatestRequest').isAbortError
+  const isEditableEventTarget: typeof import('../composables/useChristmasEgg').isEditableEventTarget
   const isInstallableGameInstance: typeof import('../composables/useGameInstance').isInstallableGameInstance
   const isProxy: typeof import('vue').isProxy
   const isReactive: typeof import('vue').isReactive
@@ -56,6 +58,8 @@ declare global {
   const onBeforeRouteUpdate: typeof import('vue-router').onBeforeRouteUpdate
   const onBeforeUnmount: typeof import('vue').onBeforeUnmount
   const onBeforeUpdate: typeof import('vue').onBeforeUpdate
+  const onChristmasBubbles: typeof import('../composables/useChristmasEgg').onChristmasBubbles
+  const onChristmasDrop: typeof import('../composables/useChristmasEgg').onChristmasDrop
   const onDeactivated: typeof import('vue').onDeactivated
   const onErrorCaptured: typeof import('vue').onErrorCaptured
   const onMounted: typeof import('vue').onMounted
@@ -66,18 +70,24 @@ declare global {
   const onUnmounted: typeof import('vue').onUnmounted
   const onUpdated: typeof import('vue').onUpdated
   const onWatcherCleanup: typeof import('vue').onWatcherCleanup
+  const prefersReducedMotion: typeof import('../composables/useChristmasEgg').prefersReducedMotion
+  const printChristmasConsoleGreeting: typeof import('../composables/useChristmasEgg').printChristmasConsoleGreeting
   const promptPasswordChangeIfNeeded: typeof import('../composables/app/password-change-prompt').promptPasswordChangeIfNeeded
   const provide: typeof import('vue').provide
   const reactive: typeof import('vue').reactive
   const readBuiltPanelVersion: typeof import('../composables/panelVersionGuard').readBuiltPanelVersion
   const readonly: typeof import('vue').readonly
   const ref: typeof import('vue').ref
+  const refreshChristmasWindow: typeof import('../composables/useChristmasEgg').refreshChristmasWindow
+  const registerChristmasLogoTap: typeof import('../composables/useChristmasEgg').registerChristmasLogoTap
+  const resetChristmasEggStateForTests: typeof import('../composables/useChristmasEgg').resetChristmasEggStateForTests
   const resolveComponent: typeof import('vue').resolveComponent
   const resolveGuestLoginPrefill: typeof import('../composables/app/guestLoginPrefill').resolveGuestLoginPrefill
   const resolvePanelVersionMismatch: typeof import('../composables/panelVersionGuard').resolvePanelVersionMismatch
   const resolvePendingWorkshopIds: typeof import('../composables/modDownloadQueuePoller').resolvePendingWorkshopIds
   const setActivePinia: typeof import('pinia').setActivePinia
   const setMapStoreSuffix: typeof import('pinia').setMapStoreSuffix
+  const setupChristmasEggRuntime: typeof import('../composables/useChristmasEgg').setupChristmasEggRuntime
   const shallowReactive: typeof import('vue').shallowReactive
   const shallowReadonly: typeof import('vue').shallowReadonly
   const shallowRef: typeof import('vue').shallowRef
@@ -89,6 +99,8 @@ declare global {
   const toRef: typeof import('vue').toRef
   const toRefs: typeof import('vue').toRefs
   const toValue: typeof import('vue').toValue
+  const triggerChristmasBubbles: typeof import('../composables/useChristmasEgg').triggerChristmasBubbles
+  const triggerChristmasDrop: typeof import('../composables/useChristmasEgg').triggerChristmasDrop
   const triggerRef: typeof import('vue').triggerRef
   const unref: typeof import('vue').unref
   const useAdminPageState: typeof import('../composables/useAdminPageState').useAdminPageState
@@ -104,6 +116,7 @@ declare global {
   const useAppTabbar: typeof import('../composables/app/tabbar').useAppTabbar
   const useAppTabbarStore: typeof import('../store/modules/app/tabbar').useAppTabbarStore
   const useAttrs: typeof import('vue').useAttrs
+  const useChristmasEgg: typeof import('../composables/useChristmasEgg').useChristmasEgg
   const useConfigDraft: typeof import('../composables/useConfigDraft').useConfigDraft
   const useCssModule: typeof import('vue').useCssModule
   const useCssVars: typeof import('vue').useCssVars
@@ -162,6 +175,9 @@ declare global {
   // @ts-ignore
   export type { AiPendingTrigger } from '../composables/useAiAssistant'
   import('../composables/useAiAssistant')
+  // @ts-ignore
+  export type { ChristmasDropSource, ChristmasDropIntensity, ChristmasDropEvent, ChristmasBubbleOrigin, SecretSequenceMatcher } from '../composables/useChristmasEgg'
+  import('../composables/useChristmasEgg')
   // @ts-ignore
   export type { ModInstallHandlers } from '../composables/useInstanceModState'
   import('../composables/useInstanceModState')

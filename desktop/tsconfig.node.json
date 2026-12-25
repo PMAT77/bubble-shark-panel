@@ -21,6 +21,7 @@
     "electron.vite.config.ts",
     "src/main/**/*.ts",
     "src/preload/**/*.ts",
+    "../shared/christmas-egg.ts",
     "../shared/contracts/desktop-ipc.ts",
     "../shared/desktop-path.ts",
     "../shared/desktop-release-notes.d.ts",

@@ -21,6 +21,7 @@ import { scanLocalKleiSaves } from './local-saves'
 import { SleepPreventionController } from './power'
 import { SystemProxyBridge } from './proxy-bridge'
 import { DesktopTrayController } from './tray'
+import { CHRISTMAS_TRAY_RETURN_THRESHOLD_MS } from '@shared/christmas-egg'
 import type {
   ChangeDesktopDataRootInput,
   ChangeDesktopDataRootResult,
@@ -125,6 +126,11 @@ async function bootstrapApplication(): Promise<void> {
     },
     onShellReloaded: () => {
       broadcastShellState()
+    },
+    onWindowResumed: (hiddenDurationMs) => {
+      if (hiddenDurationMs >= CHRISTMAS_TRAY_RETURN_THRESHOLD_MS) {
+        workspaceManager.sendToLocalView('bsp-desktop:window-resumed', { hiddenDurationMs })
+      }
     },
   })
 
@@ -379,15 +385,23 @@ async function bootstrapApplication(): Promise<void> {
     }
     const currentDataRoot = path.resolve(configStore.get().dataRoot)
     const currentWorldRoot = path.resolve(configStore.getDefaultWorldRoot())
+    const currentPluginsRoot = path.join(currentDataRoot, 'panel', 'plugins')
     if (!fs.existsSync(resolved)) {
-      if (resolved.toLowerCase() === currentDataRoot.toLowerCase() || resolved.toLowerCase() === currentWorldRoot.toLowerCase()) {
+      if (
+        resolved.toLowerCase() === currentDataRoot.toLowerCase()
+        || resolved.toLowerCase() === currentWorldRoot.toLowerCase()
+        || resolved.toLowerCase() === currentPluginsRoot.toLowerCase()
+      ) {
         fs.mkdirSync(resolved, { recursive: true })
       }
       else {
         throw new Error('目标目录不存在')
       }
     }
-    await shell.openPath(resolved)
+    const openError = await shell.openPath(resolved)
+    if (openError) {
+      throw new Error(openError)
+    }
   })
 
   ipcMain.handle('bsp-desktop:open-external', async (event, rawUrl: string) => {
@@ -670,6 +684,11 @@ async function bootstrapApplication(): Promise<void> {
   ipcMain.handle('bsp-shell:open-release-notes', (event) => {
     assertShellSender(event, workspaceManager)
     openReleaseNotesInLocalView('manual')
+  })
+
+  ipcMain.handle('bsp-shell:trigger-christmas-egg', (event) => {
+    assertShellSender(event, workspaceManager)
+    workspaceManager.sendToLocalView('bsp-desktop:christmas-trigger', { source: 'shell' })
   })
 
   ipcMain.handle('bsp-shell:set-overlay-open', (event, open: boolean) => {

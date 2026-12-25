@@ -22,6 +22,7 @@ import apiAi, {
 } from '@/api/modules/ai'
 import apiInstance, { type InstanceItem } from '@/api/modules/instance'
 import { useAiAssistant } from '@/composables/useAiAssistant'
+import { useChristmasEgg } from '@/composables/useChristmasEgg'
 import {
   routeToDstModDetail,
   routeToDstModList,
@@ -32,6 +33,7 @@ import {
 } from '@/navigation/game-routes'
 import { copyTextToClipboard } from '@/utils/copyToClipboard'
 import { DESKTOP_PATHS } from '@/views/desktop/desktop-routes'
+import { buildChristmasAiReply, isChristmasGreetingPrompt } from '../../../shared/christmas-egg'
 import { FRONTEND_ROUTE_PATHS } from '../../../shared/constants/frontend-routes'
 import AiLocalReportCard from './AiLocalReportCard.vue'
 import AiMarkdownBlock from './AiMarkdownBlock.vue'
@@ -90,6 +92,8 @@ const appAccountStore = useAppAccountStore()
 const router = useRouter()
 const message = useMessage()
 const assistant = useAiAssistant()
+const { isChristmasSeason, triggerChristmasDrop } = useChristmasEgg()
+let lastChristmasAiBlessingId: string | null = null
 
 const instances = ref<InstanceItem[]>([])
 const capabilities = ref<AiCapabilitiesDto | null>(null)
@@ -413,6 +417,38 @@ async function sendPrompt(rawText?: string, forceProfileId?: string) {
   if (!hasPermission('ai:diagnose')) return
   const text = (rawText ?? inputDraft.value).trim()
   if (!text || streaming.value) return
+  if (isChristmasSeason.value && isChristmasGreetingPrompt(text)) {
+    closeMentionMenu()
+    inputDraft.value = ''
+    const { markdown, blessing } = buildChristmasAiReply({ lastId: lastChristmasAiBlessingId })
+    lastChristmasAiBlessingId = blessing.id
+    const nowIso = new Date().toISOString()
+    const userMsg: AiChatMessageDto = {
+      id: `xmas-user-${Date.now()}`,
+      sessionId: activeSessionId.value ?? 'local-christmas-egg',
+      role: 'user',
+      content: text,
+      createdAt: nowIso,
+    }
+    const aiMsg: AiChatMessageDto = {
+      id: `xmas-ai-${Date.now() + 1}`,
+      sessionId: activeSessionId.value ?? 'local-christmas-egg',
+      role: 'assistant',
+      content: markdown,
+      meta: {
+        mode: 'local',
+        modelLabel: '泡泡鲨圣诞彩蛋 · 0 Token',
+        tools: [],
+        citations: [],
+        notices: [],
+      },
+      createdAt: nowIso,
+    }
+    messages.value = [...messages.value, userMsg, aiMsg]
+    triggerChristmasDrop({ source: 'ai', intensity: 'normal' })
+    scrollToBottom()
+    return
+  }
   const instanceId = assistant.selectedInstanceId.value
   if (!instanceId) {
     message.warning('请先选择要诊断的实例')

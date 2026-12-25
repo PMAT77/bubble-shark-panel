@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { useId } from 'vue'
+import { useChristmasEgg } from '@/composables/useChristmasEgg'
 
 defineOptions({
   name: 'WorldEmptyIllustration',
 })
+
+const { isChristmasSeason } = useChristmasEgg()
 
 const uid = useId()
 const ids = {
@@ -235,6 +238,69 @@ const ids = {
       <ellipse cx="187" cy="143" rx="5.2" ry="2.4" fill="#2A241E" stroke="#120F0C" stroke-width="1.2" />
       <path d="M62 141 L60 135 M64 141 L65 136 M176 141 L177 135 M179 141 L182 136" stroke="#4A3F35" stroke-width="1.3" stroke-linecap="round" />
     </g>
+
+    <!-- 冬季盛宴彩灯与微雪彩蛋（仅圣诞窗口期内渲染） -->
+    <g v-if="isChristmasSeason" class="portal-winters-feast">
+      <!-- 拱顶彩灯线 -->
+      <path
+        d="M84 86 C86 58, 102 44, 120 44 C138 44, 154 58, 156 86"
+        stroke="#2F3B31"
+        stroke-width="1.4"
+        stroke-linecap="round"
+        fill="none"
+      />
+      <!-- 7 颗柔和呼吸复古小彩灯 -->
+      <g class="feast-bulb feast-bulb-a">
+        <circle cx="86" cy="75" r="5" fill="#EF6B6B" fill-opacity="0.22" />
+        <circle cx="86" cy="75" r="2.2" fill="#EF6B6B" stroke="#120F0C" stroke-width="0.8" />
+      </g>
+      <g class="feast-bulb feast-bulb-b">
+        <circle cx="93" cy="60" r="5" fill="#F5B36B" fill-opacity="0.24" />
+        <circle cx="93" cy="60" r="2.2" fill="#F5B36B" stroke="#120F0C" stroke-width="0.8" />
+      </g>
+      <g class="feast-bulb feast-bulb-c">
+        <circle cx="105" cy="49" r="5" fill="#65C987" fill-opacity="0.24" />
+        <circle cx="105" cy="49" r="2.2" fill="#65C987" stroke="#120F0C" stroke-width="0.8" />
+      </g>
+      <g class="feast-bulb feast-bulb-b">
+        <circle cx="120" cy="45" r="5.5" fill="#FDE4BC" fill-opacity="0.28" />
+        <circle cx="120" cy="45" r="2.4" fill="#FDE4BC" stroke="#120F0C" stroke-width="0.8" />
+      </g>
+      <g class="feast-bulb feast-bulb-a">
+        <circle cx="135" cy="49" r="5" fill="#7CC7F5" fill-opacity="0.24" />
+        <circle cx="135" cy="49" r="2.2" fill="#7CC7F5" stroke="#120F0C" stroke-width="0.8" />
+      </g>
+      <g class="feast-bulb feast-bulb-c">
+        <circle cx="147" cy="60" r="5" fill="#EF6B6B" fill-opacity="0.24" />
+        <circle cx="147" cy="60" r="2.2" fill="#EF6B6B" stroke="#120F0C" stroke-width="0.8" />
+      </g>
+      <g class="feast-bulb feast-bulb-b">
+        <circle cx="154" cy="75" r="5" fill="#F5B36B" fill-opacity="0.22" />
+        <circle cx="154" cy="75" r="2.2" fill="#F5B36B" stroke="#120F0C" stroke-width="0.8" />
+      </g>
+
+      <!-- 松林树顶星与小彩球 -->
+      <path d="M34 81 L35.2 84.2 L38.4 85.4 L35.2 86.6 L34 89.8 L32.8 86.6 L29.6 85.4 L32.8 84.2 Z" fill="#F6C85F" stroke="#120F0C" stroke-width="0.7" />
+      <path d="M206 85 L207.2 88.2 L210.4 89.4 L207.2 90.6 L206 93.8 L204.8 90.6 L201.6 89.4 L204.8 88.2 Z" fill="#F6C85F" stroke="#120F0C" stroke-width="0.7" />
+      <circle cx="32" cy="112" r="1.7" fill="#EF6B6B" />
+      <circle cx="37" cy="124" r="1.6" fill="#65C987" />
+      <circle cx="64" cy="119" r="1.6" fill="#F6C85F" />
+      <circle cx="176" cy="122" r="1.6" fill="#7CC7F5" />
+      <circle cx="204" cy="114" r="1.7" fill="#EF6B6B" />
+      <circle cx="209" cy="126" r="1.6" fill="#FDE4BC" />
+
+      <!-- 柔和微雪 -->
+      <g class="feast-snow feast-snow-1">
+        <circle cx="48" cy="36" r="1.5" fill="#F3F7FC" fill-opacity="0.75" />
+        <circle cx="110" cy="24" r="1.3" fill="#F3F7FC" fill-opacity="0.68" />
+        <circle cx="170" cy="42" r="1.6" fill="#F3F7FC" fill-opacity="0.72" />
+      </g>
+      <g class="feast-snow feast-snow-2">
+        <circle cx="72" cy="64" r="1.4" fill="#F3F7FC" fill-opacity="0.62" />
+        <circle cx="144" cy="30" r="1.2" fill="#F3F7FC" fill-opacity="0.65" />
+        <circle cx="192" cy="70" r="1.5" fill="#F3F7FC" fill-opacity="0.6" />
+      </g>
+    </g>
   </svg>
 </template>
 
@@ -277,6 +343,48 @@ const ids = {
 
   .portal-spark {
     animation: spark-enter 0.7s cubic-bezier(0.22, 1, 0.36, 1) 0.14s backwards;
+  }
+
+  .feast-bulb-a {
+    animation: feast-glow 2.9s ease-in-out infinite;
+  }
+
+  .feast-bulb-b {
+    animation: feast-glow 3.4s ease-in-out 0.9s infinite;
+  }
+
+  .feast-bulb-c {
+    animation: feast-glow 3.1s ease-in-out 1.7s infinite;
+  }
+
+  .feast-snow-1 {
+    animation: feast-snow-drift 6.5s ease-in-out infinite;
+  }
+
+  .feast-snow-2 {
+    animation: feast-snow-drift 7.8s ease-in-out 2.1s infinite;
+  }
+}
+
+@keyframes feast-glow {
+  0%,
+  100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes feast-snow-drift {
+  0%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.55;
+  }
+  50% {
+    transform: translateY(7px);
+    opacity: 0.92;
   }
 }
 

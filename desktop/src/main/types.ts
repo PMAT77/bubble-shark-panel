@@ -97,6 +97,7 @@ export interface BspShellBridge {
   quitAndInstallUpdate: () => Promise<DesktopUpdateInstallResult>
   installUpdate: () => Promise<void>
   openReleaseNotes: () => Promise<void>
+  triggerChristmasEgg: () => Promise<void>
   setOverlayOpen: (open: boolean) => Promise<void>
   respondCertificatePrompt: (requestId: string, trust: boolean) => Promise<void>
   minimizeWindow: () => Promise<void>

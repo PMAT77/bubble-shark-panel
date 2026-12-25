@@ -58,6 +58,24 @@ const desktopBridge: BspDesktopBridge = {
       ipcRenderer.removeListener('bsp-desktop:open-release-notes', handler)
     }
   },
+  onWindowResumed: (listener: (payload: { hiddenDurationMs: number }) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: { hiddenDurationMs: number }) => {
+      listener(payload)
+    }
+    ipcRenderer.on('bsp-desktop:window-resumed', handler)
+    return () => {
+      ipcRenderer.removeListener('bsp-desktop:window-resumed', handler)
+    }
+  },
+  onChristmasTrigger: (listener: (payload: { source: 'shell' }) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: { source: 'shell' }) => {
+      listener(payload)
+    }
+    ipcRenderer.on('bsp-desktop:christmas-trigger', handler)
+    return () => {
+      ipcRenderer.removeListener('bsp-desktop:christmas-trigger', handler)
+    }
+  },
 }
 
 contextBridge.exposeInMainWorld('bspDesktop', desktopBridge)

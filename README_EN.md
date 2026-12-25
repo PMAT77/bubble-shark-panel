@@ -12,7 +12,7 @@
 
 <p>
   <a href="https://github.com/PMAT77/bubble-shark-panel/stargazers"><img src="https://img.shields.io/github/stars/PMAT77/bubble-shark-panel?style=flat-square&color=E8923A" alt="GitHub Stars" height="20" /></a>
-  <a href="https://github.com/PMAT77/bubble-shark-panel/releases/latest"><img src="https://img.shields.io/badge/release-v1.3.9-brightgreen?style=flat-square" alt="Release v1.3.9" height="20" /></a>
+  <a href="https://github.com/PMAT77/bubble-shark-panel/releases/latest"><img src="https://img.shields.io/badge/release-v1.4.0-brightgreen?style=flat-square" alt="Release v1.4.0" height="20" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT" height="20" /></a>
   <a href="https://github.com/PMAT77/bubble-shark-panel/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/PMAT77/bubble-shark-panel/ci.yml?branch=main&style=flat-square&label=CI" alt="CI" height="20" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20NAS-2b251f?style=flat-square" alt="Platform" height="20" />
@@ -113,14 +113,14 @@ Existing DST cluster directories containing `cluster.ini` can be uploaded direct
 
 ## Quick Start
 
-Current release: `v1.3.9` · Installer generator: [bubble-shark.online/install](https://bubble-shark.online/install)
+Current release: `v1.4.0` · Installer generator: [bubble-shark.online/install](https://bubble-shark.online/install)
 
 ### Windows Desktop App
 
 Download the 64-bit Windows 10/11 build from [GitHub Releases](https://github.com/PMAT77/bubble-shark-panel/releases/latest):
 
-- Installer: `BubbleSharkPanel-Setup-1.3.9-x64.exe` (supports in-app auto updates)
-- Portable: `BubbleSharkPanel-Portable-1.3.9-x64.zip`
+- Installer: `BubbleSharkPanel-Setup-1.4.0-x64.exe` (supports in-app auto updates)
+- Portable: `BubbleSharkPanel-Portable-1.4.0-x64.zip`
 
 Includes bundled 64-bit DST server binaries, SteamCMD, one-click Windows Firewall rules, and system proxy detection. See [docs/install-windows.md](docs/install-windows.md).
 
@@ -140,7 +140,7 @@ See [docs/install-nas.md](docs/install-nas.md) for `PUID` / `PGID` and host/brid
 On Debian 12 or Ubuntu 22.04 / 24.04 (`x86_64`):
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/PMAT77/bubble-shark-panel/v1.3.9/scripts/install.linux.sh" \
+curl -fsSL "https://raw.githubusercontent.com/PMAT77/bubble-shark-panel/v1.4.0/scripts/install.linux.sh" \
   | sudo bash -s -- --mode docker
 ```
 
@@ -151,7 +151,7 @@ For restricted networks in mainland China, append `--network cn` to use local ap
 To run directly on Linux without Docker:
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/PMAT77/bubble-shark-panel/v1.3.9/scripts/install.linux.sh" \
+curl -fsSL "https://raw.githubusercontent.com/PMAT77/bubble-shark-panel/v1.4.0/scripts/install.linux.sh" \
   | sudo bash -s -- --mode native
 ```
 

@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { PluginConfigField, PluginConfigSchemaSpec } from '../../../shared/contracts/plugin'
+import { decryptSecret, encryptSecret, isEncryptedSecret } from '../shared/security/secret-box'
 import { resolvePluginDataDir } from './registry'
 
 const CONFIG_FILE_NAME = 'config.json'
@@ -54,7 +55,7 @@ export function hasSavedPluginConfig(pluginId: string): boolean {
   return fs.existsSync(configFilePath(pluginId))
 }
 
-/** 读取插件完整配置（合并 schema 默认值与已保存值，含 secret，仅限插件自身能力通道读取） */
+/** 读取插件完整配置（合并 schema 默认值与已保存值，secret 透明解密，仅限插件自身能力通道读取） */
 export function readPluginConfigRaw(
   pluginId: string,
   schema?: PluginConfigSchemaSpec | null,
@@ -62,6 +63,16 @@ export function readPluginConfigRaw(
   const stored = readJsonRecord(configFilePath(pluginId))
   const merged: Record<string, unknown> = { ...stored }
   for (const field of schema?.fields ?? []) {
+    if (field.type === 'secret' && typeof merged[field.key] === 'string' && merged[field.key]) {
+      try {
+        merged[field.key] = decryptSecret(merged[field.key] as string)
+      }
+      catch {
+        // 密文损坏或密钥丢失时视为空值，交由管理员重填，不让读取接口整体崩溃
+        merged[field.key] = ''
+      }
+      continue
+    }
     if (!(field.key in merged) && field.default !== undefined) {
       merged[field.key] = field.default
     }
@@ -159,10 +170,11 @@ export function savePluginConfig(
         next[field.key] = ''
       }
       else if (typeof provided === 'string' && provided.length > 0) {
-        next[field.key] = provided
+        next[field.key] = encryptSecret(provided)
       }
-      else if (typeof existing[field.key] === 'string') {
-        next[field.key] = existing[field.key]
+      else if (typeof existing[field.key] === 'string' && (existing[field.key] as string).length > 0) {
+        const prev = existing[field.key] as string
+        next[field.key] = isEncryptedSecret(prev) ? prev : encryptSecret(prev)
       }
       else {
         next[field.key] = ''

@@ -35,7 +35,18 @@ if [ "${BSP_RUNTIME_MODE:-}" = "embedded" ]; then
       fi
     done
 
-    exec setpriv --reuid="${PUID}" --regid="${PGID}" --clear-groups -- "$@"
+    # 若容器自身已由 Compose 授予 NET_ADMIN（如开启 EasyTier TUN 增强模式），
+    # 通过 ambient caps 保留给降权后的非 root 进程；未配置时保持原样零特权降权。
+    SETPRIV_CAPS=""
+    if [ -r /proc/self/status ]; then
+      cap_prm_hex="$(awk '/^CapPrm:/ { print $2 }' /proc/self/status 2>/dev/null || echo 0)"
+      if node -e "const v = BigInt('0x' + (process.argv[1] || '0')); process.exit((v & (1n << 12n)) !== 0n ? 0 : 1)" "${cap_prm_hex}" 2>/dev/null; then
+        SETPRIV_CAPS="--inh-caps=+net_admin --ambient-caps=+net_admin"
+      fi
+    fi
+
+    # shellcheck disable=SC2086
+    exec setpriv --reuid="${PUID}" --regid="${PGID}" --clear-groups ${SETPRIV_CAPS} -- "$@"
   fi
 fi
 

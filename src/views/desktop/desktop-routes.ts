@@ -13,6 +13,7 @@ export const DESKTOP_ROUTE_NAMES = {
   worldConsole: 'desktopWorldConsole',
   worldBackups: 'desktopWorldBackups',
   gallery: 'desktopGallery',
+  tunnel: 'desktopTunnel',
   settings: 'desktopSettings',
   setup: 'desktopSetup',
 } as const
@@ -20,6 +21,7 @@ export const DESKTOP_ROUTE_NAMES = {
 export const DESKTOP_PATHS = {
   entry: '/desktop',
   gallery: '/desktop/gallery',
+  tunnel: '/desktop/tunnel',
   settings: '/desktop/settings',
   setup: '/desktop/setup',
 } as const

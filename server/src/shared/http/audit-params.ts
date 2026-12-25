@@ -16,6 +16,11 @@ export const AUDIT_SENSITIVE_KEY_PATTERNS = [
   'authorization',
   'cookie',
   'credential',
+  'networksecret',
+  'roomcode',
+  'invitecode',
+  'sharecode',
+  'passphrase',
 ]
 
 /** 单个值的最长长度：审计是为了追责，不是为了留档原始请求体 */

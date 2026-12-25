@@ -63,8 +63,25 @@ export const pluginCapabilitySchema = z.enum([
   'scheduler:manage',
   /** 挂载隔离的命名空间扩展路由（/api/v1/plugins/:id/ext/*） */
   'http:route',
+  /** 读取实例通用端口组与直连模板 */
+  'instances:endpoints',
+  /** 读取宿主机防火墙放行状态与命令提示 */
+  'host:firewall-status',
+  /** 受控原生守护进程托管（仅限官方签名或同源随包插件） */
+  'daemon:managed-binary',
 ])
 export type PluginCapability = z.infer<typeof pluginCapabilitySchema>
+
+/** 仅限官方签名或同源随包插件可申请的特权能力 */
+export const OFFICIAL_ONLY_PLUGIN_CAPABILITIES: readonly PluginCapability[] = [
+  'daemon:managed-binary',
+]
+
+/** 受信任的官方插件发布方标识 */
+export const OFFICIAL_PLUGIN_PUBLISHERS: ReadonlySet<string> = new Set([
+  'bsp-official',
+  'gsh-official',
+])
 
 /** 危险能力：管理员启用时需要额外确认 */
 export const DANGEROUS_PLUGIN_CAPABILITIES: readonly PluginCapability[] = [
@@ -74,6 +91,7 @@ export const DANGEROUS_PLUGIN_CAPABILITIES: readonly PluginCapability[] = [
   'backups:write',
   'backups:delete',
   'network:outbound',
+  'daemon:managed-binary',
 ]
 
 export function isDangerousPluginCapability(capability: PluginCapability): boolean {
@@ -177,6 +195,8 @@ export const pluginManifestSchema = z.object({
   actions: z.array(pluginActionSpecSchema).max(16).optional(),
   extApi: pluginExtApiSpecSchema.optional(),
   commercial: pluginCommercialSpecSchema.optional(),
+  /** 宿主内置标准 UI 槽位声明（一期支持 tunnel 外网联机工作台与实例卡片） */
+  uiSlot: z.enum(['tunnel']).optional(),
 })
 export type PluginManifest = z.infer<typeof pluginManifestSchema>
 
@@ -393,6 +413,7 @@ export const pluginListItemSchema = z.object({
   configSchema: pluginConfigSchemaSpec.nullable().optional(),
   actions: z.array(pluginActionSpecSchema).optional(),
   extApiEnabled: z.boolean().optional(),
+  uiSlot: z.enum(['tunnel']).nullable().optional(),
   homepage: z.string().nullable().optional(),
   repository: z.string().nullable().optional(),
   hasConfig: z.boolean().optional(),

@@ -18,6 +18,7 @@ import apiCluster from '@/api/modules/cluster'
 import apiDstSummary, { type DstRoomSummaryDto } from '@/api/modules/dst-summary'
 import apiInstance, { type InstanceConnectInfo, type InstanceItem } from '@/api/modules/instance'
 import apiSystem, { type DesktopNetworkSettings } from '@/api/modules/system'
+import apiTunnel from '@/api/modules/tunnel'
 import { useScheduleRunNotifier } from '@/composables/useScheduleRunNotifier'
 import { resolveRouterViewKey } from '@/router/view-key'
 import { copyTextToClipboard } from '@/utils/copyToClipboard'
@@ -57,6 +58,9 @@ const instances = ref<InstanceItem[]>([])
 const roomSummaryMap = ref<Record<string, DstRoomSummaryDto>>({})
 const networkSettings = ref<DesktopNetworkSettings | null>(null)
 const connectMap = ref<Record<string, InstanceConnectInfo>>({})
+const tunnelEnabled = ref(false)
+const tunnelRunning = ref(false)
+const tunnelRole = ref<'host' | 'guest' | null>(null)
 const worldStateLabel = ref('')
 const loadingList = ref(true)
 const lifecycleBusy = ref(false)
@@ -97,6 +101,7 @@ const contentHeightVars = computed(() => ({
 
 const isWorldRoute = computed(() => isDesktopWorldRouteName(route.name))
 const isGalleryRoute = computed(() => route.path === DESKTOP_PATHS.gallery)
+const isTunnelRoute = computed(() => route.path === DESKTOP_PATHS.tunnel)
 const isSettingsRoute = computed(() => route.path === DESKTOP_PATHS.settings)
 const activeInstanceId = computed(() => (typeof route.params.instanceId === 'string' ? route.params.instanceId.trim() : ''))
 const activeWorldTab = computed<DesktopWorldTabKey>(() => resolveDesktopWorldTabFromRouteName(route.name))
@@ -315,6 +320,17 @@ async function fetchWorkbenchData(silent = false) {
     }
     else {
       worldStateLabel.value = ''
+    }
+    if (hasPermission('tunnel:read')) {
+      const tunnelRes = await apiTunnel.getTunnelStatus().catch(() => null)
+      tunnelEnabled.value = Boolean(tunnelRes?.data?.pluginEnabled)
+      tunnelRunning.value = Boolean(tunnelRes?.data?.running)
+      tunnelRole.value = tunnelRes?.data?.role ?? null
+    }
+    else {
+      tunnelEnabled.value = false
+      tunnelRunning.value = false
+      tunnelRole.value = null
     }
   }
   finally {
@@ -748,6 +764,19 @@ async function handleConfirmDeleteInstance() {
           <span class="text-[#7C7268]">{{ instances.length }}</span>
         </button>
         <button
+          v-if="hasPermission('tunnel:read') && tunnelEnabled"
+          type="button"
+          class="flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 text-xs transition-colors"
+          :class="isTunnelRoute ? 'bg-[#E8923A]/16 text-[#F8D0A3]' : 'text-[#C7BDB2] hover:bg-[#241F1B]'"
+          @click="router.push(DESKTOP_PATHS.tunnel)"
+        >
+          <span>联机开黑</span>
+          <span
+            class="h-2 w-2 rounded-full"
+            :class="tunnelRunning ? 'bg-[#55C77A]' : 'bg-[#6D645B]'"
+          />
+        </button>
+        <button
           type="button"
           class="flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 text-xs transition-colors"
           :class="isSettingsRoute ? 'bg-[#E8923A]/16 text-[#F8D0A3]' : 'text-[#C7BDB2] hover:bg-[#241F1B]'"
@@ -828,6 +857,15 @@ async function handleConfirmDeleteInstance() {
               @click="handleSelectTab('console')"
             >
               查看控制台
+            </NButton>
+            <NButton
+              v-if="tunnelEnabled && tunnelRunning && tunnelRole === 'host' && hasPermission('tunnel:read')"
+              size="small"
+              type="primary"
+              secondary
+              @click="router.push(DESKTOP_PATHS.tunnel)"
+            >
+              邀请好友
             </NButton>
             <NButton size="small" :disabled="activeInstance.status !== 'running'" @click="handleCopyConnectCode">
               复制直连代码

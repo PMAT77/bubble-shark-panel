@@ -60,9 +60,47 @@ export interface PluginContext {
   }
   instances: {
     list: () => Promise<Array<Record<string, unknown>>>
+    endpoints: (instanceId?: string) => Promise<Array<{
+      instanceId: string
+      name: string
+      gameCode: string
+      status: string
+      endpoints: Array<{
+        id: string
+        label: string
+        protocol: 'udp' | 'tcp'
+        port: number
+        exposure: 'primary' | 'secondary' | 'internal'
+        scopeId?: string
+        listening: boolean
+        source: 'socket' | 'docker'
+      }>
+      connectTemplate: {
+        addressFormat: string
+        consoleCommandTemplate?: string
+        hasPassword: boolean
+        primaryPort: number | null
+        primaryProtocol: 'udp' | 'tcp' | null
+        gameTag: string
+      }
+    }>>
     start: (instanceId: string) => Promise<{ instanceId: string, operation: string, message: string }>
     stop: (instanceId: string) => Promise<{ instanceId: string, operation: string, message: string }>
     restart: (instanceId: string) => Promise<{ instanceId: string, operation: string, message: string }>
+  }
+  host: {
+    firewallStatus: () => Promise<{
+      platform: string
+      runtimeMode: string
+      hintCommand: string | null
+      supportsUac: boolean
+    }>
+  }
+  daemon: {
+    status: (profileId: string) => Promise<Record<string, unknown>>
+    start: (profileId: string, config: Record<string, unknown>) => Promise<Record<string, unknown>>
+    stop: (profileId: string) => Promise<Record<string, unknown>>
+    query: (profileId: string, subcommand: 'node' | 'peer' | 'route') => Promise<unknown>
   }
   console: {
     recent: (instanceId: string, lines?: number) => Promise<{ instanceId: string, lines: Array<{ stream: string, at: string, text: string }> }>

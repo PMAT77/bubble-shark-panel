@@ -305,6 +305,7 @@ export function scanPlugins(options: ScanPluginsOptions = {}): PluginListResult 
       configSchema: manifest.configSchema ?? null,
       actions: manifest.actions ?? [],
       extApiEnabled: Boolean(manifest.extApi?.enabled && summary.capabilities.includes('http:route')),
+      uiSlot: manifest.uiSlot ?? null,
       homepage: manifest.homepage ?? null,
       repository: manifest.repository ?? null,
       hasConfig: fs.existsSync(configPath),

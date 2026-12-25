@@ -15,6 +15,7 @@ import apiBackup from '@/api/modules/backup'
 import apiCluster from '@/api/modules/cluster'
 import apiInstance, { type InstanceItem, type OfflinePackageInspectResult } from '@/api/modules/instance'
 import apiNode from '@/api/modules/node'
+import apiTunnel from '@/api/modules/tunnel'
 import DstEmojiPicker from '@/components/DstEmojiPicker.vue'
 import type { DstEmojiItem } from '@/constants/dstEmoji'
 import { getDesktopBridge } from '@/utils/desktop-bridge'
@@ -231,7 +232,18 @@ function formatSizeMb(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`
 }
 
+const tunnelPluginInstalled = ref(false)
+
 onMounted(async () => {
+  if (hasPermission('tunnel:read')) {
+    void apiTunnel.getTunnelStatus()
+      .then((res) => {
+        tunnelPluginInstalled.value = Boolean(res?.data?.pluginInstalled)
+      })
+      .catch(() => {
+        tunnelPluginInstalled.value = false
+      })
+  }
   if (!bridge) return
   try {
     const [prefs, suggested, proxy, instancesRes, discoveredRes] = await Promise.all([
@@ -785,6 +797,26 @@ async function handleSkipToGallery() {
   sessionStorage.setItem('bspDesktopSkippedWizard', '1')
   await router.replace(DESKTOP_PATHS.gallery)
 }
+
+const joiningAsGuest = ref(false)
+async function handleJoinAsGuest() {
+  if (joiningAsGuest.value) return
+  joiningAsGuest.value = true
+  try {
+    sessionStorage.setItem('bspDesktopSkippedWizard', '1')
+    if (hasPermission('plugin:manage') && hasPermission('tunnel:manage')) {
+      await apiTunnel.enableTunnelPlugin()
+    }
+    await router.replace({ path: DESKTOP_PATHS.tunnel, query: { mode: 'join' } })
+  }
+  catch (err) {
+    message.warning(err instanceof Error ? err.message : '无法自动启用联机插件，可先进入桌面设置启用')
+    await router.replace(DESKTOP_PATHS.tunnel)
+  }
+  finally {
+    joiningAsGuest.value = false
+  }
+}
 </script>
 
 <template>
@@ -1003,6 +1035,20 @@ async function handleSkipToGallery() {
                   : (isOfflineMode ? '创建并导入离线包' : '创建并下载服务端')
               }}
             </NButton>
+          </div>
+
+          <div
+            v-if="hasPermission('tunnel:read') && tunnelPluginInstalled"
+            class="border-t border-[#2D2620] pt-3 text-center"
+          >
+            <button
+              type="button"
+              class="cursor-pointer text-xs text-[#CBBFB3] transition-colors hover:text-[#F5B36B] disabled:opacity-50"
+              :disabled="joiningAsGuest || preparing"
+              @click="handleJoinAsGuest"
+            >
+              {{ joiningAsGuest ? '正在准备联机面板…' : '我是受邀朋友，直接输房间码加入 →' }}
+            </button>
           </div>
         </div>
       </NCard>

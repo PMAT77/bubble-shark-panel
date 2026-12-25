@@ -7,6 +7,8 @@ import { computed, onMounted, ref } from 'vue'
 import apiPlugin from '@/api/modules/plugin'
 import apiSystem from '@/api/modules/system'
 import { copyTextToClipboard } from '@/utils/copyToClipboard'
+import TunnelWorkbench from '@/components/tunnel/TunnelWorkbench.vue'
+import { DESKTOP_PATHS } from '@/views/desktop/desktop-routes'
 import { AUDIT_OUTCOME_META, formatAuditParams, formatAuditTime } from './auditDisplay'
 import PluginConfigForm from './components/PluginConfigForm.vue'
 import PluginDetailDialog from './components/PluginDetailDialog.vue'
@@ -32,6 +34,16 @@ const props = withDefaults(defineProps<{
 
 const isDesktop = computed(() => props.variant === 'desktop')
 const { auth: hasPermission } = useAppAuth()
+const router = useRouter()
+const tunnelModalVisible = ref(false)
+
+function openTunnelPanel() {
+  if (isDesktop.value) {
+    void router.push(DESKTOP_PATHS.tunnel)
+    return
+  }
+  tunnelModalVisible.value = true
+}
 
 defineOptions({
   name: 'SystemPluginsSection',
@@ -482,6 +494,14 @@ onMounted(loadPlugins)
                   <NButton size="tiny" secondary @click="openDetail(entry.item)">
                     详情
                   </NButton>
+                  <NButton
+                    v-if="entry.item.enabled && entry.item.uiSlot === 'tunnel' && hasPermission('tunnel:read')"
+                    size="tiny"
+                    type="primary"
+                    @click="openTunnelPanel"
+                  >
+                    联机面板
+                  </NButton>
                   <NButton v-if="hasConfigOrActions(entry.item)" size="tiny" secondary @click="openConfig(entry.item)">
                     配置
                   </NButton>
@@ -828,5 +848,9 @@ onMounted(loadPlugins)
       :plugin-id="logsItem?.id ?? null"
       :plugin-name="logsItem?.name"
     />
+
+    <NModal v-model:show="tunnelModalVisible" preset="card" title="异地组网（EasyTier）" style="width: 920px; max-width: 95vw;">
+      <TunnelWorkbench variant="web" />
+    </NModal>
   </div>
 </template>

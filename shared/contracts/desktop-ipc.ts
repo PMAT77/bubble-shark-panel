@@ -219,6 +219,8 @@ export interface BspDesktopBridge {
   setFollowSystemProxy: (follow: boolean) => Promise<void>
   checkFirewallStatus: (installPaths: string[]) => Promise<{ allowed: boolean, missingPaths: string[] }>
   configureFirewallWithUac: (installPaths: string[]) => Promise<{ ok: boolean, cancelled?: boolean, error?: string }>
+  checkGenericFirewall?: (target: { programs?: string[], ports?: Array<{ protocol: 'udp' | 'tcp', port: number, label?: string }> }) => Promise<{ allowed: boolean, missingPaths: string[], missingRules: string[] }>
+  configureGenericFirewallWithUac?: (target: { programs?: string[], ports?: Array<{ protocol: 'udp' | 'tcp', port: number, label?: string }> }) => Promise<{ ok: boolean, cancelled?: boolean, error?: string }>
   restartBackend: () => Promise<{ ok: boolean, port?: number, error?: string }>
   getUpdateStatus: () => Promise<DesktopUpdateStatus>
   checkAppUpdate: () => Promise<DesktopUpdateStatus>

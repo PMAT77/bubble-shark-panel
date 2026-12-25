@@ -54,11 +54,13 @@ await build({
   logLevel: 'info',
 })
 
-// 同步随面板附带的社区示例插件至 dist-server/bundled-plugins/（Docker 统一镜像与桌面端均会整体打包 dist-server）
-const bundledAuditSrc = path.join(repoRoot, 'examples/plugins/audit-reporter')
-const bundledAuditDest = path.join(outdir, 'bundled-plugins/audit-reporter')
-fs.mkdirSync(bundledAuditDest, { recursive: true })
-for (const fileName of ['plugin.json', 'plugin.mjs', 'README.md']) {
-  fs.copyFileSync(path.join(bundledAuditSrc, fileName), path.join(bundledAuditDest, fileName))
+// 同步随面板附带的社区示例与官方插件至 dist-server/bundled-plugins/（Docker 统一镜像与桌面端均会整体打包 dist-server）
+for (const dirName of ['audit-reporter', 'official-easytier']) {
+  const srcDir = path.join(repoRoot, 'examples/plugins', dirName)
+  const destDir = path.join(outdir, 'bundled-plugins', dirName)
+  fs.mkdirSync(destDir, { recursive: true })
+  for (const fileName of ['plugin.json', 'plugin.mjs', 'README.md']) {
+    fs.copyFileSync(path.join(srcDir, fileName), path.join(destDir, fileName))
+  }
 }
 

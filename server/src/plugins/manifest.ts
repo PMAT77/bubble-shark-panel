@@ -6,12 +6,15 @@ import {
   canonicalizePluginSignaturePayloadV2,
   checkPluginApiCompatibility,
   isDangerousPluginCapability,
+  OFFICIAL_ONLY_PLUGIN_CAPABILITIES,
+  OFFICIAL_PLUGIN_PUBLISHERS,
   PLUGIN_HOST_API_VERSION,
   pluginKindSchema,
   pluginManifestSchema,
   pluginSignatureSchema,
 } from '../../../shared/contracts/plugin'
 import { loadPluginPublicKeys } from '../shared/license/verify'
+import { verifyOfficialBundledPluginIntegrity } from './bundled-plugins'
 import { scanDisallowedNativeBinaries, verifyPluginDirectoryIntegrity, verifySafeRegularFile } from './integrity'
 
 /**
@@ -29,7 +32,7 @@ import { scanDisallowedNativeBinaries, verifyPluginDirectoryIntegrity, verifySaf
  */
 
 export type PluginLoadResult
-  = | { ok: true, manifest: PluginManifest, signed: boolean, publisher: string | null }
+  = | { ok: true, manifest: PluginManifest, signed: boolean, publisher: string | null, officialTrusted: boolean }
     | { ok: false, message: string }
 
 const MANIFEST_FILE = 'plugin.json'
@@ -192,12 +195,30 @@ export function loadPluginDirectory(
     return { ok: false, message: compatibility.message }
   }
 
+  const checkOfficialTrust = (signed: boolean, publisher: string | null): { ok: true, officialTrusted: boolean } | { ok: false, message: string } => {
+    const signedByOfficial = Boolean(signed && publisher && OFFICIAL_PLUGIN_PUBLISHERS.has(publisher))
+    const matchedBundled = signedByOfficial ? false : verifyOfficialBundledPluginIntegrity(pluginDir, manifest.id)
+    const officialTrusted = signedByOfficial || matchedBundled
+    const requiresOfficial = manifest.capabilities.some(cap => (OFFICIAL_ONLY_PLUGIN_CAPABILITIES as readonly string[]).includes(cap))
+    if (requiresOfficial && !officialTrusted) {
+      return {
+        ok: false,
+        message: '仅官方签名或同源内置插件可申请受控原生守护进程托管能力（daemon:managed-binary）。',
+      }
+    }
+    return { ok: true, officialTrusted }
+  }
+
   if (manifest.kind === 'commercial') {
     const signature = verifyPluginSignature(pluginDir, manifest)
     if (!signature.ok) {
       return { ok: false, message: signature.message }
     }
-    return { ok: true, manifest, signed: true, publisher: signature.publisher }
+    const trust = checkOfficialTrust(true, signature.publisher)
+    if (!trust.ok) {
+      return { ok: false, message: trust.message }
+    }
+    return { ok: true, manifest, signed: true, publisher: signature.publisher, officialTrusted: trust.officialTrusted }
   }
 
   // 社区插件允许未签名，但带签名时同样校验（签错了要报错，而不是当作没签名放过）
@@ -207,9 +228,17 @@ export function loadPluginDirectory(
     if (!signature.ok) {
       return { ok: false, message: `签名存在问题：${signature.message}` }
     }
-    return { ok: true, manifest, signed: true, publisher: signature.publisher }
+    const trust = checkOfficialTrust(true, signature.publisher)
+    if (!trust.ok) {
+      return { ok: false, message: trust.message }
+    }
+    return { ok: true, manifest, signed: true, publisher: signature.publisher, officialTrusted: trust.officialTrusted }
   }
-  return { ok: true, manifest, signed: false, publisher: null }
+  const trust = checkOfficialTrust(false, null)
+  if (!trust.ok) {
+    return { ok: false, message: trust.message }
+  }
+  return { ok: true, manifest, signed: false, publisher: null, officialTrusted: trust.officialTrusted }
 }
 
 export interface PluginCapabilitySummary {

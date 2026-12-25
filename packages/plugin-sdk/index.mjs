@@ -305,9 +305,19 @@ export function createPluginContext() {
     },
     instances: {
       list: () => callCapability('/capabilities/instances'),
+      endpoints: instanceId => callCapability('/capabilities/instances/endpoints', instanceId ? { instanceId } : {}),
       start: instanceId => callCapability('/capabilities/lifecycle', { instanceId, operation: 'start' }),
       stop: instanceId => callCapability('/capabilities/lifecycle', { instanceId, operation: 'stop' }),
       restart: instanceId => callCapability('/capabilities/lifecycle', { instanceId, operation: 'restart' }),
+    },
+    host: {
+      firewallStatus: () => callCapability('/capabilities/host/firewall-status'),
+    },
+    daemon: {
+      status: profileId => callCapability('/capabilities/daemon/status', { profileId }),
+      start: (profileId, config) => callCapability('/capabilities/daemon/start', { profileId, config }),
+      stop: profileId => callCapability('/capabilities/daemon/stop', { profileId }),
+      query: (profileId, subcommand) => callCapability('/capabilities/daemon/query', { profileId, subcommand }),
     },
     console: {
       recent: (instanceId, lines = 100) => callCapability('/capabilities/console', { instanceId, lines }),

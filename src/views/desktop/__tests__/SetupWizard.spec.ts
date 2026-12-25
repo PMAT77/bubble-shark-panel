@@ -18,6 +18,7 @@ const {
   changeDataRootMock,
   getClusterConfigMock,
   saveClusterConfigMock,
+  getTunnelStatusMock,
 } = vi.hoisted(() => ({
   replaceMock: vi.fn(),
   createInstanceMock: vi.fn(),
@@ -34,6 +35,7 @@ const {
   changeDataRootMock: vi.fn(),
   getClusterConfigMock: vi.fn(),
   saveClusterConfigMock: vi.fn(),
+  getTunnelStatusMock: vi.fn(),
 }))
 
 vi.mock('vue-router', () => ({
@@ -48,6 +50,13 @@ vi.mock('@/api/modules/node', () => ({
   default: {
     getNodeList: vi.fn().mockResolvedValue({ data: [{ id: 'local-node' }] }),
     registerLocalNode: vi.fn(),
+  },
+}))
+
+vi.mock('@/api/modules/tunnel', () => ({
+  default: {
+    getTunnelStatus: getTunnelStatusMock,
+    enableTunnelPlugin: vi.fn().mockResolvedValue({ data: { enabled: true, ready: true, message: 'ok' } }),
   },
 }))
 
@@ -90,6 +99,7 @@ vi.mock('naive-ui', async (importOriginal) => {
 describe('SetupWizard.vue', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    getTunnelStatusMock.mockResolvedValue({ data: { pluginInstalled: true, pluginEnabled: false } })
     getInstanceListMock.mockResolvedValue({ data: [] })
     getClusterConfigMock.mockResolvedValue({
       data: {
@@ -887,5 +897,23 @@ describe('SetupWizard.vue', () => {
       offlinePackagePath: pkgPath,
     })
     expect(wrapper.text()).toContain('Klei 服务器令牌')
+  })
+
+  it('shows guest join entry when tunnel plugin is installed even if disabled', async () => {
+    getTunnelStatusMock.mockResolvedValueOnce({ data: { pluginInstalled: true, pluginEnabled: false } })
+    const wrapper = mount(SetupWizard, { global: { stubs: { FaIcon: true } } })
+    await flushPromises()
+
+    expect(getTunnelStatusMock).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('我是受邀朋友，直接输房间码加入 →')
+  })
+
+  it('hides guest join entry when tunnel plugin is uninstalled', async () => {
+    getTunnelStatusMock.mockResolvedValueOnce({ data: { pluginInstalled: false, pluginEnabled: false } })
+    const wrapper = mount(SetupWizard, { global: { stubs: { FaIcon: true } } })
+    await flushPromises()
+
+    expect(getTunnelStatusMock).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).not.toContain('我是受邀朋友，直接输房间码加入 →')
   })
 })

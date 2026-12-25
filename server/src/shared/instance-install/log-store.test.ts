@@ -136,3 +136,15 @@ it('replays a clean Docker install log without false warnings or phase regressio
     ],
   )
 })
+
+it('reports manifest backup recovery cleanly and preserves manifest_denied failure metadata', (t) => {
+  const { writer } = fixture(t)
+  writer.appendLine('Steam 拒绝获取旧版 Depot 清单；已备份安装清单至 D:\\data\\steamapps\\appmanifest_343050.acf.denied-abc.bak，下一次尝试将重新校验现有游戏文件（不增加重试次数）。')
+  assert.equal(writer.progress.events.some(event => event.message.includes('SteamCMD 返回异常')), false)
+  assert.equal(writer.progress.events.some(event => event.message.includes('已自动备份旧版安装清单')), true)
+
+  writer.finish('failed', 'Steam 拒绝获取 Depot 内容清单。\n查看日志中的清单恢复结果后重试；现有游戏文件和存档会保留。')
+  assert.equal(writer.progress.failure?.code, 'manifest_denied')
+  assert.equal(writer.progress.failure?.message, 'Steam 拒绝获取 Depot 内容清单。')
+  assert.equal(writer.progress.failure?.advice, '查看日志中的清单恢复结果后重试；现有游戏文件和存档会保留。')
+})

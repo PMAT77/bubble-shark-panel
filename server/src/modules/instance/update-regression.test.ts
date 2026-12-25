@@ -447,6 +447,69 @@ describe('game update regression', () => {
     finally { updateResults = []; clearRemoteBuildCache() }
   })
 
+  it('旧清单被拒且新版清单已命中 depotcache 时，手动更新自动备份并重试成功', async () => {
+    const current = await instance()
+    const dir = path.join(current.installPath!, 'steamapps')
+    const cacheDir = path.join(current.installPath!, '.bsp-steamcmd', 'depotcache')
+    const save = path.join(current.installPath!, 'world.save')
+    fs.mkdirSync(cacheDir, { recursive: true })
+    fs.writeFileSync(path.join(cacheDir, '343052_8683614463113575289.manifest'), 'cached-new-manifest')
+    fs.writeFileSync(save, 'saved world')
+    const beforeUpdates = updates
+    updateResults = [
+      { output: "Error! App '343050' state is 0x6 after update job.\n[SteamCMD 诊断] CDepotDownloadMgr::BYldRequestDepotManifest(App: 343050, Depot: 343052, Manifest: 5351080740317260085, branch: ): Failed to get manifest request code, 'Access Denied'" },
+      { output: "Success! App '343050' fully installed.", manifest: localMetadata('26148034', '8683614463113575289') },
+    ]
+    try {
+      const response = await app.inject({ method: 'POST', url: '/app/instance/update', headers: { token }, payload: { id: current.id } })
+      const body = JSON.parse(response.body)
+      assert.equal(body.error, '', response.body)
+      assert.equal(body.data.isSuccess, true)
+      await waitForInstall(current.id)
+      assert.equal(updates - beforeUpdates, 2)
+      const progress = readInstallProgress(getInstallLogsDirPath(), current.id)
+      assert.equal(progress?.phaseCode, 'complete')
+      const events = progress?.events ?? []
+      const backupIdx = events.findIndex(event => event.message.includes('已自动备份旧版安装清单'))
+      assert.ok(backupIdx >= 0)
+      assert.equal(events[backupIdx + 1]?.message.includes('SteamCMD 返回异常') ?? false, false)
+      const backups = fs.readdirSync(dir).filter(name => name.includes('.denied-'))
+      assert.equal(backups.length, 1)
+      assert.equal(fs.readFileSync(path.join(dir, backups[0]), 'utf8'), localMetadata('25540104'))
+      assert.match(fs.readFileSync(path.join(dir, 'appmanifest_343050.acf'), 'utf8'), /8683614463113575289/)
+      assert.equal(fs.readFileSync(save, 'utf8'), 'saved world')
+    }
+    finally { updateResults = []; clearRemoteBuildCache() }
+  })
+
+  it('旧清单被拒且 TargetBuildID 与 buildid 不同时，定时更新保留 manifest_denied 并在下次尝试升级成功', async () => {
+    const current = await instance('25643504')
+    const dir = path.join(current.installPath!, 'steamapps')
+    const manifestPath = path.join(dir, 'appmanifest_343050.acf')
+    const oldManifest = localMetadata('25643504').replace('"buildid" "25643504"', '"buildid" "25643504"\n"TargetBuildID" "26148034"')
+    fs.writeFileSync(manifestPath, oldManifest)
+    updateResults = [
+      { output: "Error! App '343050' state is 0x6 after update job.\n[SteamCMD 诊断] CDepotDownloadMgr::BYldRequestDepotManifest(App: 343050, Depot: 343052, Manifest: 5351080740317260085, branch: ): Failed to get manifest request code, 'Access Denied'" },
+      { output: "Success! App '343050' fully installed.", manifest: localMetadata('26148034', '8683614463113575289') },
+    ]
+    try {
+      const first = await scheduledUpdateOperations.install(app, current.id, new AbortController().signal)
+      assert.equal(first.ok, false)
+      assert.equal(fs.existsSync(manifestPath), false)
+      const backups = fs.readdirSync(dir).filter(name => name.includes('.denied-'))
+      assert.equal(backups.length, 1)
+      assert.equal(fs.readFileSync(path.join(dir, backups[0]), 'utf8'), oldManifest)
+      const failedProgress = readInstallProgress(getInstallLogsDirPath(), current.id)
+      assert.equal(failedProgress?.failure?.code, 'manifest_denied')
+      assert.match(failedProgress?.failure?.advice ?? '', /清单恢复/)
+
+      const second = await scheduledUpdateOperations.install(app, current.id, new AbortController().signal)
+      assert.equal(second.ok, true, second.message)
+      assert.match(fs.readFileSync(manifestPath, 'utf8'), /8683614463113575289/)
+    }
+    finally { updateResults = []; clearRemoteBuildCache() }
+  })
+
   it('定时更新持有整轮互斥锁时仍能完成更新前备份', async () => {
     const current = await instance()
     fs.mkdirSync(path.join(current.installPath!, 'klei-storage'))

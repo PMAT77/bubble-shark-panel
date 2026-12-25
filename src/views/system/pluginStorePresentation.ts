@@ -38,6 +38,9 @@ export const PLUGIN_CAPABILITY_LABELS: Record<string, string> = {
   'players:kick': '踢出在线玩家',
   'scheduler:manage': '注册定时任务',
   'http:route': '挂载扩展接口',
+  'instances:endpoints': '读取实例端口组',
+  'host:firewall-status': '读取防火墙状态',
+  'daemon:managed-binary': '受控联机引擎',
 }
 
 export function capabilityLabel(capability: string): string {

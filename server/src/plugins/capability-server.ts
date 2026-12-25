@@ -13,11 +13,23 @@ import {
   openBackupReadStream,
   queryOperationAudit,
   queryPluginAudit,
+  resolveInstanceConnectTemplate,
+  resolveInstanceEndpoints,
   sendSafeAnnouncement,
 } from '../domain/panel-capabilities'
+import {
+  type EasyTierCliSubcommand,
+  getManagedDaemonStatus,
+  queryEasyTierCli,
+  startManagedDaemon,
+  stopManagedDaemon,
+} from '../infra/managed-daemon/supervisor'
+import { probeInstanceEndpoints } from '../infra/network/port-probe'
 import { sendInstanceContainerCommand } from '../modules/instance/container-lifecycle'
 import { subscribePanelEvent } from '../modules/notify/events'
 import { executePlayerKick, queryInstanceOnlineRoster } from '../modules/player/index'
+import { loadServerConfig } from '../shared/config'
+import { getGameInstanceById, listGameInstances } from '../shared/db/index'
 import { resolveLocalDstInstance } from '../shared/dst/local-dst-instance'
 import { resolveHeaderToken } from '../shared/http/token'
 import { redactSensitiveText } from '../shared/security/redactor'
@@ -52,6 +64,8 @@ export interface CapabilityContext {
   grantedCapabilities: Map<string, Set<PluginCapability>>
   /** 按插件 ID 读取当前已装载的清单（用于 config默认值、network.allowedHosts 等策略校验） */
   getManifest?: (pluginId: string) => PluginManifest | undefined
+  /** 按插件 ID 校验是否为官方签名或同源内置受信任插件（用于 daemon:managed-binary 二次鉴权） */
+  isOfficialTrusted?: (pluginId: string) => boolean
 }
 
 export interface CapabilityServerHandle {
@@ -995,6 +1009,154 @@ export async function startCapabilityServer(
       return { ok: true, data: { jobs: items } }
     },
   }))
+
+  // ── 通用外网联机与受控守护进程能力路由 ───────────────────────────────────
+  app.post('/capabilities/instances/endpoints', async request => withAudit({
+    providedToken: tokenOf(request),
+    body: (request.body ?? {}) as CapabilityRequest & { instanceId?: string },
+    capability: 'instances:endpoints',
+    action: 'instances:endpoints',
+    exec: async () => {
+      const body = (request.body ?? {}) as CapabilityRequest & { instanceId?: string }
+      const targetId = typeof body.instanceId === 'string' && body.instanceId.trim() ? body.instanceId.trim() : undefined
+      const instances = targetId
+        ? (() => getGameInstanceById(targetId).then(item => (item ? [item] : [])))()
+        : listGameInstances()
+      const rows = await instances
+      const data = await Promise.all(
+        rows.map(async (inst) => {
+          const input = {
+            id: inst.id,
+            gameCode: inst.gameCode,
+            installPath: (inst as { installPath?: string | null }).installPath ?? null,
+            gamePort: inst.gamePort ?? null,
+            queryPort: inst.queryPort ?? null,
+            rconPort: (inst as { rconPort?: number | null }).rconPort ?? null,
+          }
+          const endpoints = resolveInstanceEndpoints(input)
+          const probed = await probeInstanceEndpoints({ id: inst.id, status: inst.status }, endpoints)
+          const connectTemplate = resolveInstanceConnectTemplate(input, endpoints)
+          return {
+            instanceId: inst.id,
+            name: inst.name,
+            gameCode: inst.gameCode,
+            status: inst.status,
+            endpoints: probed,
+            connectTemplate,
+          }
+        }),
+      )
+      return { ok: true, data }
+    },
+  }))
+
+  app.post('/capabilities/host/firewall-status', async request => withAudit({
+    providedToken: tokenOf(request),
+    body: (request.body ?? {}) as CapabilityRequest,
+    capability: 'host:firewall-status',
+    action: 'host:firewall-status',
+    exec: () => {
+      const cfg = loadServerConfig()
+      const isWindows = process.platform === 'win32'
+      const hintCommand = isWindows
+        ? null
+        : cfg.runtimeMode === 'docker'
+          ? '若宿主机启用防火墙，请放行实例对应的 UDP/TCP 游戏端口入站流量。'
+          : 'sudo ufw allow <端口>/udp  # firewalld: sudo firewall-cmd --permanent --add-port=<端口>/udp && sudo firewall-cmd --reload'
+      return {
+        ok: true,
+        data: {
+          platform: process.platform,
+          runtimeMode: cfg.runtimeMode,
+          hintCommand,
+          supportsUac: isWindows && cfg.runtimeMode === 'desktop',
+        },
+      }
+    },
+  }))
+
+  app.post('/capabilities/daemon/status', async (request) => {
+    const body = (request.body ?? {}) as CapabilityRequest & { profileId?: string }
+    const profileId = typeof body.profileId === 'string' && body.profileId.trim() ? body.profileId.trim() : 'easytier'
+    return withAudit({
+      providedToken: tokenOf(request),
+      body,
+      auditParams: { profileId },
+      capability: 'daemon:managed-binary',
+      action: 'daemon:status',
+      exec: async (authenticatedPluginId) => {
+        if (!context.isOfficialTrusted?.(authenticatedPluginId)) {
+          return capabilityError('仅官方受信任插件可调用受控原生守护进程', 'denied')
+        }
+        return { ok: true, data: await getManagedDaemonStatus(profileId) }
+      },
+    })
+  })
+
+  app.post('/capabilities/daemon/start', async (request) => {
+    const body = (request.body ?? {}) as CapabilityRequest & { profileId?: string, config?: Record<string, unknown> }
+    const profileId = typeof body.profileId === 'string' && body.profileId.trim() ? body.profileId.trim() : 'easytier'
+    const cfg = (body.config && typeof body.config === 'object') ? body.config : {}
+    return withAudit({
+      providedToken: tokenOf(request),
+      body,
+      auditParams: {
+        profileId,
+        mode: cfg.noTun === false ? 'tun' : 'no-tun',
+        latencyFirst: Boolean(cfg.latencyFirst),
+        disableP2p: Boolean(cfg.disableP2p),
+        peerCount: Array.isArray(cfg.peers) ? cfg.peers.length : 0,
+      },
+      capability: 'daemon:managed-binary',
+      action: 'daemon:start',
+      exec: async (authenticatedPluginId) => {
+        if (!context.isOfficialTrusted?.(authenticatedPluginId)) {
+          return capabilityError('仅官方受信任插件可调用受控原生守护进程', 'denied')
+        }
+        const started = await startManagedDaemon(profileId, cfg)
+        return started.ok ? { ok: true, data: started.status } : capabilityError(started.message)
+      },
+    })
+  })
+
+  app.post('/capabilities/daemon/stop', async (request) => {
+    const body = (request.body ?? {}) as CapabilityRequest & { profileId?: string }
+    const profileId = typeof body.profileId === 'string' && body.profileId.trim() ? body.profileId.trim() : 'easytier'
+    return withAudit({
+      providedToken: tokenOf(request),
+      body,
+      auditParams: { profileId },
+      capability: 'daemon:managed-binary',
+      action: 'daemon:stop',
+      exec: async (authenticatedPluginId) => {
+        if (!context.isOfficialTrusted?.(authenticatedPluginId)) {
+          return capabilityError('仅官方受信任插件可调用受控原生守护进程', 'denied')
+        }
+        const stopped = await stopManagedDaemon(profileId)
+        return { ok: true, data: stopped.status }
+      },
+    })
+  })
+
+  app.post('/capabilities/daemon/query', async (request) => {
+    const body = (request.body ?? {}) as CapabilityRequest & { profileId?: string, subcommand?: string }
+    const profileId = typeof body.profileId === 'string' && body.profileId.trim() ? body.profileId.trim() : 'easytier'
+    const subcommand = typeof body.subcommand === 'string' ? body.subcommand.trim() : ''
+    return withAudit({
+      providedToken: tokenOf(request),
+      body,
+      auditParams: { profileId, subcommand },
+      capability: 'daemon:managed-binary',
+      action: 'daemon:query',
+      exec: async (authenticatedPluginId) => {
+        if (!context.isOfficialTrusted?.(authenticatedPluginId)) {
+          return capabilityError('仅官方受信任插件可调用受控原生守护进程', 'denied')
+        }
+        const queried = await queryEasyTierCli(profileId, subcommand as EasyTierCliSubcommand)
+        return queried.ok ? { ok: true, data: queried.data } : capabilityError(queried.message)
+      },
+    })
+  })
 
   /** 健康检查：插件可用它确认宿主能力服务还在，也便于排障 */
   app.get('/capabilities/ping', async () => ({ ok: true, host: 'bubblesharkpanel' }))

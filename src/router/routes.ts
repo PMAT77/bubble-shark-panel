@@ -99,6 +99,14 @@ const constantRoutes: RouteRecordRaw[] = [
         },
       },
       {
+        path: 'tunnel',
+        name: DESKTOP_ROUTE_NAMES.tunnel,
+        component: () => import('@/views/desktop/DesktopTunnelPage.vue'),
+        meta: {
+          title: '联机开黑',
+        },
+      },
+      {
         path: 'settings',
         name: DESKTOP_ROUTE_NAMES.settings,
         component: () => import('@/views/desktop/DesktopSettings.vue'),

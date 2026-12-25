@@ -2,11 +2,12 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolveRepoRoot } from '../shared/repo-root'
+import { collectPluginDirectoryFiles } from './integrity'
 import { loadPluginDirectory } from './manifest'
 import { resolvePluginsRoot } from './registry'
 
 /**
- * 随面板附带的官方示例插件清单。
+ * 随面板附带的官方示例与功能插件清单。
  *
  * 打包阶段（`build-server.mjs` / `build-native-release.mjs` / Dockerfile / Desktop）会把下列文件
  * 一并复制到服务端产物旁的 `bundled-plugins/<dirName>/`；面板启动时自动同步到数据目录 `plugins/`。
@@ -15,6 +16,8 @@ export interface BundledPluginSpec {
   id: string
   dirName: string
   files: readonly string[]
+  /** 是否为官方同源受信任插件（运行时全文件 SHA-256 与随包源一致时授予官方特权） */
+  officialTrusted?: boolean
 }
 
 export const BUNDLED_PLUGINS: readonly BundledPluginSpec[] = [
@@ -23,7 +26,44 @@ export const BUNDLED_PLUGINS: readonly BundledPluginSpec[] = [
     dirName: 'audit-reporter',
     files: ['plugin.json', 'plugin.mjs', 'README.md'],
   },
+  {
+    id: 'official-easytier',
+    dirName: 'official-easytier',
+    files: ['plugin.json', 'plugin.mjs', 'README.md'],
+    officialTrusted: true,
+  },
 ]
+
+/**
+ * 校验目标插件目录是否与随包同源的官方受信任插件 100% 字节一致。
+ * 防止攻击者修改数据目录中的官方插件代码以窃取 daemon:managed-binary 特权。
+ */
+export function verifyOfficialBundledPluginIntegrity(pluginDir: string, pluginId: string): boolean {
+  const spec = BUNDLED_PLUGINS.find(item => item.id === pluginId && item.officialTrusted === true)
+  if (!spec) {
+    return false
+  }
+  const sourceDir = resolveBundledPluginSourceDir(spec.dirName)
+  if (!sourceDir) {
+    return false
+  }
+  const expected = collectPluginDirectoryFiles(sourceDir)
+  const actual = collectPluginDirectoryFiles(pluginDir)
+  if (!expected.ok || !actual.ok) {
+    return false
+  }
+  const expectedEntries = Object.entries(expected.files)
+  const actualEntries = Object.entries(actual.files)
+  if (expectedEntries.length !== actualEntries.length) {
+    return false
+  }
+  for (const [relPath, expectedHash] of expectedEntries) {
+    if (actual.files[relPath] !== expectedHash) {
+      return false
+    }
+  }
+  return true
+}
 
 const BUNDLED_STATE_FILE = '.bundled-seeded.json'
 

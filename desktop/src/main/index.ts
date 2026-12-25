@@ -10,7 +10,13 @@ import {
   discoverExistingDataRoots,
   validateAsciiDirectoryPath,
 } from './config-store'
-import { checkDstFirewallStatus, configureDstFirewallWithUac } from './firewall'
+import {
+  checkDstFirewallStatus,
+  checkGenericFirewallStatus,
+  configureDstFirewallWithUac,
+  configureGenericFirewallWithUac,
+  type FirewallRuleTarget,
+} from './firewall'
 import { scanLocalKleiSaves } from './local-saves'
 import { SleepPreventionController } from './power'
 import { SystemProxyBridge } from './proxy-bridge'
@@ -420,6 +426,16 @@ async function bootstrapApplication(): Promise<void> {
   ipcMain.handle('bsp-desktop:configure-firewall', async (event, installPaths: string[]) => {
     assertLocalSender(event, workspaceManager.getLocalPort())
     return configureDstFirewallWithUac(Array.isArray(installPaths) ? installPaths : [])
+  })
+
+  ipcMain.handle('bsp-desktop:check-generic-firewall', async (event, target: FirewallRuleTarget) => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    return checkGenericFirewallStatus(target && typeof target === 'object' ? target : {})
+  })
+
+  ipcMain.handle('bsp-desktop:configure-generic-firewall', async (event, target: FirewallRuleTarget) => {
+    assertLocalSender(event, workspaceManager.getLocalPort())
+    return configureGenericFirewallWithUac(target && typeof target === 'object' ? target : {})
   })
 
   ipcMain.handle('bsp-desktop:restart-backend', async (event) => {

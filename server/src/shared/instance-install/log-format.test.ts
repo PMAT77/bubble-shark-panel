@@ -46,3 +46,28 @@ it('uses evidence-based failure advice and removes technical output from the sum
   assert.equal(offlineBad.code, 'offline_package_invalid')
   assert.match(offlineBad.advice, /离线包/)
 })
+
+it('keeps summarizeInstallFailure idempotent across repeated summarization', () => {
+  const samples = [
+    "SteamCMD 安装 343050 失败：Steam 拒绝获取 Depot 内容清单（Access Denied）。SteamCMD 输出：CDepotDownloadMgr::BYldRequestDepotManifest(App: 343050, Depot: 343051, Manifest: 9200430313907092761, branch: ): Failed to get manifest request code, 'Access Denied'",
+    'SteamCMD 网络连接失败。SteamCMD 输出：network connection failed',
+    'SteamCMD 安装 343050 失败（下载超时）。SteamCMD 输出：GSH-STEAMCMD-TIMEOUT',
+    'SteamCMD 安装 343050 失败（Missing file permissions）。SteamCMD 输出：permission denied',
+    'SteamCMD 安装 343050 失败（No subscription）。SteamCMD 输出：No subscription',
+    'SteamCMD 安装失败：磁盘写入失败。SteamCMD 输出：Not enough disk space',
+    'SteamCMD 安装 343050 失败：BSP-STEAMCMD-OOM',
+    'SteamCMD 安装 343050 失败：Missing configuration',
+    'SteamCMD 镜像未就绪：unauthorized',
+    '游戏运行镜像下载失败：manifest unknown',
+    '游戏运行镜像下载失败：no space left on device',
+    '离线安装包不完整（缺少 dst-server/data 资源目录）',
+    '无法确认 SteamCMD 进程已停止',
+    '无法连接 Native 运行环境的用户服务管理器（systemd user bus）',
+    '自定义未知失败原因（无关键字）',
+  ]
+  for (const raw of samples) {
+    const first = summarizeInstallFailure(raw)
+    const second = summarizeInstallFailure(`${first.message}\n${first.advice}`)
+    assert.deepEqual(second, first, `expected idempotent summary for: ${raw}`)
+  }
+})

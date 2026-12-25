@@ -29,8 +29,8 @@ describe('游客角色的权限集', () => {
     )
   })
 
-  it('排除成员、角色、审计、插件与控制台', () => {
-    for (const excluded of ['member:read', 'role:read', 'audit:read', 'plugin:read', 'instance.console:read'] as const) {
+  it('排除成员、角色、审计、插件、控制台与外网联机', () => {
+    for (const excluded of ['member:read', 'role:read', 'audit:read', 'plugin:read', 'instance.console:read', 'tunnel:read'] as const) {
       assert.ok(
         !GUEST_ROLE_PERMISSIONS.includes(excluded),
         `${excluded} 不该给游客`,
@@ -41,7 +41,7 @@ describe('游客角色的权限集', () => {
   it('排除清单被代码固化，不会随新增模块悄悄变多', () => {
     assert.deepEqual(
       [...GUEST_EXCLUDED_PERMISSIONS].sort(),
-      ['audit:read', 'instance.console:read', 'member:read', 'plugin:read', 'role:read'],
+      ['audit:read', 'instance.console:read', 'member:read', 'plugin:read', 'role:read', 'tunnel:read'],
       '新增一条排除必须同时改这里：否则"游客看不到某个页面"会变成没人复核的静默行为',
     )
   })

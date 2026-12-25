@@ -107,7 +107,7 @@ const LEGACY_PERMISSION_MAP: Record<string, string[]> = {
     'schedule:read',
     'schedule:write',
   ],
-  [SYSTEM_READ_PERMISSION]: ['settings:read', 'audit:read', 'plugin:read', 'license:read'],
+  [SYSTEM_READ_PERMISSION]: ['settings:read', 'audit:read', 'plugin:read', 'license:read', 'tunnel:read'],
   [SYSTEM_MANAGE_PERMISSION]: [
     'settings:read',
     'settings:write',
@@ -115,6 +115,8 @@ const LEGACY_PERMISSION_MAP: Record<string, string[]> = {
     'plugin:read',
     'plugin:manage',
     'license:read',
+    'tunnel:read',
+    'tunnel:manage',
   ],
 }
 

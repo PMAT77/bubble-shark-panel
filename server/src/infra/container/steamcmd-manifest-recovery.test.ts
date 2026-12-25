@@ -87,4 +87,99 @@ describe('old Depot manifest recovery', () => {
     assert.equal(fs.lstatSync(file).isSymbolicLink(), true)
     assert.equal(fs.readFileSync(original, 'utf8'), manifest)
   })
+
+  it('recovers when a different non-empty depot manifest exists in depotCacheDirs without 200 OK output', () => {
+    const { root, file, input } = fixture()
+    const cacheDir = path.join(root, 'depotcache')
+    fs.mkdirSync(cacheDir)
+    fs.writeFileSync(path.join(cacheDir, `343052_${newGid}.manifest`), 'manifest-bytes')
+    const shared = path.join(root, 'steamapps', 'appmanifest_228980.acf')
+    fs.writeFileSync(shared, '"AppState" { "appid" "228980" "StateFlags" "4" }')
+    const save = path.join(root, 'world.save')
+    fs.writeFileSync(save, 'save-data')
+    const downloading = path.join(root, 'steamapps', 'downloading.partial')
+    fs.writeFileSync(downloading, 'partial')
+
+    const result = prepareSteamcmdManifestRecovery({ ok: false, output: denied }, { ...input, depotCacheDirs: [cacheDir] })
+    assert.equal(fs.existsSync(file), false)
+    assert.equal(fs.readdirSync(path.dirname(file)).filter(name => name.includes('.denied-')).length, 1)
+    assert.equal(fs.readFileSync(shared, 'utf8'), '"AppState" { "appid" "228980" "StateFlags" "4" }')
+    assert.equal(fs.readFileSync(save, 'utf8'), 'save-data')
+    assert.equal(fs.readFileSync(downloading, 'utf8'), 'partial')
+    assert.match(result.output, /下一次尝试.*不增加重试次数/)
+  })
+
+  it('ignores matching, empty, unrelated, or symlinked files in depotCacheDirs', () => {
+    const { root, file, input } = fixture()
+    const cacheDir = path.join(root, 'depotcache')
+    fs.mkdirSync(cacheDir)
+    fs.writeFileSync(path.join(cacheDir, `343052_${oldGid}.manifest`), 'same-manifest')
+    fs.writeFileSync(path.join(cacheDir, `343052_${newGid}.manifest`), '')
+    fs.writeFileSync(path.join(cacheDir, `1004_${newGid}.manifest`), 'other-depot')
+
+    prepareSteamcmdManifestRecovery({ ok: false, output: denied }, { ...input, depotCacheDirs: [cacheDir] })
+    assert.equal(fs.existsSync(file), true)
+    assert.deepEqual(fs.readdirSync(path.dirname(file)).sort(), ['appmanifest_343050.acf'])
+
+    if (process.platform !== 'win32') {
+      const target = path.join(root, 'real.manifest')
+      fs.writeFileSync(target, 'real-bytes')
+      fs.rmSync(path.join(cacheDir, `343052_${newGid}.manifest`))
+      fs.symlinkSync(target, path.join(cacheDir, `343052_${newGid}.manifest`))
+      prepareSteamcmdManifestRecovery({ ok: false, output: denied }, { ...input, depotCacheDirs: [cacheDir] })
+      assert.equal(fs.existsSync(file), true)
+    }
+  })
+
+  it('recovers when TargetBuildID differs from buildid even without 200 OK output or depotCacheDirs', () => {
+    const { file, input } = fixture()
+    const updatedManifest = manifest.replace('"buildid" "25643504"', '"buildid" "25643504"\n"TargetBuildID" "26148034"')
+    fs.writeFileSync(file, updatedManifest)
+
+    const result = prepareSteamcmdManifestRecovery({ ok: false, output: denied }, input)
+    assert.equal(fs.existsSync(file), false)
+    const backups = fs.readdirSync(path.dirname(file)).filter(name => name.includes('.denied-'))
+    assert.equal(backups.length, 1)
+    assert.equal(fs.readFileSync(path.join(path.dirname(file), backups[0]), 'utf8'), updatedManifest)
+    assert.match(result.output, /下一次尝试.*不增加重试次数/)
+  })
+
+  it('does not recover when TargetBuildID matches buildid or is zero without other evidence', () => {
+    for (const targetBuildId of ['25643504', '0']) {
+      const { file, input } = fixture()
+      fs.writeFileSync(file, manifest.replace('"buildid" "25643504"', `"buildid" "25643504"\n"TargetBuildID" "${targetBuildId}"`))
+      prepareSteamcmdManifestRecovery({ ok: false, output: denied }, input)
+      assert.equal(fs.existsSync(file), true)
+      assert.deepEqual(fs.readdirSync(path.dirname(file)), ['appmanifest_343050.acf'])
+    }
+  })
+
+  it('recovers a Windows offline package DST fixture and preserves appmanifest_228980.acf', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bsp-manifest-recovery-'))
+    roots.push(root)
+    const steamapps = path.join(root, 'steamapps')
+    const cacheDir = path.join(root, 'depotcache')
+    fs.mkdirSync(steamapps)
+    fs.mkdirSync(cacheDir)
+    const dstManifest = `"AppState" { "appid" "343050" "StateFlags" "6" "buildid" "27519558" "TargetBuildID" "27588022"
+"InstalledDepots" { "1004" { "manifest" "7604377918839582995" } "343051" { "manifest" "9200430313907092761" } } }`
+    const sharedManifest = '"AppState" { "appid" "228980" "StateFlags" "4" "buildid" "27272748" }'
+    const dstFile = path.join(steamapps, 'appmanifest_343050.acf')
+    const sharedFile = path.join(steamapps, 'appmanifest_228980.acf')
+    fs.writeFileSync(dstFile, dstManifest)
+    fs.writeFileSync(sharedFile, sharedManifest)
+    fs.writeFileSync(path.join(cacheDir, '343051_6056901965200963593.manifest'), 'cached-new-manifest')
+    const realDenied = "[SteamCMD 诊断] CDepotDownloadMgr::BYldRequestDepotManifest(App: 343050, Depot: 343051, Manifest: 9200430313907092761, branch: ): Failed to get manifest request code, 'Access Denied'"
+
+    const result = prepareSteamcmdManifestRecovery(
+      { ok: false, output: `${realDenied}\nError! App '343050' state is 0x6 after update job.` },
+      { hostInstallPath: root, appId: '343050', depotCacheDirs: [cacheDir] },
+    )
+    assert.equal(fs.existsSync(dstFile), false)
+    assert.equal(fs.readFileSync(sharedFile, 'utf8'), sharedManifest)
+    const backups = fs.readdirSync(steamapps).filter(name => name.startsWith('appmanifest_343050.acf.denied-'))
+    assert.equal(backups.length, 1)
+    assert.equal(fs.readFileSync(path.join(steamapps, backups[0]), 'utf8'), dstManifest)
+    assert.match(result.output, /下一次尝试.*不增加重试次数/)
+  })
 })

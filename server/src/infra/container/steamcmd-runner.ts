@@ -3,6 +3,7 @@ import { validateSteamcmdAppUpdateResult } from './steamcmd-app-update-result'
 import { buildSteamcmdCachedAppUpdateCommand } from './steamcmd-depot-cache'
 import { prepareSteamcmdManifestRecovery } from './steamcmd-manifest-recovery'
 import fs from 'node:fs'
+import path from 'node:path'
 import { abortable } from '../../shared/abort'
 import DockerClient from 'dockerode'
 import { resolveDockerConnectOptions } from '../docker-connect'
@@ -223,7 +224,10 @@ async function runSteamcmdAppUpdateInContainerUnlocked(input: {
     timeoutMs: appUpdateTimeoutMs,
     shouldCollectDiagnostics: ({ ok, exitCode, output }) => !validateSteamcmdAppUpdateResult({ ok, exitCode, output }, input.hostInstallPath, input.appId).ok,
     onLogLine: input.onLogLine,
-  }), input.hostInstallPath, input.appId), input)
+  }), input.hostInstallPath, input.appId), {
+    ...input,
+    depotCacheDirs: [path.join(input.hostInstallPath, '.bsp-steamcmd', 'depotcache')],
+  })
 
   if (result.ok) {
     pushLine('SteamCMD app_update 已完成')

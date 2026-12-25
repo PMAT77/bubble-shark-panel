@@ -1,0 +1,23 @@
+{
+  "id": "official-easytier",
+  "name": "异地组网（EasyTier）",
+  "version": "1.0.1",
+  "apiVersion": 2,
+  "kind": "community",
+  "entry": "plugin.mjs",
+  "author": "BubbleSharkPanel",
+  "description": "基于 EasyTier 异地组网与零中心服务器房间码，无需公网 IP 与好友低延迟联机。",
+  "uiSlot": "tunnel",
+  "capabilities": [
+    "daemon:managed-binary",
+    "instances:read",
+    "instances:endpoints",
+    "host:firewall-status",
+    "http:route",
+    "storage:kv"
+  ],
+  "extApi": {
+    "enabled": true,
+    "description": "提供外网联机状态、分享参数、房主启停与好友加入扩展接口"
+  }
+}

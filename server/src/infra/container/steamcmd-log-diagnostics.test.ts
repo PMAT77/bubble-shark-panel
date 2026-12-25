@@ -108,3 +108,27 @@ it('bounds a stalled Docker archive request and destroys a late response', async
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(late.destroyed, true)
 })
+
+it('recognizes Windows backslash stderr paths and tracks appended logs under a custom homeDir', () => {
+  const stderrDir = path.join(root, 'stderr-logs')
+  assert.equal(
+    steamcmdLogDirectory(`Redirecting stderr to '${path.join(stderrDir, 'stderr.txt')}'`),
+    stderrDir,
+  )
+  assert.equal(
+    steamcmdLogDirectory("Redirecting stderr to 'D:\\steamcmd\\logs\\stderr.txt'"),
+    process.platform === 'win32' ? 'D:\\steamcmd\\logs' : undefined,
+  )
+  const customHome = path.join(root, 'custom-steamcmd-home')
+  const logs = path.join(customHome, 'Steam', 'logs')
+  fs.mkdirSync(logs, { recursive: true })
+  const contentLog = path.join(logs, 'content_log.txt')
+  fs.writeFileSync(contentLog, 'OLD CUSTOM HOME ERROR\n')
+  const diagnostics = new NativeSteamcmdLogDiagnostics(path.join(root, 'runtime', 'steamcmd.exe'), customHome)
+  fs.appendFileSync(contentLog, 'CURRENT CUSTOM HOME ERROR\n')
+  const lines: string[] = []
+  diagnostics.collect(line => lines.push(line))
+  const text = lines.join('\n')
+  assert.match(text, /CURRENT CUSTOM HOME ERROR/)
+  assert.doesNotMatch(text, /OLD CUSTOM HOME ERROR/)
+})

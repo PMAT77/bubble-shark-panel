@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify'
 import process from 'node:process'
 import { createServerApp } from './app'
 import { getEmbeddedProcessRuntime, shutdownEmbeddedRuntime } from './infra/container'
+import { reconcileManagedDaemonsOnBoot, shutdownAllManagedDaemons } from './infra/managed-daemon/supervisor'
 import { cancelEmbeddedAutoStart, reconcileEmbeddedInstancesOnBoot, scheduleEmbeddedAutoStart } from './modules/instance/embedded-boot'
 import { stopInstanceContainer } from './modules/instance/container-stop-command'
 import { startScheduleScheduler } from './modules/schedule/scheduler'
@@ -61,6 +62,12 @@ export async function bootstrap() {
       catch (error) {
         app.log.error(error, '关闭直管游戏进程异常')
       }
+    }
+    try {
+      await shutdownAllManagedDaemons()
+    }
+    catch (error) {
+      app.log.warn(error, '关闭受控联机守护进程异常')
     }
     try {
       if (isListening) {
@@ -199,6 +206,12 @@ export async function bootstrap() {
   }
   if (isPanelManagedProcessRuntimeMode(config.runtimeMode)) {
     await reconcileEmbeddedInstancesOnBoot(app)
+  }
+  try {
+    await reconcileManagedDaemonsOnBoot()
+  }
+  catch (error) {
+    app.log.warn({ error }, '启动对账受控联机守护进程失败')
   }
   if (config.adminPasswordGenerated) {
     if (shouldWriteAdminCredentialsFile(adminCredentialOutcome)) {

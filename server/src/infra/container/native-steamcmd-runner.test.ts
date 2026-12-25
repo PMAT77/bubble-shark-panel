@@ -5,7 +5,8 @@ import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { after, afterEach, beforeEach, it } from 'node:test'
-import { runNativeSteamcmdJob, cancelNativeSteamcmdJob, runSteamcmdWorkshopDownloadNative, runSteamcmdAppInfoNative } from './native-steamcmd-runner'
+import { runNativeSteamcmdJob, cancelNativeSteamcmdJob, runSteamcmdWorkshopDownloadNative, runSteamcmdAppInfoNative, runSteamcmdAppUpdateNative, resolveNativeSteamcmdDepotCacheDirs } from './native-steamcmd-runner'
+import type { ServerContainerConfig } from '../../shared/config/container'
 import { withSteamcmdAppUpdateLock, isSteamcmdAppUpdateQueued } from './steamcmd-app-update-queue'
 import { parsePublicBuildIdFromAppInfo } from '../../shared/steam-update/app-info'
 import { registerNativeSteamcmdProcess, cancelRecordedNativeSteamcmdProcess } from './native-steamcmd-process'
@@ -270,4 +271,107 @@ it('retries once and only once when steamcmd exits with code 7 after first self-
     retryOnExitCode7: true,
   })
   assert.equal(stuck.ok, false)
+})
+
+it('resolves depotcache candidates for desktop, embedded, and native modes', () => {
+  process.env.HOME = path.join(root, 'env-home')
+  const base = {
+    desktopShell: false,
+    desktopLanAccess: false,
+    networkProfile: 'global',
+    dockerHost: '',
+    dataRoot: root,
+    instancesRoot: path.join(root, 'instances'),
+    backupsRoot: path.join(root, 'backups'),
+    nativeRuntimeDir: root,
+    nativeSteamcmdPath: path.join(root, 'steamcmd', 'runtime', 'steamcmd.exe'),
+    nativeSystemdUnitDir: '',
+    gameDstImage: '',
+    steamcmdImage: '',
+    imageMirrors: [],
+    edition: 'community',
+  } satisfies Omit<ServerContainerConfig, 'runtimeMode' | 'steamcmdRoot'>
+
+  for (const mode of ['desktop', 'embedded'] as const) {
+    const steamcmdRoot = path.join(root, `steamcmd-${mode}`)
+    const steamcmdPath = path.join(steamcmdRoot, 'runtime', mode === 'desktop' ? 'steamcmd.exe' : 'steamcmd.sh')
+    const homeDir = path.join(steamcmdRoot, 'home')
+    assert.deepEqual(
+      resolveNativeSteamcmdDepotCacheDirs(steamcmdPath, { ...base, runtimeMode: mode, steamcmdRoot }),
+      [
+        path.join(path.dirname(steamcmdPath), 'depotcache'),
+        path.join(homeDir, 'Steam', 'depotcache'),
+        path.join(homeDir, '.steam', 'steam', 'depotcache'),
+        path.join(homeDir, '.local', 'share', 'Steam', 'depotcache'),
+      ],
+    )
+  }
+
+  const nativePath = path.join(root, 'native-steamcmd', 'steamcmd.sh')
+  assert.deepEqual(
+    resolveNativeSteamcmdDepotCacheDirs(nativePath, { ...base, runtimeMode: 'native', steamcmdRoot: path.join(root, 'ignored-root') }),
+    [
+      path.join(path.dirname(nativePath), 'depotcache'),
+      path.join(process.env.HOME, 'Steam', 'depotcache'),
+      path.join(process.env.HOME, '.steam', 'steam', 'depotcache'),
+      path.join(process.env.HOME, '.local', 'share', 'Steam', 'depotcache'),
+    ],
+  )
+})
+
+it('recovers a denied old depot manifest from native depotcache without 200 OK output', { skip: process.platform === 'win32' }, async () => {
+  const prevMode = process.env.BSP_RUNTIME_MODE
+  const prevSteamcmdPath = process.env.BSP_NATIVE_STEAMCMD_PATH
+  const prevCooldown = process.env.BSP_STEAMCMD_INTER_JOB_COOLDOWN_MS
+  const caseRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bsp-native-manifest-recovery-'))
+  const binDir = path.join(caseRoot, 'steamcmd-bin')
+  const logsDir = path.join(binDir, 'logs')
+  const cacheDir = path.join(binDir, 'depotcache')
+  const installDir = path.join(caseRoot, 'instance')
+  const steamappsDir = path.join(installDir, 'steamapps')
+  fs.mkdirSync(logsDir, { recursive: true })
+  fs.mkdirSync(cacheDir, { recursive: true })
+  fs.mkdirSync(steamappsDir, { recursive: true })
+  fs.writeFileSync(path.join(cacheDir, '343052_8683614463113575289.manifest'), 'cached-new-manifest')
+  const manifestPath = path.join(steamappsDir, 'appmanifest_343050.acf')
+  fs.writeFileSync(
+    manifestPath,
+    '"AppState" { "appid" "343050" "StateFlags" "6" "buildid" "25643504" "InstalledDepots" { "343052" { "manifest" "5351080740317260085" } } }\n',
+  )
+  const scriptPath = path.join(binDir, 'steamcmd.sh')
+  fs.writeFileSync(
+    scriptPath,
+    `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+fs.appendFileSync(path.join(${JSON.stringify(logsDir)}, 'content_log.txt'), "CDepotDownloadMgr::BYldRequestDepotManifest(App: 343050, Depot: 343052, Manifest: 5351080740317260085, branch: ): Failed to get manifest request code, 'Access Denied'\\n");
+console.log("Logging directory: '" + ${JSON.stringify(logsDir)} + "'");
+console.log("Error! App '343050' state is 0x6 after update job.");
+process.exitCode = 8;
+`,
+    { mode: 0o755 },
+  )
+  process.env.BSP_RUNTIME_MODE = 'native'
+  process.env.BSP_NATIVE_STEAMCMD_PATH = scriptPath
+  process.env.BSP_STEAMCMD_INTER_JOB_COOLDOWN_MS = '0'
+  try {
+    const result = await runSteamcmdAppUpdateNative({
+      hostInstallPath: installDir,
+      appId: '343050',
+      loginArgs: ['+login', 'anonymous'],
+    })
+    assert.equal(result.ok, false)
+    assert.equal(fs.existsSync(manifestPath), false)
+    assert.equal(fs.readdirSync(steamappsDir).filter(name => name.includes('.denied-')).length, 1)
+    assert.match(result.output, /已备份安装清单/)
+  }
+  finally {
+    if (prevMode === undefined) delete process.env.BSP_RUNTIME_MODE
+    else process.env.BSP_RUNTIME_MODE = prevMode
+    if (prevSteamcmdPath === undefined) delete process.env.BSP_NATIVE_STEAMCMD_PATH
+    else process.env.BSP_NATIVE_STEAMCMD_PATH = prevSteamcmdPath
+    if (prevCooldown === undefined) delete process.env.BSP_STEAMCMD_INTER_JOB_COOLDOWN_MS
+    else process.env.BSP_STEAMCMD_INTER_JOB_COOLDOWN_MS = prevCooldown
+    fs.rmSync(caseRoot, { recursive: true, force: true })
+  }
 })

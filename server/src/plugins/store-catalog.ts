@@ -58,6 +58,30 @@ export const PLUGIN_STORE_CATALOG: readonly PluginStoreEntry[] = [
     },
   },
   {
+    id: 'official-easytier',
+    name: '异地组网（EasyTier）',
+    publisher: 'bsp-official',
+    summary: '无需公网 IP，用 12 位房间码与好友建立低延迟加密私网联机。',
+    detail:
+      '基于开源 EasyTier 异地组网：宿主机仅运行 1 个受控组网进程，支持公共发现节点打洞、'
+      + '「延迟优先」自动选路、自建 BGP 中继与强制中继模式。默认无 TUN 免管理员权限启动，'
+      + '朋友端可在 BubbleSharkPanel 桌面端直接粘贴房间码加入，或使用 EasyTier 官方 GUI 原生参数接入。',
+    requiredCapabilities: [
+      'daemon:managed-binary',
+      'instances:read',
+      'instances:endpoints',
+      'host:firewall-status',
+      'http:route',
+      'storage:kv',
+    ],
+    requiredLicense: null,
+    access: {
+      state: 'bundled',
+      label: '随面板分发',
+      detail: '随面板一同提供，默认停用；开启后按提示下载或导入 EasyTier 引擎即可使用。',
+    },
+  },
+  {
     id: 'example-audit-reporter',
     name: '示例：调用记录播报',
     publisher: 'gsh-official',

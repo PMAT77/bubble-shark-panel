@@ -95,6 +95,7 @@ import { registerDatabaseBackupRoutes } from './db-backup-routes'
 import { registerCommercialSupportRoutes } from './commercial'
 import { registerPluginRoutes } from './plugin-routes'
 import { registerRbacRoutes } from './rbac-routes'
+import { registerTunnelRoutes } from './tunnel-routes'
 import { registerDesktopSettingsRoutes } from './desktop-settings-routes'
 import { collectSelfCheckReport } from './self-check'
 import { createPluginRuntime } from '../../plugins/host'
@@ -840,4 +841,5 @@ export function registerSystemModule(app: FastifyInstance) {
   registerRbacRoutes(app)
   // 运行时对象在 onReady 里才创建，因此传一个读取函数而不是实例本身
   registerPluginRoutes(app, () => pluginRuntime)
+  registerTunnelRoutes(app, () => pluginRuntime)
 }

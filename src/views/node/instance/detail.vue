@@ -5,13 +5,18 @@ import type { ModListDto } from '@/api/modules/mod'
 import apiCluster from '@/api/modules/cluster'
 import apiInstance from '@/api/modules/instance'
 import apiMod from '@/api/modules/mod'
+import apiTunnel from '@/api/modules/tunnel'
 import apiWorld, { type InstanceWorldOverview } from '@/api/modules/world-config'
+import type { TunnelSharePayload } from '../../../../shared/contracts/tunnel'
+import InstanceTunnelCard from '@/components/tunnel/InstanceTunnelCard.vue'
+import TunnelShareModal from '@/components/tunnel/TunnelShareModal.vue'
+import TunnelWorkbench from '@/components/tunnel/TunnelWorkbench.vue'
 import { apiErrorMessage } from '@/utils/apiErrorMessage'
-import { NButton, NCard, NSkeleton, NTabPane, NTabs } from 'naive-ui'
+import { NButton, NCard, NModal, NSkeleton, NTabPane, NTabs } from 'naive-ui'
 import { computed, inject, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { routeToNodeInstance } from '@/navigation/game-routes'
 import { DESKTOP_WORKBENCH_INSTANCES_KEY } from '@/views/desktop/desktop-preferences'
-import { isDesktopRouteName, isInstanceDetailRouteName } from '@/views/desktop/desktop-routes'
+import { DESKTOP_PATHS, isDesktopRouteName, isInstanceDetailRouteName } from '@/views/desktop/desktop-routes'
 import { isPrimaryWorldReady } from './startupPresentation'
 import { useInstanceStartup } from './composables/useInstanceStartup'
 import { planInstanceDetailRequests } from './detailRequestPermissions'
@@ -121,6 +126,50 @@ let pollTimer: ReturnType<typeof setInterval> | undefined
 let pageActive = true
 const isDesktopEmbedded = computed(() => isDesktopRouteName(route.name))
 const isDetailRouteActive = computed(() => isInstanceDetailRouteName(route.name))
+const tunnelWorkbenchVisible = ref(false)
+const tunnelShareVisible = ref(false)
+const tunnelShareLoading = ref(false)
+const tunnelSharePayload = ref<TunnelSharePayload | null>(null)
+
+function handleOpenTunnelWorkbench() {
+  if (isDesktopEmbedded.value) {
+    void router.push(DESKTOP_PATHS.tunnel)
+    return
+  }
+  tunnelWorkbenchVisible.value = true
+}
+
+async function handleOpenTunnelShare() {
+  if (!hasPermission('tunnel:manage')) {
+    faToast.warning('当前账号无权查看完整房间码')
+    return
+  }
+  tunnelShareVisible.value = true
+  tunnelShareLoading.value = true
+  try {
+    const res = await apiTunnel.getTunnelSharePayload()
+    tunnelSharePayload.value = res.data
+  }
+  catch {
+    faToast.warning('暂未获取到联机分享参数')
+    tunnelShareVisible.value = false
+  }
+  finally {
+    tunnelShareLoading.value = false
+  }
+}
+
+async function handleRotateTunnelShare() {
+  if (!hasPermission('tunnel:manage')) return
+  try {
+    const res = await apiTunnel.rotateTunnelRoomCode()
+    tunnelSharePayload.value = res.data.share
+    faToast.success('房间码已刷新')
+  }
+  catch {
+    faToast.error('刷新房间码失败')
+  }
+}
 
 function ownsCurrentPage() {
   return pageActive && isDetailRouteActive.value
@@ -620,6 +669,13 @@ onBeforeUnmount(() => {
               :players-loading="onlinePlayersLoading"
               :connect-loading="connectInfoLoading"
             />
+            <InstanceTunnelCard
+              v-if="hasPermission('tunnel:read')"
+              :instance-id="instance.id"
+              :variant="isDesktopEmbedded ? 'desktop' : 'web'"
+              @open-workbench="handleOpenTunnelWorkbench"
+              @open-share="handleOpenTunnelShare"
+            />
             <WorldOverviewCard
               v-if="instanceSupportsDstRoom(instance) && hasPermission('world:read')"
               :instance="instance"
@@ -644,6 +700,19 @@ onBeforeUnmount(() => {
         </NTabPane>
       </NTabs>
     </div>
+
+    <NModal v-model:show="tunnelWorkbenchVisible" preset="card" title="外网联机" style="width: 920px; max-width: 95vw;">
+      <TunnelWorkbench variant="web" />
+    </NModal>
+
+    <TunnelShareModal
+      v-model:show="tunnelShareVisible"
+      :payload="tunnelSharePayload"
+      :loading="tunnelShareLoading"
+      :can-manage="hasPermission('tunnel:manage')"
+      :variant="isDesktopEmbedded ? 'desktop' : 'web'"
+      @rotate="handleRotateTunnelShare"
+    />
   </FaPageMain>
 </template>
 

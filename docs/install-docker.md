@@ -140,6 +140,10 @@ docker exec bubblesharkpanel-panel cat /app/data/admin-credentials.txt
 
 </details>
 
+## 外网联机（EasyTier 插件）
+
+Docker 模式下启用随包附带的「异地组网（EasyTier）」插件后，宿主通过 Docker API 拉起独立的 `host` 网络兄弟容器 `bsp-tunnel-easytier` 运行 `easytier-core`（默认无 TUN 模式，无需给主面板容器追加网络特权）。面板重启时自动纳管运行中的联机容器，关闭面板不中断现有联机；如宿主机启用了防火墙，请放行实例对应的 UDP/TCP 游戏端口。
+
 ## 常见错误
 
 | 现象或报错关键词 | 处理方式 |

@@ -1,4 +1,5 @@
 export * from './instances'
+export * from './instance-ports'
 export * from './backups'
 export * from './console'
 export * from './metrics'

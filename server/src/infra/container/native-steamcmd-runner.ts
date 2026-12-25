@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import { validateSteamcmdAppUpdateResult } from './steamcmd-app-update-result'
 import { prepareSteamcmdManifestRecovery } from './steamcmd-manifest-recovery'
 import path from 'node:path'
@@ -44,12 +45,32 @@ function resolveSteamcmdPlatformType(): SteamcmdPlatformType {
   return resolveSteamPlatform()
 }
 
+function resolveNativeSteamcmdHomeDir(containerConfig = getServerContainerConfig()): string {
+  if (isPanelManagedProcessRuntimeMode(containerConfig.runtimeMode) && containerConfig.steamcmdRoot) {
+    return path.join(containerConfig.steamcmdRoot, 'home')
+  }
+  return process.env.HOME || os.homedir()
+}
+
+export function resolveNativeSteamcmdDepotCacheDirs(
+  steamcmdPath: string,
+  containerConfig = getServerContainerConfig(),
+): string[] {
+  const homeDir = resolveNativeSteamcmdHomeDir(containerConfig)
+  return [...new Set([
+    path.join(path.dirname(steamcmdPath), 'depotcache'),
+    path.join(homeDir, 'Steam', 'depotcache'),
+    path.join(homeDir, '.steam', 'steam', 'depotcache'),
+    path.join(homeDir, '.local', 'share', 'Steam', 'depotcache'),
+  ])]
+}
+
 function buildSteamcmdEnv(): NodeJS.ProcessEnv {
   const config = loadSteamcmdRuntimeConfig()
   const containerConfig = getServerContainerConfig()
   const env: NodeJS.ProcessEnv = { ...process.env }
   if (isPanelManagedProcessRuntimeMode(containerConfig.runtimeMode) && containerConfig.steamcmdRoot) {
-    const homeDir = path.join(containerConfig.steamcmdRoot, 'home')
+    const homeDir = resolveNativeSteamcmdHomeDir(containerConfig)
     try {
       fs.mkdirSync(homeDir, { recursive: true })
     }
@@ -96,6 +117,7 @@ export async function runNativeSteamcmdJob(input: NativeSteamcmdJobInput): Promi
   cancelled?: boolean
   timedOut?: boolean
   timeoutPhase?: SteamcmdTimeoutPhase
+  steamcmdPath?: string
 }> {
   const jobId = input.cancelKey?.trim()
   if (jobId && cancelledNativeSteamcmdJobs.has(jobId)) {
@@ -149,6 +171,7 @@ export async function runNativeSteamcmdJob(input: NativeSteamcmdJobInput): Promi
       cancelled: secondAttempt.cancelled,
       timedOut: secondAttempt.timedOut,
       timeoutPhase: secondAttempt.timeoutPhase,
+      steamcmdPath,
     }
   }
   return {
@@ -157,6 +180,7 @@ export async function runNativeSteamcmdJob(input: NativeSteamcmdJobInput): Promi
     cancelled: firstAttempt.cancelled,
     timedOut: firstAttempt.timedOut,
     timeoutPhase: firstAttempt.timeoutPhase,
+    steamcmdPath,
   }
 }
 
@@ -178,7 +202,9 @@ async function runSingleNativeSteamcmdAttempt(steamcmdPath: string, input: Nativ
   const collected = new SteamcmdOutput(input.kind === 'app-info')
   const config = loadSteamcmdRuntimeConfig()
   const secrets = steamcmdLogSecrets(input.args, [config.httpProxy, config.httpsProxy])
-  const diagnostics = input.kind === 'app-info' ? undefined : new NativeSteamcmdLogDiagnostics(steamcmdPath)
+  const diagnostics = input.kind === 'app-info'
+    ? undefined
+    : new NativeSteamcmdLogDiagnostics(steamcmdPath, resolveNativeSteamcmdHomeDir(getServerContainerConfig()))
   let logError: Error | undefined
   const pushLine = (raw: string) => {
     diagnostics?.observe(raw)
@@ -400,7 +426,7 @@ export async function runSteamcmdAppUpdateNative(input: {
     input.onLogLine?.(`使用${steamcmdLabel} SteamCMD: ${containerConfig.nativeSteamcmdPath}`)
     input.onLogLine?.(`安装目录: ${input.hostInstallPath}`)
     input.onLogLine?.(formatSteamcmdDownloadRegionForLog(steamcmdConfig.downloadRegion))
-    const result = prepareSteamcmdManifestRecovery(validateSteamcmdAppUpdateResult(await runNativeSteamcmdJob({
+    const jobResult = await runNativeSteamcmdJob({
       args: buildSteamcmdAppUpdateArgs(
         input.hostInstallPath,
         input.appId,
@@ -410,7 +436,17 @@ export async function runSteamcmdAppUpdateNative(input: {
       cancelKey: input.cancelKey,
       timeoutMs: resolveSteamcmdAppUpdateTimeoutMs(),
       onLogLine: input.onLogLine,
-    }), input.hostInstallPath, input.appId), input)
+    })
+    const result = prepareSteamcmdManifestRecovery(
+      validateSteamcmdAppUpdateResult(jobResult, input.hostInstallPath, input.appId),
+      {
+        ...input,
+        depotCacheDirs: resolveNativeSteamcmdDepotCacheDirs(
+          jobResult.steamcmdPath ?? containerConfig.nativeSteamcmdPath,
+          containerConfig,
+        ),
+      },
+    )
     return {
       ok: result.ok,
       output: result.output,

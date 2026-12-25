@@ -501,6 +501,22 @@ export const PERMISSION_SPECS = [
     scope: 'global',
     summary: '查看版本形态、许可状态与可选付费服务说明',
   },
+  {
+    key: 'tunnel:read',
+    label: '查看外网联机',
+    group: '系统',
+    action: 'read',
+    scope: 'global',
+    summary: '查看外网联机状态、连接体检与在线好友链路',
+  },
+  {
+    key: 'tunnel:manage',
+    label: '管理外网联机',
+    group: '系统',
+    action: 'write',
+    scope: 'global',
+    summary: '启停外网联机、配置中继节点、下载联机引擎与查看房间分享码',
+  },
 
   // ── 成员 / 角色 ─────────────────────────────────────────────────────────
   {
@@ -622,6 +638,7 @@ export const GUEST_EXCLUDED_PERMISSIONS = [
   'audit:read',
   'plugin:read',
   'instance.console:read',
+  'tunnel:read',
 ] as const
 
 /**

@@ -70,6 +70,7 @@ export interface PluginRuntimeStatus {
 interface PluginProcessRecord {
   manifest: PluginManifest
   directory: string
+  officialTrusted: boolean
   child: ChildProcess | null
   state: PluginRuntimeState
   pid: number | null
@@ -275,6 +276,7 @@ export async function createPluginRuntime(
   const context: CapabilityContext = {
     grantedCapabilities: granted,
     getManifest: pluginId => records.get(pluginId)?.manifest,
+    isOfficialTrusted: pluginId => records.get(pluginId)?.officialTrusted === true,
   }
   const restartBaseDelayMs = options.restartBaseDelayMs ?? RESTART_BASE_DELAY_MS
   const log = (pluginId: string, message: string) => options.onLog?.({ pluginId, message })
@@ -382,16 +384,19 @@ export async function createPluginRuntime(
     manifest: PluginManifest
     directory: string
     capabilities: PluginCapability[]
+    officialTrusted: boolean
   }): PluginProcessRecord {
     const existing = records.get(input.manifest.id)
     if (existing) {
       existing.manifest = input.manifest
       existing.directory = input.directory
+      existing.officialTrusted = input.officialTrusted
       return existing
     }
     const record: PluginProcessRecord = {
       manifest: input.manifest,
       directory: input.directory,
+      officialTrusted: input.officialTrusted,
       child: null,
       state: 'stopped',
       pid: null,
@@ -429,7 +434,7 @@ export async function createPluginRuntime(
         continue
       }
       if (loaded.manifest.kind === 'commercial') {
-        const gap = resolveLicenseGap(loaded.manifest.capabilities)
+        const gap = resolveLicenseGap(loaded.manifest.capabilities, loaded.manifest.commercial?.requiredLicense)
         if (gap) {
           stop(pluginId)
           log(pluginId, `商业插件缺少有效授权，跳过启动：${gap}`)
@@ -441,6 +446,7 @@ export async function createPluginRuntime(
         manifest: loaded.manifest,
         directory,
         capabilities: summary.capabilities,
+        officialTrusted: loaded.officialTrusted,
       })
       granted.set(pluginId, new Set(summary.capabilities))
       const record = records.get(pluginId)!

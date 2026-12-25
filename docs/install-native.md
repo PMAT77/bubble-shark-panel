@@ -91,6 +91,10 @@ Native 模式下游戏进程直接监听宿主机端口。除安全组外，6 �
 
 </details>
 
+## 外网联机（EasyTier 插件）
+
+Native 模式下系统服务保持 `NoNewPrivileges=true`，随包附带的「异地组网（EasyTier）」插件默认使用无 TUN 模式运行（无需 root 或 `CAP_NET_ADMIN`）。使用公共发现节点时生成 12 位房间码，填入自建 BGP 中继节点时切换为 `BSP1-` 紧凑邀请码；面板重启或停止时会自动清理直管的 `easytier-core` 子进程。
+
 ## 常见错误
 
 | 现象或报错关键词 | 处理方式 |

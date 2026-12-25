@@ -21,7 +21,7 @@ const LOG_FILE_MAX_LINES: Record<(typeof STEAMCMD_LOG_FILES)[number], number> = 
 
 export function steamcmdLogDirectory(line: string): string | undefined {
   const value = /Logging directory:\s*['"]?(.+?)['"]?$/.exec(line)?.[1]
-    ?? /Redirecting stderr to ['"](.+)\/stderr\.txt['"]/.exec(line)?.[1]
+    ?? /Redirecting stderr to ['"](.+)[\\/]stderr\.txt['"]/.exec(line)?.[1]
   return value && path.isAbsolute(value) ? value : undefined
 }
 
@@ -118,12 +118,16 @@ export class NativeSteamcmdLogDiagnostics {
   private directory?: string
   private startedAt = Date.now()
 
-  constructor(steamcmdPath: string) {
-    const home = process.env.HOME || os.homedir()
-    for (const directory of [
-      path.join(home, 'Steam', 'logs'), path.join(home, '.steam', 'steam', 'logs'),
-      path.join(home, '.local', 'share', 'Steam', 'logs'), path.join(path.dirname(steamcmdPath), 'logs'),
-    ]) this.snapshot(directory)
+  constructor(steamcmdPath: string, homeDir?: string) {
+    const homes = [...new Set([homeDir, process.env.HOME || os.homedir()].filter((value): value is string => Boolean(value)))]
+    for (const home of homes) {
+      for (const directory of [
+        path.join(home, 'Steam', 'logs'),
+        path.join(home, '.steam', 'steam', 'logs'),
+        path.join(home, '.local', 'share', 'Steam', 'logs'),
+      ]) this.snapshot(directory)
+    }
+    this.snapshot(path.join(path.dirname(steamcmdPath), 'logs'))
   }
 
   private snapshot(directory: string): void {

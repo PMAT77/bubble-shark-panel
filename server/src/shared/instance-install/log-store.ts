@@ -131,6 +131,9 @@ export class InstanceInstallLogWriter {
           if (percent !== null) this.progress.percent = percent
         }
       }
+      else if (part.startsWith('Steam 拒绝获取旧版 Depot 清单；已备份安装清单')) {
+        this.event('已自动备份旧版安装清单，下一次尝试将重新校验现有游戏文件（现有游戏文件和存档会保留）。', 'warning')
+      }
       else if (!/^\[(?:SteamCMD 诊断|资源快照)/.test(part) && !isBenignSteamcmdLogLine(part) && STEAMCMD_FAILURE_LINE.test(part)) {
         this.event('SteamCMD 返回异常，正在处理；可展开原始日志查看详情。', 'warning')
       }

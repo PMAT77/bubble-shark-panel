@@ -15,6 +15,11 @@ const SK_KEY_RE = /\b(?:sk|rk|pk)-[A-Za-z0-9_-]{12,}\b/g
 const AI_KEY_RE = /\bAIza[A-Za-z0-9_-]{20,}\b/g
 const BSP_PAT_RE = /\bbsp_pat_[A-Za-z0-9_-]{12,}\b/g
 const KV_SECRET_RE = /\b(token|password|passwd|secret|api[_-]?key)\s*([=:])\s*([^\s&'",;]+)/gi
+const NETWORK_SECRET_CLI_RE = /(--network-secret(?:=|\s+))([^\s'"`]+)/gi
+const NETWORK_SECRET_TOML_RE = /(\bnetwork_secret\s*=\s*['"]?)([^'"\r\n]+)(['"]?)/gi
+const AUTH_TOKEN_TOML_RE = /(\bauth\.token\s*=\s*['"]?)([^'"\r\n]+)(['"]?)/gi
+const BSP_INVITE_CODE_RE = /\bBSP1-[A-Za-z0-9_-]{12,}(?:-[0-9A-Fa-f]{2})?\b/g
+const EASYTIER_URI_RE = /\beasytier:\/\/[^\s'"`]+/gi
 const URL_CREDENTIAL_RE = /(\/\/)[^/\s:@]+:[^/\s@]+@/g
 
 const PLAYER_KU_ID_RE = /\bKU_[A-Za-z0-9_-]{6,}\b/g
@@ -37,6 +42,7 @@ export interface RedactResult {
 function isPublicIpv4(a: number, b: number): boolean {
   if (a > 255 || b > 255) return false
   if (a === 10 || a === 127 || a === 0) return false
+  if (a === 100 && b >= 64 && b <= 127) return false
   if (a === 169 && b === 254) return false
   if (a === 172 && b >= 16 && b <= 31) return false
   if (a === 192 && b === 168) return false
@@ -87,6 +93,28 @@ export function redactSensitiveText(input: string, options: RedactOptions = {}):
   text = text.replace(BSP_PAT_RE, () => {
     stats.secrets += 1
     return '[令牌已隐藏]'
+  })
+  text = text.replace(NETWORK_SECRET_CLI_RE, (_, prefix: string) => {
+    stats.secrets += 1
+    return `${prefix}[凭据已隐藏]`
+  })
+  text = text.replace(NETWORK_SECRET_TOML_RE, (full, prefix: string, val: string, suffix: string) => {
+    if (val === '[凭据已隐藏]') return full
+    stats.secrets += 1
+    return `${prefix}[凭据已隐藏]${suffix}`
+  })
+  text = text.replace(AUTH_TOKEN_TOML_RE, (full, prefix: string, val: string, suffix: string) => {
+    if (val === '[凭据已隐藏]') return full
+    stats.secrets += 1
+    return `${prefix}[凭据已隐藏]${suffix}`
+  })
+  text = text.replace(BSP_INVITE_CODE_RE, () => {
+    stats.secrets += 1
+    return '[邀请码已隐藏]'
+  })
+  text = text.replace(EASYTIER_URI_RE, () => {
+    stats.secrets += 1
+    return '[联机地址已隐藏]'
   })
   text = text.replace(KV_SECRET_RE, (full, key: string, sep: string, val: string) => {
     if (val === '[凭据已隐藏]' || val === '[已隐去]' || val === '[密钥已隐藏]' || val === '[令牌已隐藏]') return full

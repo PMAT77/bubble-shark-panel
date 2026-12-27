@@ -315,7 +315,7 @@ async function handleOpenReleaseNotes() {
           title="检查桌面端更新"
           @click="handleCheckForUpdates"
         >
-          v{{ state?.version || '1.4.2' }}
+          v{{ state?.version || '1.4.3' }}
         </button>
         <button
           class="release-notes-btn"

@@ -36,6 +36,7 @@ import { registerWorldMaintenanceRoutes } from './world-maintenance-routes'
 import { registerWorldManagementRoutes } from './world-management-routes'
 import { registerWorldRegistryRoutes } from './world-registry-routes'
 import { registerWorldConfigRoutes } from './world-config-routes'
+import { registerWorldTemplateRoutes } from './world-template-routes'
 import { withInstanceContentOperation } from '../../shared/instance-content/operation'
 import { injectRestartInstance } from '../instance/inject-restart'
 import { isInstanceContainerRunning } from '../instance/container-lifecycle'
@@ -66,6 +67,7 @@ export function registerShardModule(app: FastifyInstance) {
   registerWorldRegistryRoutes(app)
   registerWorldManagementRoutes(app)
   registerWorldConfigRoutes(app)
+  registerWorldTemplateRoutes(app)
   app.get('/app/instance/shards', async (request): Promise<ApiSuccessResponse<ShardListDto> | ApiErrorResponse> => {
     const query = shardInstanceQuerySchema.safeParse(request.query ?? {})
     if (!query.success) {

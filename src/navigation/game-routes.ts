@@ -11,6 +11,7 @@ export const ROUTE_NAMES = {
   nodeInstanceConsole: 'nodeInstanceConsole',
   dstRoomList: 'dstRoomList',
   dstRoomSettings: 'dstRoomSettings',
+  dstLobby: 'dstLobby',
   dstPlayerList: 'dstPlayerList',
   dstPlayerManage: 'dstPlayerManage',
   dstWorldList: 'dstWorldList',
@@ -70,6 +71,13 @@ export function routeToDstRoomSettings(instanceId: string): RouteLocationRaw {
     return desktopWorldLocation(instanceId, 'room')
   }
   return { name: ROUTE_NAMES.dstRoomSettings, params: { instanceId } }
+}
+
+export function routeToDstLobby(): RouteLocationRaw {
+  if (isDesktopShell()) {
+    return { path: DESKTOP_PATHS.lobby }
+  }
+  return { name: ROUTE_NAMES.dstLobby }
 }
 
 export function routeToDstPlayerList(): RouteLocationRaw {

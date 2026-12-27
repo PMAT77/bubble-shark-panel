@@ -311,7 +311,11 @@ export function saveShardConfig(instance: DbGameInstance, payload: ShardSavePayl
     worldgenPath,
     buildWorldgenOverride(
       payload.worldgenPreset,
-      stripSurfaceOnlyCaveOverrides(payload.worldgenPreset, { ...existingOverrides, ...overridePatch }),
+      stripSurfaceOnlyCaveOverrides(
+        payload.worldgenPreset,
+        { ...existingOverrides, ...overridePatch },
+        shardId === 'master' ? 'surface' : 'caves',
+      ),
     ),
   )
   if (shardId === 'master') {

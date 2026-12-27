@@ -101,6 +101,7 @@ const contentHeightVars = computed(() => ({
 
 const isWorldRoute = computed(() => isDesktopWorldRouteName(route.name))
 const isGalleryRoute = computed(() => route.path === DESKTOP_PATHS.gallery)
+const isLobbyRoute = computed(() => route.path === DESKTOP_PATHS.lobby)
 const isTunnelRoute = computed(() => route.path === DESKTOP_PATHS.tunnel)
 const isSettingsRoute = computed(() => route.path === DESKTOP_PATHS.settings)
 const activeInstanceId = computed(() => (typeof route.params.instanceId === 'string' ? route.params.instanceId.trim() : ''))
@@ -762,6 +763,16 @@ async function handleConfirmDeleteInstance() {
         >
           <span>全部世界总览</span>
           <span class="text-[#7C7268]">{{ instances.length }}</span>
+        </button>
+        <button
+          v-if="hasPermission('lobby:read')"
+          type="button"
+          class="flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 text-xs transition-colors"
+          :class="isLobbyRoute ? 'bg-[#E8923A]/16 text-[#F8D0A3]' : 'text-[#C7BDB2] hover:bg-[#241F1B]'"
+          @click="router.push(DESKTOP_PATHS.lobby)"
+        >
+          <span>联机大厅</span>
+          <span class="text-[11px] text-[#7C7268]">Klei</span>
         </button>
         <button
           v-if="hasPermission('tunnel:read') && tunnelEnabled"

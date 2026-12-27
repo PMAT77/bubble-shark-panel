@@ -8,6 +8,7 @@ import NotifyPanel from './notify.vue'
 import OperationAuditSection from './OperationAuditSection.vue'
 import SelfCheckCard from './SelfCheckCard.vue'
 import DesktopNetworkSection from './DesktopNetworkSection.vue'
+import LobbyTokenSettingsSection from './LobbyTokenSettingsSection.vue'
 import GlobalModBlacklistSection from './GlobalModBlacklistSection.vue'
 import AiModelSettingsSection from './AiModelSettingsSection.vue'
 import McpAccessSection from './McpAccessSection.vue'
@@ -616,6 +617,12 @@ onMounted(async () => {
               <div class="flex gap-3 items-center">
                 <NSwitch v-model:value="form.checkUpdateBeforeStart" aria-label="启动前检查游戏更新" :disabled="!hasPermission('settings:write') || saveLoading" />
               </div>
+            </AdminSettingsSection>
+
+            <AdminSettingsSection
+              title="Klei 联机大厅查询令牌（可选）"
+            >
+              <LobbyTokenSettingsSection />
             </AdminSettingsSection>
 
             <AdminSettingsSection

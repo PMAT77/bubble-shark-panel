@@ -4,7 +4,9 @@ import { NAlert, NButton, NCard, NFormItem, NInput, NModal, NSelect, NTag, useDi
 import type { WorldChange, WorldPortalList } from '../../../../../../shared/contracts/world-management'
 import type { WorldRegistryDto } from '../../../../../../shared/contracts/world'
 import apiWorld from '@/api/modules/world-config'
+import apiWorldTemplate, { type WorldTemplateDto } from '@/api/modules/world-template'
 import apiInstance from '@/api/modules/instance'
+import type { SelectGroupOption, SelectOption } from 'naive-ui'
 import { apiErrorMessage } from '@/utils/apiErrorMessage'
 import { createRequestId } from '@/utils/requestId'
 import { describeWorldPortals } from '../worldPortalPresentation'
@@ -44,15 +46,61 @@ const error = ref('')
 const name = ref('')
 const kind = ref<'surface' | 'caves'>('surface')
 const preset = ref<Extract<WorldChange, { action: 'add' }>['input']['preset']>('SURVIVAL_TOGETHER')
+const selectedTemplateId = ref<string | null>('official:surface:survival')
+const templatesLoading = ref(false)
+const officialTemplates = ref<WorldTemplateDto[]>([])
+const customTemplates = ref<WorldTemplateDto[]>([])
 const seed = ref('')
 const requestId = ref('')
 
-const cavePresets = [
-  { label: '洞穴', value: 'DST_CAVE' },
-  { label: '洞穴加强', value: 'DST_CAVE_PLUS' },
-  { label: '永恒黑暗', value: 'COMPLETE_DARKNESS' },
-]
-const presets = computed(() => kind.value === 'surface' ? [{ label: '默认地上', value: 'SURVIVAL_TOGETHER' }] : cavePresets)
+const templateSelectOptions = computed<Array<SelectGroupOption | SelectOption>>(() => {
+  const official = officialTemplates.value.filter(item => item.worldKind === kind.value)
+  const custom = customTemplates.value.filter(item => item.worldKind === kind.value)
+  const groups: SelectGroupOption[] = []
+  if (official.length > 0) {
+    groups.push({
+      type: 'group',
+      label: '游戏官方预设',
+      key: 'official',
+      children: official.map(item => ({ label: item.name, value: item.id })),
+    })
+  }
+  if (custom.length > 0) {
+    groups.push({
+      type: 'group',
+      label: '自定义模板',
+      key: 'custom',
+      children: custom.map(item => ({ label: item.name, value: item.id })),
+    })
+  }
+  if (groups.length > 0) {
+    return groups
+  }
+  return kind.value === 'surface'
+    ? [{ label: '标准生存', value: 'official:surface:survival' }]
+    : [{ label: '标准洞穴', value: 'official:caves:standard' }]
+})
+
+const selectedTemplateSummary = computed(() => {
+  const all = [...officialTemplates.value, ...customTemplates.value]
+  return all.find(item => item.id === selectedTemplateId.value) ?? null
+})
+
+async function loadTemplatesForAdd() {
+  if (!hasPermission('world:read')) return
+  templatesLoading.value = true
+  try {
+    const { data } = await apiWorldTemplate.listWorldTemplates()
+    officialTemplates.value = data.official
+    customTemplates.value = data.custom
+  }
+  catch {
+    // 加载失败时仍允许按默认预设创建
+  }
+  finally {
+    templatesLoading.value = false
+  }
+}
 const stopped = computed(() => props.status === 'stopped' || props.status === 'error')
 const writable = computed(() => hasPermission('world:write') && stopped.value && !props.dirty && !busy.value)
 const managed = computed(() => props.registry.source === 'manifest')
@@ -70,6 +118,13 @@ const portalStatsByWorld = computed(() => {
 
 watch(kind, (value) => {
   preset.value = value === 'surface' ? 'SURVIVAL_TOGETHER' : 'DST_CAVE'
+  selectedTemplateId.value = value === 'surface' ? 'official:surface:survival' : 'official:caves:standard'
+})
+
+watch(selectedTemplateSummary, (template) => {
+  if (template && template.worldKind === kind.value) {
+    preset.value = template.worldgenPreset
+  }
 })
 
 function openAdd() {
@@ -77,8 +132,11 @@ function openAdd() {
   name.value = ''
   seed.value = ''
   kind.value = 'surface'
+  preset.value = 'SURVIVAL_TOGETHER'
+  selectedTemplateId.value = 'official:surface:survival'
   adding.value = true
   error.value = ''
+  void loadTemplatesForAdd()
 }
 
 async function change(action: WorldChange) {
@@ -102,13 +160,15 @@ async function change(action: WorldChange) {
 }
 
 function add() {
+  const chosenTemplate = selectedTemplateSummary.value
   return change({
     action: 'add',
     input: {
       instanceId: props.registry.instanceId,
       requestId: requestId.value,
       kind: kind.value,
-      preset: preset.value,
+      preset: chosenTemplate?.worldgenPreset ?? preset.value,
+      templateId: chosenTemplate?.id ?? selectedTemplateId.value ?? null,
       displayName: name.value.trim(),
       seed: seed.value.trim() || null,
     },
@@ -398,9 +458,18 @@ function selectWorldCard(worldId: string) {
       <NFormItem label="地图类型">
         <NSelect v-model:value="kind" aria-label="地图类型" :options="[{ label: '地上', value: 'surface' }, { label: '洞穴', value: 'caves' }]" />
       </NFormItem>
-      <NFormItem label="地图预设">
-        <NSelect v-model:value="preset" aria-label="地图预设" :options="presets" />
+      <NFormItem label="预设模板">
+        <NSelect
+          v-model:value="selectedTemplateId"
+          aria-label="预设模板"
+          :loading="templatesLoading"
+          :options="templateSelectOptions"
+          filterable
+        />
       </NFormItem>
+      <p v-if="selectedTemplateSummary?.description" class="-mt-2 mb-3 text-xs text-muted-foreground">
+        {{ selectedTemplateSummary.description }}
+      </p>
       <NFormItem label="种子（可选）">
         <NInput v-model:value="seed" aria-label="世界种子" :maxlength="15" :allow-input="v => /^\d*$/.test(v)" />
       </NFormItem>

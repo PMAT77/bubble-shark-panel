@@ -72,6 +72,7 @@ const NODE_INSTANCE_MANAGE_EXPANSION = [
   'maintenance:write',
   'room:read',
   'room:write',
+  'lobby:read',
   'world:read',
   'world:write',
   'world:rollback',

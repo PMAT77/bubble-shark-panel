@@ -40,6 +40,8 @@ export * from './notify-repository'
 export * from './player-profile-repository'
 export * from './mod-blacklist-repository'
 export * from './ai-repository'
+export * from './world-template-repository'
+export * from './lobby-token-repository'
 
 interface DbUserRow {
   id: string

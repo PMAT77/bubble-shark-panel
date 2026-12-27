@@ -99,6 +99,14 @@ const constantRoutes: RouteRecordRaw[] = [
         },
       },
       {
+        path: 'lobby',
+        name: DESKTOP_ROUTE_NAMES.lobby,
+        component: () => import('@/views/games/dst/lobby/index.vue'),
+        meta: {
+          title: 'Klei 联机大厅',
+        },
+      },
+      {
         path: 'tunnel',
         name: DESKTOP_ROUTE_NAMES.tunnel,
         component: () => import('@/views/desktop/DesktopTunnelPage.vue'),

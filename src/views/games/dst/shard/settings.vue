@@ -4,11 +4,13 @@ const { auth: hasPermission } = useAppAuth()
 
 import type {
   CavesWorldgenPreset,
+  MasterWorldgenPreset,
   ShardId,
   ShardListDto,
   ShardSavePayload,
   ShardSummaryDto,
 } from '@/api/modules/shard'
+import { CAVES_WORLDGEN_PRESETS, MASTER_WORLDGEN_PRESETS } from '../../../../../shared/constants/world-presets'
 import {
   NAlert,
   NButton,
@@ -136,7 +138,7 @@ const masterForm = reactive({
   serverPort: 10999,
   steamAuthPort: 8766,
   steamMasterPort: 12346,
-  worldgenPreset: 'SURVIVAL_TOGETHER' as const,
+  worldgenPreset: 'SURVIVAL_TOGETHER' as MasterWorldgenPreset,
 })
 
 const cavesForm = reactive({
@@ -267,15 +269,15 @@ function applyShardToForm(shard: ShardSummaryDto) {
       masterForm.serverPort = shard.serverPort
       masterForm.steamAuthPort = shard.steamAuthPort ?? 8766
       masterForm.steamMasterPort = shard.steamMasterPort ?? 12346
-      if (shard.worldgenPreset === 'SURVIVAL_TOGETHER') {
-        masterForm.worldgenPreset = shard.worldgenPreset
+      if (shard.worldgenPreset && (MASTER_WORLDGEN_PRESETS as readonly string[]).includes(shard.worldgenPreset)) {
+        masterForm.worldgenPreset = shard.worldgenPreset as MasterWorldgenPreset
       }
     }
     else {
       cavesForm.serverPort = shard.serverPort
       cavesForm.steamAuthPort = shard.steamAuthPort ?? 8768
       cavesForm.steamMasterPort = shard.steamMasterPort ?? 12348
-      if (shard.worldgenPreset && shard.worldgenPreset !== 'SURVIVAL_TOGETHER') {
+      if (shard.worldgenPreset && (CAVES_WORLDGEN_PRESETS as readonly string[]).includes(shard.worldgenPreset)) {
         cavesForm.worldgenPreset = shard.worldgenPreset as CavesWorldgenPreset
       }
     }
@@ -775,6 +777,7 @@ onActivated(() => {
               :label-width="formLabelWidth"
               :is-narrow-viewport="isNarrowViewport"
               :config-read-only="configReadOnly"
+              :persisted-overrides="persistedMasterOverrides"
               :world-seed="masterWorldSeed"
               :world-generated="masterShard?.worldGenerated"
               :instance-running="instanceRunning"
@@ -785,7 +788,7 @@ onActivated(() => {
               :allocating-ports="allocatingPorts"
               :can-allocate-ports="hasPermission('instance:ports')"
               show-map-tab
-              @update:worldgen-preset="masterForm.worldgenPreset = $event as 'SURVIVAL_TOGETHER'"
+              @update:worldgen-preset="masterForm.worldgenPreset = $event as MasterWorldgenPreset"
               @update:world-seed="updateWorldSeedDraft('master', $event)"
               @update:server-port="masterForm.serverPort = $event"
               @update:steam-auth-port="masterForm.steamAuthPort = $event"
@@ -839,6 +842,7 @@ onActivated(() => {
               :label-width="formLabelWidth"
               :is-narrow-viewport="isNarrowViewport"
               :config-read-only="configReadOnly"
+              :persisted-overrides="persistedCavesOverrides"
               :world-seed="cavesWorldSeed"
               :world-generated="cavesShard?.worldGenerated"
               :instance-running="instanceRunning"

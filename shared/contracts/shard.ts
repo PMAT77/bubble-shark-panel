@@ -12,13 +12,20 @@ export const shardContainerStatusSchema = z.enum([
 ])
 export type ShardContainerStatus = z.infer<typeof shardContainerStatusSchema>
 
-export const masterWorldgenPresetSchema = z.literal('SURVIVAL_TOGETHER')
+export const masterWorldgenPresetSchema = z.enum([
+  'SURVIVAL_TOGETHER',
+  'SURVIVAL_TOGETHER_CLASSIC',
+  'SURVIVAL_DEFAULT_PLUS',
+  'COMPLETE_DARKNESS',
+  'TERRARIA',
+])
 export type MasterWorldgenPreset = z.infer<typeof masterWorldgenPresetSchema>
 
 export const cavesWorldgenPresetSchema = z.enum([
   'DST_CAVE',
   'DST_CAVE_PLUS',
   'COMPLETE_DARKNESS',
+  'TERRARIA_CAVE',
 ])
 export type CavesWorldgenPreset = z.infer<typeof cavesWorldgenPresetSchema>
 
@@ -113,9 +120,9 @@ export const shardSavePayloadSchema = z.object({
   restart: z.boolean().optional(),
 }).superRefine((payload, context) => {
   const isValidMasterPreset = payload.shard === 'master'
-    && payload.worldgenPreset === 'SURVIVAL_TOGETHER'
+    && masterWorldgenPresetSchema.safeParse(payload.worldgenPreset).success
   const isValidCavesPreset = payload.shard === 'caves'
-    && payload.worldgenPreset !== 'SURVIVAL_TOGETHER'
+    && cavesWorldgenPresetSchema.safeParse(payload.worldgenPreset).success
   if (!isValidMasterPreset && !isValidCavesPreset) {
     context.addIssue({
       code: z.ZodIssueCode.custom,

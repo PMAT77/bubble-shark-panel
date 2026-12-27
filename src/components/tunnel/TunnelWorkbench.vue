@@ -99,7 +99,7 @@ async function handleEnablePlugin() {
   enabling.value = true
   try {
     await apiTunnel.enableTunnelPlugin()
-    message.success('外网联机插件已启用')
+    message.success('异地组网插件已启用')
     await fetchStatus(false)
   }
   catch (err) {
@@ -297,7 +297,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="space-y-4">
     <div v-if="!canRead" class="py-12 text-center text-sm opacity-65">
-      当前账号无权查看外网联机状态
+      当前账号无权查看异地组网状态
     </div>
 
     <div v-else-if="loading && !snapshot" class="flex justify-center py-12">
@@ -311,7 +311,7 @@ onBeforeUnmount(() => {
     >
       <FaIcon name="i-lucide:network" class="size-8 text-[#E8923A] opacity-85" />
       <div class="text-sm font-semibold">
-        外网联机插件未启用
+        异地组网插件未启用
       </div>
       <div class="max-w-sm text-xs opacity-65">
         启用官方 EasyTier 插件后，无需公网 IP 即可通过 12 位房间码与好友低延迟组网联机。
@@ -323,7 +323,7 @@ onBeforeUnmount(() => {
         :loading="enabling"
         @click="handleEnablePlugin"
       >
-        启用外网联机插件
+        启用异地组网插件
       </NButton>
     </div>
 

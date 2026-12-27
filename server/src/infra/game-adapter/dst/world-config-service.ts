@@ -190,9 +190,14 @@ export async function readWorldConfigurations(instance: DbGameInstance & { insta
   return { instanceId: instance.id, instanceName: instance.name, instanceStatus: instance.status, managed: registry.source === 'manifest', worlds }
 }
 
-function updateWorldgen(content: string | null, preset: WorldConfigSave['worldgenPreset'], input: Record<string, string>): string {
+function updateWorldgen(
+  content: string | null,
+  preset: WorldConfigSave['worldgenPreset'],
+  input: Record<string, string>,
+  worldKind: WorldDefinition['kind'],
+): string {
   // 洞穴的 task_set/start_location 由 DST 按世界位置解析，误写的地上取值会让洞穴跑地上任务集
-  const overrides = stripSurfaceOnlyCaveOverrides(preset, input)
+  const overrides = stripSurfaceOnlyCaveOverrides(preset, input, worldKind)
   if (content === null) return buildWorldgenOverride(preset, overrides)
   const fields = literalConfig(content)
   if (fields.size === 1 && fields.has('preset')) {
@@ -252,7 +257,7 @@ export async function saveWorldConfiguration(instance: DbGameInstance & { instal
   if ([payload.serverPort ?? fields.serverPort, payload.steamAuthPort ?? fields.steamAuthPort, payload.steamMasterPort ?? fields.steamMasterPort].some(value => value == null)) throw new Error('世界端口配置不完整')
   const overrides = { ...leveldataConfig.overrides, ...worldgenConfig.overrides,
     ...payload.worldRuleOverrides, ...payload.worldgenOverrides }
-  const worldgen = updateWorldgen(originalWorldgen, payload.worldgenPreset, overrides)
+  const worldgen = updateWorldgen(originalWorldgen, payload.worldgenPreset, overrides, world.kind)
   const meta = path.join(resolveClusterPaths(instance.installPath).clusterRoot, '.bsp-panel-config.json')
   assertWorldPanelMetadata(instance.installPath)
   const transaction = await beginContentTransaction(instance.id, instance.installPath)

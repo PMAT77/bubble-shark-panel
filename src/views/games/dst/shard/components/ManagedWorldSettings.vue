@@ -15,7 +15,10 @@ import ShardMapPanel from './ShardMapPanel.vue'
 import ShardWorldgenSection from './ShardWorldgenSection.vue'
 import ShardWorldRulesSection from './ShardWorldRulesSection.vue'
 import ShardModsSection from './ShardModsSection.vue'
+import WorldTemplateBar from './WorldTemplateBar.vue'
+import type { WorldTemplateDto } from '@/api/modules/world-template'
 import { applyLeveldataOverridesFromServer } from '../utils/leveldataOverrides'
+import { buildAppliedOverrides } from '../utils/worldTemplateApply'
 import { worldNameLabel } from '../worldNameLabel'
 
 const props = withDefaults(defineProps<{
@@ -135,6 +138,31 @@ watch(selected, async id => {
 function changes(current: Record<string, string>, baseline: Record<string, string>) {
   return Object.fromEntries(Object.entries(current).filter(([key, value]) => baseline[key] !== value))
 }
+function handleApplyManagedTemplate(payload: { template: WorldTemplateDto, includeWorldgen: boolean }) {
+  const current = world.value
+  const currentDraft = draft.value
+  const baseline = saved.value[selected.value]
+  if (!current || !currentDraft) return
+  const shard = kindFor(current)
+  currentDraft.rules = buildAppliedOverrides(
+    shard,
+    'rules',
+    payload.template.ruleOverrides,
+    currentDraft.rules,
+    baseline?.rules,
+  )
+  if (payload.includeWorldgen && !current.worldGenerated) {
+    currentDraft.preset = payload.template.worldgenPreset
+    currentDraft.worldgen = buildAppliedOverrides(
+      shard,
+      'worldgen',
+      payload.template.worldgenOverrides,
+      currentDraft.worldgen,
+      baseline?.worldgen,
+    )
+  }
+}
+
 function configIssueLabel(issue: WorldConfigIssue) {
   return `${issue.file}${issue.key !== null ? ` · ${issue.key || '空键名'}` : ''}：${issue.reason}`
 }
@@ -242,6 +270,16 @@ onActivated(refreshSelectedSeed)
         </ul>
       </NAlert>
       <NAlert v-else-if="!world.configured || !draft.preset" type="warning" :bordered="false" class="shrink-0">该世界配置缺失或预设无法识别，请先核对文件。</NAlert>
+      <WorldTemplateBar
+        v-if="tab === 'rules' || tab === 'worldgen'"
+        :shard="kindFor(world)"
+        :worldgen-preset="draft.preset"
+        :world-rules="draft.rules"
+        :worldgen-config="draft.worldgen"
+        :world-generated="world.worldGenerated"
+        :disabled="!canWrite || busy"
+        @apply-template="handleApplyManagedTemplate"
+      />
       <NTabs v-model:value="tab" type="line" :placement="isNarrowViewport ? 'top' : 'left'" size="small" :class="['world-settings-tabs mt-2', isMapTab ? 'xl:min-h-0 xl:flex-1' : '']">
         <NTabPane :tab-props="keyboardTabProps(tab === 'rules')" name="rules" tab="世界规则">
           <ShardWorldRulesSection v-model="draft.rules" :shard="kindFor(world)" :disabled="!canWrite || busy" />

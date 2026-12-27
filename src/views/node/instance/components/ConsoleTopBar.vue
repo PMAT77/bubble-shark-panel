@@ -4,6 +4,7 @@ import { copyTextToClipboard } from '@/utils/copyToClipboard'
 import { routeToOpsBackups } from '@/navigation/game-routes'
 import { NButton, NModal, NSpace, NTag, NTooltip } from 'naive-ui'
 import { computed, ref, watch } from 'vue'
+import AiBrandIcon from '@/components/ai/AiBrandIcon.vue'
 import ConsoleConnectCard from './ConsoleConnectCard.vue'
 
 defineOptions({
@@ -182,7 +183,7 @@ function goSnapshots() {
         @click="emit('aiDiagnose')"
       >
         <template #icon>
-          <FaIcon name="ri:sparkling-2-line" class="size-3.5" />
+          <AiBrandIcon class="size-4" />
         </template>
         AI 诊断
       </NButton>

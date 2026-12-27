@@ -87,7 +87,7 @@ onBeforeUnmount(() => {
           class="h-2 w-2 rounded-full"
           :class="info.tunnelRunning ? 'bg-[#55C77A]' : 'bg-[#6D645B]'"
         />
-        <span class="text-xs font-semibold">外网联机</span>
+        <span class="text-xs font-semibold">异地组网</span>
         <NTag size="tiny" :bordered="false" :type="info.tunnelRunning ? 'success' : 'default'">
           {{ info.tunnelRunning ? (info.virtualIp || '已连接') : '未启动' }}
         </NTag>

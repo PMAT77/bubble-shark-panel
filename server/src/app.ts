@@ -19,6 +19,7 @@ import { registerBackupModule } from './modules/backup'
 import { registerScheduleModule } from './modules/schedule'
 import { registerNotifyModule } from './modules/notify'
 import { registerAiModule } from './modules/ai'
+import { registerLobbyModule } from './modules/lobby'
 import { registerMcpModule } from './modules/mcp'
 import { getCachedDockerStatus } from './infra/docker'
 import { getCachedRuntimeStatus, isSteamcmdRuntimeReady } from './infra/runtime'
@@ -153,6 +154,7 @@ export async function createServerApp(config: Pick<ServerConfig, 'mode' | 'logLe
   registerScheduleModule(app)
   registerNotifyModule(app)
   registerAiModule(app)
+  registerLobbyModule(app)
   registerMcpModule(app)
 
   if (config.mode === 'production') {

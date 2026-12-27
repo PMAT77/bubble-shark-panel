@@ -15,7 +15,8 @@ import { resolveClusterRoot } from '../../infra/game-adapter/dst/shard-layout'
 import { inspectClusterWorlds } from '../../infra/game-adapter/dst/world-catalog'
 import { planWorldShardIds } from '../../infra/game-adapter/dst/world-shard-identity'
 import { readInstanceWorldRegistry, resolveWorldDirectory, writeInstanceWorldManifest, WORLD_MANIFEST_FILE } from '../../infra/game-adapter/dst/world-registry'
-import { buildWorldgenOverride, isValidWorldgenPreset } from '../../infra/game-adapter/dst/worldgen-override'
+import { buildWorldgenOverride, isValidWorldgenPreset, stripSurfaceOnlyCaveOverrides } from '../../infra/game-adapter/dst/worldgen-override'
+import { findWorldTemplateById } from '../../infra/game-adapter/dst/world-template-service'
 import { createWorldPortAllocator } from '../../infra/game-adapter/dst/world-port-allocation'
 import { buildServerIni } from '../../infra/game-adapter/dst/server-ini'
 import { validateDstNetworkGamePort } from '../../infra/game-adapter/dst/constants'
@@ -106,6 +107,19 @@ export async function changeWorldStructure(nodeId: string, change: WorldChange, 
       reserved.add(masterPort)
     }
     const newDirectory = change.action === 'add'
+    let addTemplatePreset = change.action === 'add' ? change.input.preset : null
+    let addTemplateOverrides: Record<string, string> = {}
+    if (change.action === 'add' && change.input.templateId) {
+      const template = await findWorldTemplateById(change.input.templateId)
+      if (!template) throw new Error('所选世界预设模板不存在或已被删除')
+      if (template.worldKind !== change.input.kind) throw new Error('所选世界预设模板与世界类型不匹配')
+      addTemplatePreset = template.worldgenPreset
+      addTemplateOverrides = stripSurfaceOnlyCaveOverrides(
+        template.worldgenPreset,
+        { ...template.ruleOverrides, ...template.worldgenOverrides },
+        template.worldKind,
+      )
+    }
     if (newDirectory && fs.existsSync(directory)) throw new Error('世界目录已存在，请从待接管目录选择')
     const ports = newDirectory ? {
       serverPort: await take(undefined, cluster.networkMode !== 'public'), steamAuthPort: await take(), steamMasterPort: await take(),
@@ -144,7 +158,10 @@ export async function changeWorldStructure(nodeId: string, change: WorldChange, 
         fs.mkdirSync(directory)
         const gameId = shardIds.get(world.directory)!
         writeFileAtomic(path.join(directory, 'server.ini'), buildServerIni({ ...ports, isMaster: false, shardName: world.directory }, '[SHARD]\nid = ' + gameId))
-        writeFileAtomic(path.join(directory, 'worldgenoverride.lua'), buildWorldgenOverride(change.input.preset))
+        writeFileAtomic(
+          path.join(directory, 'worldgenoverride.lua'),
+          buildWorldgenOverride(addTemplatePreset ?? change.input.preset, addTemplateOverrides),
+        )
         const mods = path.join(resolveWorldDirectory(install, primary), 'modoverrides.lua')
         if (fs.existsSync(mods)) {
           if (!fs.lstatSync(mods).isFile()) throw new Error('主世界 Mod 配置不是普通文件')

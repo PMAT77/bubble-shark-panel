@@ -35,6 +35,7 @@ import { copyTextToClipboard } from '@/utils/copyToClipboard'
 import { DESKTOP_PATHS } from '@/views/desktop/desktop-routes'
 import { buildChristmasAiReply, isChristmasGreetingPrompt } from '../../../shared/christmas-egg'
 import { FRONTEND_ROUTE_PATHS } from '../../../shared/constants/frontend-routes'
+import AiBrandIcon from './AiBrandIcon.vue'
 import AiLocalReportCard from './AiLocalReportCard.vue'
 import AiMarkdownBlock from './AiMarkdownBlock.vue'
 
@@ -734,10 +735,9 @@ onBeforeUnmount(() => {
       :class="variant === 'desktop' ? 'border-[#29231D] bg-[#161311]' : 'border-border'"
     >
       <div class="flex items-center gap-2 min-w-0">
-        <FaIcon
-          name="ri:sparkling-2-line"
-          class="size-4 shrink-0"
-          :class="variant === 'desktop' ? 'text-[#E8923A]' : 'text-primary'"
+        <AiBrandIcon
+          class="size-[18px] shrink-0"
+          :class="variant === 'desktop' ? 'text-[#F5EFE6]' : 'text-foreground'"
         />
         <span class="text-sm font-semibold truncate">AI 日志诊断</span>
         <NTag size="tiny" :bordered="false" :type="isLocalMode ? 'success' : 'warning'">
@@ -871,10 +871,10 @@ onBeforeUnmount(() => {
       <div class="flex flex-col gap-3.5">
       <div v-if="messages.length === 0" class="py-8 text-center flex flex-col gap-4">
         <div
-          class="mx-auto flex size-11 items-center justify-center rounded-full"
-          :class="variant === 'desktop' ? 'bg-[#E8923A]/15 text-[#E8923A]' : 'bg-primary/10 text-primary'"
+          class="mx-auto flex size-12 items-center justify-center rounded-2xl"
+          :class="variant === 'desktop' ? 'bg-[#110F0D] border border-[#2F2822] text-[#FAF4EC] shadow-md' : 'bg-muted/70 border border-border text-foreground'"
         >
-          <FaIcon name="ri:sparkling-2-line" class="size-5" />
+          <AiBrandIcon class="size-7" />
         </div>
         <div class="flex flex-col gap-1">
           <div class="text-sm font-medium">实时分析当前实例状态与日志</div>

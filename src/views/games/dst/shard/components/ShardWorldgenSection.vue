@@ -45,8 +45,8 @@ const isMaster = computed(() => props.shard === 'master')
 
 const presetOptions = computed(() => getWorldgenOptions(props.shard))
 
-function selectPreset(preset: CavesWorldgenPreset) {
-  if (worldgenLocked.value || isMaster.value) {
+function selectPreset(preset: MasterWorldgenPreset | CavesWorldgenPreset) {
+  if (worldgenLocked.value) {
     return
   }
   emit('update:modelValue', preset)
@@ -74,7 +74,7 @@ const seedHint = computed(() => props.worldGenerated
 <template>
   <div class="space-y-6">
 
-    <!-- 世界生成预设：地上固定联机生存，洞穴可选；世界生成后锁定 -->
+    <!-- 世界生成预设：地上与洞穴均支持选择官方地图预设；世界生成后锁定 -->
     <section class="space-y-3">
       <div class="flex flex-wrap items-center gap-2">
         <h3 class="text-sm font-medium text-foreground">
@@ -85,10 +85,7 @@ const seedHint = computed(() => props.worldGenerated
         </NTag>
       </div>
 
-      <p v-if="isMaster" class="text-sm text-muted-foreground">
-        联机生存
-      </p>
-      <div v-else class="grid gap-3 sm:grid-cols-3">
+      <div class="grid gap-3 sm:grid-cols-3 lg:grid-cols-4">
         <button
           v-for="option in presetOptions"
           :key="option.id"
@@ -99,7 +96,7 @@ const seedHint = computed(() => props.worldGenerated
           :class="modelValue === option.preset
             ? 'border-primary ring-2 ring-primary/40'
             : 'border-border hover:border-primary/50'"
-          @click="selectPreset(option.preset as CavesWorldgenPreset)"
+          @click="selectPreset(option.preset as MasterWorldgenPreset | CavesWorldgenPreset)"
         >
           <span class="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted/30">
             <img :src="option.image" alt="" width="48" height="48" class="max-h-full max-w-full object-contain" loading="lazy">

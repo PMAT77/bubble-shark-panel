@@ -48,6 +48,7 @@ const READ_ONLY_POST_PATHS = new Set([
   '/app/instance/backup/list',
   '/app/instance/migration/report',
   '/app/instance/worlds/adopt/preview',
+  '/app/world-templates/parse-lua',
   '/app/instance/console/stream-ticket',
   '/app/node/list',
   '/app/notify/channel/list',

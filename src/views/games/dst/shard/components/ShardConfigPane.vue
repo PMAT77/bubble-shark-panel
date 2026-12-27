@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { FormInst, FormRules } from 'naive-ui'
-import type { CavesWorldgenPreset, ShardId } from '@/api/modules/shard'
+import type { ShardId, ShardWorldgenPreset } from '@/api/modules/shard'
+import type { WorldTemplateDto } from '@/api/modules/world-template'
 import { computed } from 'vue'
 import { keyboardTabProps } from '@/utils/keyboardTab'
 import { NButton, NForm, NTabPane, NTabs } from 'naive-ui'
@@ -8,6 +9,8 @@ import ShardMapPanel from './ShardMapPanel.vue'
 import ShardNetworkSection from './ShardNetworkSection.vue'
 import ShardWorldRulesSection from './ShardWorldRulesSection.vue'
 import ShardWorldgenSection from './ShardWorldgenSection.vue'
+import WorldTemplateBar from './WorldTemplateBar.vue'
+import { buildAppliedOverrides } from '../utils/worldTemplateApply'
 
 defineOptions({
   name: 'ShardConfigPane',
@@ -19,7 +22,7 @@ export interface ShardFormState {
   serverPort: number
   steamAuthPort: number
   steamMasterPort: number
-  worldgenPreset: 'SURVIVAL_TOGETHER' | CavesWorldgenPreset
+  worldgenPreset: ShardWorldgenPreset
 }
 
 const props = defineProps<{
@@ -35,6 +38,7 @@ const props = defineProps<{
   configReadOnly: boolean
   worldRules: Record<string, string>
   worldgenConfig: Record<string, string>
+  persistedOverrides?: Record<string, string>
   worldSeed: string
   worldGenerated?: boolean
   instanceRunning: boolean
@@ -65,6 +69,28 @@ const emit = defineEmits<{
 const formRef = ref<FormInst | null>(null)
 const isMapSubTab = computed(() => props.subTab === 'map')
 
+function handleApplyTemplate(payload: { template: WorldTemplateDto, includeWorldgen: boolean }) {
+  const nextRules = buildAppliedOverrides(
+    props.shard,
+    'rules',
+    payload.template.ruleOverrides,
+    props.worldRules,
+    props.persistedOverrides,
+  )
+  emit('update:worldRules', nextRules)
+  if (payload.includeWorldgen && !props.worldGenerated) {
+    emit('update:worldgenPreset', payload.template.worldgenPreset)
+    const nextWorldgen = buildAppliedOverrides(
+      props.shard,
+      'worldgen',
+      payload.template.worldgenOverrides,
+      props.worldgenConfig,
+      props.persistedOverrides,
+    )
+    emit('update:worldgenConfig', nextWorldgen)
+  }
+}
+
 function validate() {
   return formRef.value?.validate()
 }
@@ -84,6 +110,16 @@ defineExpose({
     :disabled="props.configReadOnly"
     :class="isMapSubTab ? 'xl:flex xl:min-h-0 xl:flex-1 xl:flex-col' : ''"
   >
+    <WorldTemplateBar
+      v-if="props.subTab === 'rules' || props.subTab === 'worldgen'"
+      :shard="props.shard"
+      :worldgen-preset="props.form.worldgenPreset"
+      :world-rules="props.worldRules"
+      :worldgen-config="props.worldgenConfig"
+      :world-generated="props.worldGenerated"
+      :disabled="props.configReadOnly"
+      @apply-template="handleApplyTemplate"
+    />
     <NTabs
       :value="props.subTab"
       type="line"

@@ -24,7 +24,9 @@ import { getDesktopBridge, isDesktopShell } from '@/utils/desktop-bridge'
 import { keyboardTabProps } from '@/utils/keyboardTab'
 import MembersSection from '@/views/system/MembersSection.vue'
 import RolesSection from '@/views/system/RolesSection.vue'
+import AiBrandIcon from '@/components/ai/AiBrandIcon.vue'
 import AiModelSettingsSection from '@/views/system/AiModelSettingsSection.vue'
+import LobbyTokenSettingsSection from '@/views/system/LobbyTokenSettingsSection.vue'
 import McpAccessSection from '@/views/system/McpAccessSection.vue'
 import PluginsSection from '@/views/system/PluginsSection.vue'
 import type {
@@ -81,7 +83,7 @@ const navItems = computed(() => {
     { id: 'general', label: '通用设置', icon: 'ri:settings-3-line' },
   ]
   if (hasPermission('settings:read')) {
-    items.push({ id: 'model', label: 'AI 模型', icon: 'ri:sparkling-2-line' })
+    items.push({ id: 'model', label: 'AI 模型', icon: '' })
     items.push({ id: 'mcp', label: 'AI 连接 / MCP', icon: 'ri:plug-line' })
   }
   if (hasPermission('plugin:read')) {
@@ -691,7 +693,13 @@ async function handleReleaseNotesSeen() {
             : 'text-[#9E9388] hover:bg-[#1F1A15] hover:text-[#E5DCD2]'"
           @click="activeSection = item.id"
         >
+          <AiBrandIcon
+            v-if="item.id === 'model'"
+            class="size-[17px] shrink-0"
+            :class="activeSection === item.id ? 'text-[#FAF4EC]' : 'opacity-80'"
+          />
           <FaIcon
+            v-else
             :name="item.icon"
             class="size-4 shrink-0"
             :class="activeSection === item.id ? 'text-[#E8923A]' : ''"
@@ -949,6 +957,10 @@ async function handleReleaseNotesSeen() {
                 </div>
               </div>
             </div>
+          </NCard>
+
+          <NCard v-if="hasPermission('settings:read') || hasPermission('lobby:read')" title="Klei 联机大厅查询令牌（可选）" size="small">
+            <LobbyTokenSettingsSection />
           </NCard>
 
           <!-- 5. 桌面端版本与更新 -->

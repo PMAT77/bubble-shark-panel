@@ -190,7 +190,7 @@ describe('InstanceTunnelCard', () => {
       variant: 'desktop',
     })
     await flushPromises()
-    expect(hiddenWrapper.text()).not.toContain('外网联机')
+    expect(hiddenWrapper.text()).not.toContain('异地组网')
     hiddenWrapper.unmount()
 
     mockGetTunnelInstanceInfo.mockResolvedValueOnce({
@@ -221,7 +221,7 @@ describe('InstanceTunnelCard', () => {
     })
     await flushPromises()
     expect(mockGetTunnelInstanceInfo).toHaveBeenCalledTimes(2)
-    expect(visibleWrapper.text()).toContain('外网联机')
+    expect(visibleWrapper.text()).toContain('异地组网')
     expect(visibleWrapper.text()).toContain('UDP 16261')
     expect(visibleWrapper.text()).toContain('TCP 16262')
     visibleWrapper.unmount()

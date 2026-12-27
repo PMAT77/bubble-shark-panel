@@ -7,6 +7,7 @@ export const worldAddSchema = worldRegistryQuerySchema.extend({
   displayName: z.string().trim().min(1).max(128).regex(/^[^\x00-\x1f\x7f]+$/),
   kind: worldKindSchema,
   preset: shardWorldgenPresetSchema,
+  templateId: z.string().trim().min(1).max(128).nullable().optional(),
   seed: worldSeedSchema.nullable().optional(),
 }).strict()
 export const worldAdoptSchema = worldRegistryQuerySchema.extend({ directory: worldDirectorySchema }).strict()

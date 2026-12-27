@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { getChristmasWindowInfo, isChristmasPreviewSearch } from '@shared/christmas-egg'
+import brandLogoMask from './assets/brand-logo-mask.png'
 import type { ShellStateSnapshot } from '../main/types'
 
 const state = ref<ShellStateSnapshot | null>(null)
@@ -222,8 +223,8 @@ async function handleOpenReleaseNotes() {
           :title="isChristmasSeason ? '连点 3 次有圣诞惊喜' : undefined"
           @click="handleBrandClick"
         >
-          <span class="flame-dot-wrap">
-            <span class="flame-dot" />
+          <span class="brand-icon-wrap" :style="{ '--brand-mask': `url(${brandLogoMask})` }">
+            <span class="brand-icon-mark" aria-hidden="true" />
             <svg
               v-if="isChristmasSeason"
               viewBox="0 0 28 24"
@@ -480,27 +481,35 @@ async function handleOpenReleaseNotes() {
   cursor: pointer;
 }
 
-.flame-dot-wrap {
+.brand-icon-wrap {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 12px;
-  height: 12px;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
 }
 
-.flame-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: #e8923a;
-  box-shadow: 0 0 8px rgba(232, 146, 58, 0.75);
+.brand-icon-mark {
+  width: 22px;
+  height: 22px;
+  display: block;
+  background-color: #faf4ec;
+  -webkit-mask-image: var(--brand-mask);
+  mask-image: var(--brand-mask);
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-size: contain;
+  mask-size: contain;
 }
 
 .shell-santa-hat {
   position: absolute;
-  top: -10px;
-  left: -3px;
+  top: -8px;
+  left: 3px;
   width: 18px;
   height: 16px;
   pointer-events: none;

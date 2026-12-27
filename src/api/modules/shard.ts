@@ -28,6 +28,7 @@ export type {
   ShardWorldSeedProbe,
   CavesWorldgenPreset,
   MasterWorldgenPreset,
+  ShardWorldgenPreset,
 } from '../../../shared/contracts/shard'
 
 export { shardSavePayloadSchema } from '../../../shared/contracts/shard'

@@ -255,6 +255,27 @@ export const menuRouteList: MenuRouteItem[] = [
   },
   {
     meta: {
+      title: '联机大厅',
+      icon: 'ri:global-line',
+    },
+    children: [
+      {
+        path: FRONTEND_ROUTE_PATHS.dstLobby,
+        name: 'dstLobby',
+        component: 'games/dst/lobby/index.vue',
+        meta: {
+          title: '联机大厅',
+          icon: 'ri:global-line',
+          auth: 'lobby:read',
+          breadcrumb: false,
+          activeMenu: FRONTEND_ROUTE_PATHS.dstLobby,
+          menu: false,
+        },
+      },
+    ],
+  },
+  {
+    meta: {
       title: '世界管理',
       icon: 'ri:earth-line',
     },

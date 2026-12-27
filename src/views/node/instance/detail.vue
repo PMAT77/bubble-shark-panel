@@ -692,7 +692,7 @@ onBeforeUnmount(() => {
       </NTabs>
     </div>
 
-    <NModal v-model:show="tunnelWorkbenchVisible" preset="card" title="外网联机" style="width: 920px; max-width: 95vw;">
+    <NModal v-model:show="tunnelWorkbenchVisible" preset="card" title="异地组网" style="width: 920px; max-width: 95vw;">
       <TunnelWorkbench variant="web" />
     </NModal>
 

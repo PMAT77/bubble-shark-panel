@@ -1,13 +1,18 @@
+import {
+  CAVES_WORLDGEN_PRESETS,
+  MASTER_WORLDGEN_PRESETS,
+} from '../../../../../shared/constants/world-presets'
 import type {
   CavesWorldgenPreset,
   MasterWorldgenPreset,
   ShardId,
   ShardWorldgenPreset,
 } from '../../../../../shared/contracts/shard'
+import type { WorldKind } from '../../../../../shared/contracts/world'
 import { buildOverridesBlock, parseOverridesBlock } from './lua-overrides'
 
-const MASTER_PRESETS: MasterWorldgenPreset[] = ['SURVIVAL_TOGETHER']
-const CAVES_PRESETS: CavesWorldgenPreset[] = ['DST_CAVE', 'DST_CAVE_PLUS', 'COMPLETE_DARKNESS']
+const MASTER_PRESETS: MasterWorldgenPreset[] = [...MASTER_WORLDGEN_PRESETS]
+const CAVES_PRESETS: CavesWorldgenPreset[] = [...CAVES_WORLDGEN_PRESETS]
 
 export function isValidWorldgenPreset(shardId: ShardId, preset: string): preset is ShardWorldgenPreset {
   if (shardId === 'master') {
@@ -90,8 +95,14 @@ export const SURFACE_ONLY_LOCATION_OVERRIDES: Record<string, readonly string[]> 
 export function stripSurfaceOnlyCaveOverrides(
   preset: string | null,
   overrides: Record<string, string>,
+  worldKind?: WorldKind,
 ): Record<string, string> {
-  if (!preset || !(CAVES_PRESETS as string[]).includes(preset)) {
+  if (worldKind === 'surface') {
+    return overrides
+  }
+  const isCaveContext = worldKind === 'caves'
+    || (preset !== null && (CAVES_PRESETS as string[]).includes(preset))
+  if (!isCaveContext) {
     return overrides
   }
   const kept = Object.entries(overrides)
@@ -102,9 +113,9 @@ export function stripSurfaceOnlyCaveOverrides(
 export function validateWorldgenPreset(shardId: ShardId, preset: string): string | null {
   if (!isValidWorldgenPreset(shardId, preset)) {
     if (shardId === 'master') {
-      return '主世界 worldgen 预设无效，仅支持 SURVIVAL_TOGETHER'
+      return `主世界 worldgen 预设无效，支持 ${MASTER_PRESETS.join('、')}`
     }
-    return '洞穴 worldgen 预设无效，支持 DST_CAVE、DST_CAVE_PLUS、COMPLETE_DARKNESS'
+    return `洞穴 worldgen 预设无效，支持 ${CAVES_PRESETS.join('、')}`
   }
   return null
 }

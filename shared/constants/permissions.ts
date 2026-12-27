@@ -223,6 +223,14 @@ export const PERMISSION_SPECS = [
     scope: 'instance',
     summary: '修改房间名、密码、人数、游戏模式等房间配置',
   },
+  {
+    key: 'lobby:read',
+    label: '查看联机大厅',
+    group: '房间',
+    action: 'read',
+    scope: 'global',
+    summary: '检索 Klei 联机大厅公开房间、查看单房详情与核验本面板公开服在大厅中的可见性',
+  },
 
   // ── 世界 ────────────────────────────────────────────────────────────────
   {
@@ -639,6 +647,7 @@ export const GUEST_EXCLUDED_PERMISSIONS = [
   'plugin:read',
   'instance.console:read',
   'tunnel:read',
+  'lobby:read',
 ] as const
 
 /**

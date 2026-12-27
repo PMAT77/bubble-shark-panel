@@ -63,9 +63,13 @@ function findRuleImageById(id: string): string | undefined {
 
 const WORLDGEN_IMAGE_FALLBACK: Record<string, string> = {
   SURVIVAL_TOGETHER: findRuleImageById('biomes') ?? '',
+  SURVIVAL_TOGETHER_CLASSIC: findRuleImageById('trees') ?? '',
+  SURVIVAL_DEFAULT_PLUS: findRuleImageById('berry_bush') ?? '',
+  COMPLETE_DARKNESS: findRuleImageById('darkness_damage') ?? '',
+  TERRARIA: findRuleImageById('terrarium') ?? '',
   DST_CAVE: findRuleImageById('cave_fern') ?? '',
   DST_CAVE_PLUS: findRuleImageById('cave_banana_tree') ?? '',
-  COMPLETE_DARKNESS: findRuleImageById('darkness_damage') ?? '',
+  TERRARIA_CAVE: findRuleImageById('terrarium') ?? '',
 }
 
 const worldgenOptions: DstWorldOption[] = [
@@ -76,6 +80,38 @@ const worldgenOptions: DstWorldOption[] = [
     shard: 'master',
     kind: 'worldgen',
     preset: 'SURVIVAL_TOGETHER',
+  },
+  {
+    id: 'survival_together_classic',
+    label: '联机经典',
+    image: WORLDGEN_IMAGE_FALLBACK.SURVIVAL_TOGETHER_CLASSIC,
+    shard: 'master',
+    kind: 'worldgen',
+    preset: 'SURVIVAL_TOGETHER_CLASSIC',
+  },
+  {
+    id: 'survival_default_plus',
+    label: '资源丰富',
+    image: WORLDGEN_IMAGE_FALLBACK.SURVIVAL_DEFAULT_PLUS,
+    shard: 'master',
+    kind: 'worldgen',
+    preset: 'SURVIVAL_DEFAULT_PLUS',
+  },
+  {
+    id: 'surface_complete_darkness',
+    label: '永恒黑暗',
+    image: WORLDGEN_IMAGE_FALLBACK.COMPLETE_DARKNESS,
+    shard: 'master',
+    kind: 'worldgen',
+    preset: 'COMPLETE_DARKNESS',
+  },
+  {
+    id: 'surface_terraria',
+    label: '泰拉瑞亚',
+    image: WORLDGEN_IMAGE_FALLBACK.TERRARIA,
+    shard: 'master',
+    kind: 'worldgen',
+    preset: 'TERRARIA',
   },
   {
     id: 'dst_cave',
@@ -100,6 +136,14 @@ const worldgenOptions: DstWorldOption[] = [
     shard: 'caves',
     kind: 'worldgen',
     preset: 'COMPLETE_DARKNESS',
+  },
+  {
+    id: 'terraria_cave',
+    label: '泰拉瑞亚洞穴',
+    image: WORLDGEN_IMAGE_FALLBACK.TERRARIA_CAVE,
+    shard: 'caves',
+    kind: 'worldgen',
+    preset: 'TERRARIA_CAVE',
   },
 ]
 

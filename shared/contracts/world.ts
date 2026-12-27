@@ -7,6 +7,7 @@ export type WorldId = z.infer<typeof worldIdSchema>
 export const worldDirectorySchema = z.string().min(1).max(128).refine(value =>
   value === value.trim() && !value.startsWith('.') && !value.startsWith('-') && !/[\\/:\x00-\x1f\x7f]/.test(value), '世界目录必须是集群内的单层目录名')
 export const worldKindSchema = z.enum(['surface', 'caves'])
+export type WorldKind = z.infer<typeof worldKindSchema>
 export const worldRoleSchema = z.enum(['master', 'secondary'])
 export const worldDefinitionSchema = z.object({
   id: worldIdSchema,

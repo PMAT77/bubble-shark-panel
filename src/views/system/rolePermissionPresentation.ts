@@ -105,6 +105,7 @@ const OPS_PERMISSIONS = [
   'maintenance:write',
   'room:read',
   'room:write',
+  'lobby:read',
   'world:read',
   'world.map:read',
   'world.map:generate',
@@ -247,6 +248,7 @@ export const MODULE_MENU_REQUIREMENTS: ModuleMenuRequirement[] = [
   // 实例详情、实例控制台与文件卡片都挂在「实例管理」下，所以控制台组与文件组也由它承载
   { title: '实例管理', anyOf: ['instance:read'], groups: ['实例', '控制台', '文件'] },
   { title: '房间管理', anyOf: ['room:read'], groups: ['房间'] },
+  { title: '联机大厅', anyOf: ['lobby:read'], groups: ['房间'] },
   { title: '世界管理', anyOf: ['world:read'], groups: ['世界'] },
   { title: '玩家管理', anyOf: ['player:read'], groups: ['玩家'] },
   { title: '模组管理', anyOf: ['mod:read'], groups: ['Mod'] },

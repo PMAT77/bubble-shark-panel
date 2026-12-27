@@ -27,7 +27,9 @@ describe('desktop-routes helpers', () => {
     assert.equal(isConsoleRouteName('nodeInstanceDetail'), false)
 
     assert.equal(isDesktopRouteName(DESKTOP_ROUTE_NAMES.gallery), true)
+    assert.equal(isDesktopRouteName(DESKTOP_ROUTE_NAMES.lobby), true)
     assert.equal(isDesktopWorldRouteName(DESKTOP_ROUTE_NAMES.gallery), false)
+    assert.equal(isDesktopWorldRouteName(DESKTOP_ROUTE_NAMES.lobby), false)
     assert.equal(isDesktopWorldRouteName(DESKTOP_ROUTE_NAMES.worldModDetail), true)
     assert.equal(resolveDesktopWorldTabFromRouteName(DESKTOP_ROUTE_NAMES.worldModDetail), 'mods')
   })
@@ -96,6 +98,16 @@ describe('desktop-routes helpers', () => {
         query: {},
       }),
       { path: DESKTOP_PATHS.settings },
+    )
+
+    assert.deepEqual(
+      mapWebLocationToDesktop({
+        path: '/games/dst/lobby',
+        name: 'dstLobby',
+        params: {},
+        query: {},
+      }),
+      { path: DESKTOP_PATHS.lobby },
     )
 
     assert.deepEqual(

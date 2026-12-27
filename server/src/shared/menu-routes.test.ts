@@ -377,11 +377,11 @@ describe('按权限过滤菜单', () => {
      */
     const filtered = filterMenuRoutes(menuRouteList, new Set(GUEST_ROLE_PERMISSIONS))
     const titles = moduleTitles(filtered)
-    const hiddenModules = ['成员管理', '角色管理', '插件']
+    const hiddenModules = ['联机大厅', '成员管理', '角色管理', '插件']
     const expected = menuRouteList
       .map(item => item.meta.title)
       .filter(title => !hiddenModules.includes(title))
-    assert.deepEqual(titles, expected, `游客应当看到除成员/角色/插件外的全部模块，实际：${titles.join('、')}`)
+    assert.deepEqual(titles, expected, `游客应当看到除联机大厅/成员/角色/插件外的全部模块，实际：${titles.join('、')}`)
 
     // 交叉校验：被排除的权限点一个都不该在游客手上，否则"模块消失"就只是巧合
     for (const excluded of GUEST_EXCLUDED_PERMISSIONS) {

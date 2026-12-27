@@ -13,6 +13,7 @@ export const DESKTOP_ROUTE_NAMES = {
   worldConsole: 'desktopWorldConsole',
   worldBackups: 'desktopWorldBackups',
   gallery: 'desktopGallery',
+  lobby: 'desktopLobby',
   tunnel: 'desktopTunnel',
   settings: 'desktopSettings',
   setup: 'desktopSetup',
@@ -21,6 +22,7 @@ export const DESKTOP_ROUTE_NAMES = {
 export const DESKTOP_PATHS = {
   entry: '/desktop',
   gallery: '/desktop/gallery',
+  lobby: '/desktop/lobby',
   tunnel: '/desktop/tunnel',
   settings: '/desktop/settings',
   setup: '/desktop/setup',
@@ -229,6 +231,10 @@ export function mapWebLocationToDesktop(
       })
     }
     return { path: DESKTOP_PATHS.entry }
+  }
+
+  if (to.name === 'dstLobby' || to.path === '/games/dst/lobby') {
+    return { path: DESKTOP_PATHS.lobby }
   }
 
   if (

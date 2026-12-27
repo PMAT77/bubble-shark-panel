@@ -73,7 +73,13 @@ export function migrateLegacyLeveldataOverride(installPath: string, shardId: Sha
   }
   backupFile(leveldataPath)
   backupFile(worldgenPath)
-  writeFileAtomic(worldgenPath, buildWorldgenOverride(preset, stripSurfaceOnlyCaveOverrides(preset, merged)))
+  writeFileAtomic(
+    worldgenPath,
+    buildWorldgenOverride(
+      preset,
+      stripSurfaceOnlyCaveOverrides(preset, merged, shardId === 'master' ? 'surface' : 'caves'),
+    ),
+  )
   fs.rmSync(leveldataPath, { force: true })
   return true
 }

@@ -25,6 +25,7 @@ import { useTaskRowProgress, type TaskRowProgress } from '@/composables/useTaskR
 import '@/composables/taskRowProgress.css'
 import ModConfigModal from '@/views/games/dst/mod/components/ModConfigModal.vue'
 import ModAutoUpdateModal from '@/views/games/dst/mod/components/ModAutoUpdateModal.vue'
+import ModVersionHistoryModal from '@/views/games/dst/mod/components/ModVersionHistoryModal.vue'
 import LocalModImportModal from '@/views/games/dst/mod/components/LocalModImportModal.vue'
 import ModAccessStatusPanel from '@/views/games/dst/mod/components/ModAccessStatusPanel.vue'
 import { resolveModDownloadAction, resolveModDownloadItemLabel } from '@/views/games/dst/mod/modDownloadPresentation'
@@ -103,6 +104,8 @@ const batchUpdating = ref(false)
 const queueActionPending = ref(false)
 const configModalShow = ref(false)
 const autoUpdateModalShow = ref(false)
+const versionHistoryModalShow = ref(false)
+const versionHistoryTarget = ref<{ workshopId: string, name: string } | null>(null)
 const localImportShow = ref(false)
 const blacklistDrawerShow = ref(false)
 const blacklistedInstalledMods = computed(() => installedMods.value.filter(mod => mod.blacklisted))
@@ -608,6 +611,17 @@ function openModConfig(row: ModItemDto) {
   if (!selectedInstanceId.value || row.installStatus !== 'ready') return
   configTarget.value = { workshopId: row.workshopId, name: row.name }
   configModalShow.value = true
+}
+
+function openModVersionHistory(row: ModItemDto) {
+  if (!selectedInstanceId.value || row.installStatus !== 'ready') return
+  versionHistoryTarget.value = { workshopId: row.workshopId, name: row.name }
+  versionHistoryModalShow.value = true
+}
+
+function onModVersionRolledBack(riskTip: string | null) {
+  if (riskTip?.trim()) riskTipBanner.value = riskTip.trim()
+  void loadInstalledMods()
 }
 
 function onModConfigSaved(riskTip: string | null) {
@@ -1271,6 +1285,7 @@ onBeforeUnmount(() => {
               @open-local-import="localImportShow = true"
               @unsubscribe-mod="row => openUnsubscribeConfirm(row.workshopId, row.name)"
               @toggle-pin="toggleModPinned"
+              @open-version-history="openModVersionHistory"
               @open-auto-update="autoUpdateModalShow = true"
               @detail="goToModDetail"
               @sort-keydown="onModSortKeydown"
@@ -1335,6 +1350,13 @@ onBeforeUnmount(() => {
         v-model:show="autoUpdateModalShow"
         :instance-id="selectedInstanceId"
         @updated="loadInstalledMods()"
+      />
+      <ModVersionHistoryModal
+        v-model:show="versionHistoryModalShow"
+        :instance-id="selectedInstanceId"
+        :workshop-id="versionHistoryTarget?.workshopId ?? ''"
+        :mod-name="versionHistoryTarget?.name ?? ''"
+        @rolled-back="onModVersionRolledBack"
       />
       <LocalModImportModal
         :key="'import-' + selectedInstanceId"

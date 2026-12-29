@@ -42,6 +42,10 @@ import type {
   ModAutoUpdateState,
   ModAutoUpdateUpdateRequest,
 } from '../../../shared/contracts/mod-auto-update'
+import type {
+  ModVersionHistoryDto,
+  ModVersionRollbackResultDto,
+} from '../../../shared/contracts/mod-version'
 import api from '../index'
 
 export type {
@@ -236,6 +240,10 @@ export default {
     api.post(`app/instances/${instanceId}/mods/download-queue/cancel`, {}) as Promise<{ data: ModDownloadQueueDto }>,
   deleteMod: (instanceId: string, modId: string) =>
     api.delete(`app/instances/${instanceId}/mods/${modId}`) as Promise<{ data: ModDeleteResult }>,
+  getModVersionHistory: (instanceId: string, modId: string) =>
+    api.get(`app/instances/${instanceId}/mods/${modId}/versions`) as Promise<{ data: ModVersionHistoryDto }>,
+  rollbackModVersion: (instanceId: string, modId: string, versionId: string) =>
+    api.post(`app/instances/${instanceId}/mods/${modId}/rollback`, { versionId }) as Promise<{ data: ModVersionRollbackResultDto }>,
   getModAutoUpdate: (instanceId: string) =>
     api.get(`app/instances/${instanceId}/mods/auto-update`) as Promise<{ data: ModAutoUpdatePayload }>,
   saveModAutoUpdate: (instanceId: string, payload: ModAutoUpdateUpdateRequest) =>

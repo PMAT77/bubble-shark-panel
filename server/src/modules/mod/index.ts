@@ -29,6 +29,7 @@ import {
   modAutoUpdateRunRequestSchema,
   modAutoUpdateUpdateRequestSchema,
 } from '../../../../shared/contracts/mod-auto-update'
+import { modVersionRollbackRequestSchema } from '../../../../shared/contracts/mod-version'
 import { resolveInstanceInstallPath } from '../../infra/game-adapter/dst/cluster-service'
 import { DST_APP_ID } from '../../infra/game-adapter/dst/constants'
 import { readModDependencyMap, writeModDependencyMap } from '../../infra/game-adapter/dst/mod-service'
@@ -70,6 +71,7 @@ import {
   startModAutoUpdateScheduler,
   stopModAutoUpdateScheduler,
 } from './mod-auto-update-service'
+import { listModVersionHistory, rollbackModToVersion } from './mod-version-service'
 import {
   authorizeModInstance,
   buildLightweightModDto,
@@ -537,6 +539,48 @@ export function registerModModule(app: FastifyInstance) {
       saved: true,
       riskTip: getRuntimeRiskTip(resolved.instance.status),
     }, request)
+  })
+
+  app.get('/app/instances/:instanceId/mods/:modId/versions', async (request) => {
+    const authorized = await authorizeModInstance(request, 'mod:read')
+    if (authorized.error) return authorized.error
+    const parsedParams = modItemParamsSchema.safeParse(request.params)
+    if (!parsedParams.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
+    const { instanceId, modId } = parsedParams.data
+    const resolved = await resolveLocalDstInstance(instanceId, request, {
+      ensureClusterDirectory: false,
+      messages: MOD_INSTANCE_MESSAGES,
+    })
+    if (!resolved.ok) return resolved.error
+    const history = await listModVersionHistory(instanceId, resolved.instance.installPath, modId)
+    if (!history) return businessError('Mod 不存在', request, ErrorCode.NOT_FOUND)
+    return success(history, request)
+  })
+
+  app.post('/app/instances/:instanceId/mods/:modId/rollback', async (request) => {
+    const authorized = await authorizeModInstance(request, 'mod:install')
+    if (authorized.error) return authorized.error
+    const parsedParams = modItemParamsSchema.safeParse(request.params)
+    const parsedBody = modVersionRollbackRequestSchema.safeParse(request.body ?? {})
+    if (!parsedParams.success || !parsedBody.success) {
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
+    }
+    const { instanceId, modId } = parsedParams.data
+    const resolved = await resolveLocalDstInstance(instanceId, request, { messages: MOD_INSTANCE_MESSAGES })
+    if (!resolved.ok) return resolved.error
+    try {
+      const result = await rollbackModToVersion({
+        instanceId,
+        installPath: resolved.instance.installPath,
+        workshopId: modId,
+        versionId: parsedBody.data.versionId,
+      })
+      if (!result.ok) return businessError(result.message, request)
+      return success(result.data, request)
+    }
+    catch (error) {
+      return businessError(error instanceof Error ? error.message : '回退模组版本失败', request)
+    }
   })
 
   app.delete('/app/instances/:instanceId/mods/:modId', async (request): Promise<ApiSuccessResponse<ModDeleteResult> | ApiErrorResponse> => {

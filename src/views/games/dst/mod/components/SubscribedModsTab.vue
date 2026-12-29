@@ -70,6 +70,7 @@ const emit = defineEmits<{
   openLocalImport: []
   unsubscribeMod: [mod: ModItemDto]
   togglePin: [mod: ModItemDto]
+  openVersionHistory: [mod: ModItemDto]
   openAutoUpdate: []
   detail: [workshopId: string]
   sortKeydown: [event: KeyboardEvent, mod: ModItemDto]
@@ -159,6 +160,7 @@ function actionsProps(row: ModItemDto) {
     onImport: () => emit('openLocalImport'),
     onUnsubscribe: () => emit('unsubscribeMod', row),
     onTogglePin: () => emit('togglePin', row),
+    onHistory: () => emit('openVersionHistory', row),
     onDetail: () => emit('detail', row.workshopId),
   }
 }

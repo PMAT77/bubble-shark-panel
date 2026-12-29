@@ -7,8 +7,9 @@ import { buildShardContainerName } from '../../infra/container/naming'
 import { resolveDstContainerResourceLimits, resolveInstanceResourceSettings } from '../../infra/container/dst-container-resources'
 import { assessHostMemoryForHeavyOperation } from '../../infra/container/host-resource-guard'
 import { DST_MEMORY_SLICE, sampleHostResources } from '../../infra/container/memory-budget'
-import { updateGameInstanceRuntime } from '../../shared/db'
+import { getGameInstanceById, updateGameInstanceRuntime } from '../../shared/db'
 import { instanceConsoleLogStore } from '../../shared/instance-runtime/console-log-store'
+import { recordGoodBootModVersions } from '../mod/mod-version-service'
 import { cleanupWorldRuntime } from './world-runtime-cleanup'
 import { runStartupMonitor } from './startup-monitor'
 import { changeStartupPhase, currentStartupTask, initializeStartupWorlds, isCurrentStartupTask, persistStartupTask, recordStartupSwapAdvice, type StartupTask } from './startup-state'
@@ -194,6 +195,9 @@ export async function runWorldStartup(app: FastifyInstance, input: {
       delete task.snapshot.activeWorldId
       await changeStartupPhase(task, 'ready')
       instanceConsoleLogStore.appendSystem(task.instanceId, '实例已就绪，所有启用世界已完成加载和连接')
+      void getGameInstanceById(task.instanceId)
+        .then(inst => recordGoodBootModVersions(task.instanceId, inst?.installPath))
+        .catch(() => {})
     }
   }
   catch (error) {

@@ -49,6 +49,7 @@ import {
   uniqueOrderedIds,
 } from './mod-download-state'
 import { syncInstanceModFilesFromDb } from './mod-file-sync-service'
+import { snapshotModVersionBeforeReplace } from './mod-version-service'
 import { isPlaceholderModName } from './mod-name'
 import { MISSING_MOD_CONTENT_ERROR } from './mod-readiness-service'
 
@@ -164,6 +165,19 @@ async function runBatch(
     const verifiedDownloads = new Set<string>()
     const installedDownloads = new Set<string>()
     if (toDownload.length > 0) {
+      if (force) {
+        // 覆盖更新前留底旧版文件，失败不阻塞正常下载流程
+        for (const workshopId of toDownload) {
+          const existingMod = byId.get(workshopId)
+          await snapshotModVersionBeforeReplace({
+            instanceId: state.instanceId,
+            installPath: state.installPath,
+            workshopId,
+            workshopUpdatedAt: existingMod?.localUpdatedAt,
+            modVersion: existingMod?.version,
+          }).catch(() => {})
+        }
+      }
       const result = await modDownloadRuntime.executor({
         hostInstallPath: state.installPath,
         workshopIds: toDownload,

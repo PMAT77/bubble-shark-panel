@@ -1,4 +1,4 @@
-import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core'
+import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core'
 
 export const gameInstances = sqliteTable('game_instances', {
   id: text('id').primaryKey(),
@@ -147,3 +147,19 @@ export const instanceMaintenancePushLogs = sqliteTable('instance_maintenance_pus
   errorMessage: text('error_message'),
   pushedAt: text('pushed_at').notNull(),
 })
+
+/** 模组历史版本归档记录：用于更新前留底、「曾成功开服」标记与一键回退 */
+export const instanceModVersions = sqliteTable('instance_mod_versions', {
+  id: text('id').primaryKey(),
+  instanceId: text('instance_id').notNull(),
+  workshopId: text('workshop_id').notNull(),
+  contentSha256: text('content_sha256').notNull(),
+  modVersion: text('mod_version'),
+  workshopUpdatedAt: text('workshop_updated_at'),
+  sizeBytes: integer('size_bytes').notNull().default(0),
+  archivePath: text('archive_path').notNull(),
+  lastGoodBootAt: text('last_good_boot_at'),
+  createdAt: text('created_at').notNull(),
+}, table => [
+  index('instance_mod_versions_lookup_idx').on(table.instanceId, table.workshopId, table.createdAt),
+])

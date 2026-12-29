@@ -14,6 +14,7 @@ import { getGameInstanceById, updateGameInstanceRuntime } from '../../shared/db'
 import { changeStartupPhase, isCurrentStartupTask, persistStartupTask, recordStartupSwapAdvice, refreshStartupProgress, type StartupTask } from './startup-state'
 import { confirmedOom } from './memory-pressure'
 import { emitPanelEvent } from '../notify/events'
+import { buildModRollbackHintOnStartupFailure, recordGoodBootModVersions } from '../mod/mod-version-service'
 
 type Shard = 'master' | 'caves'
 
@@ -157,9 +158,10 @@ export async function runStartupMonitor(app: FastifyInstance, input: {
     app.log.warn({ instanceId: task.instanceId, code, exitResult: inspect?.exitResult, exitCode }, message)
     const instance = await getGameInstanceById(task.instanceId)
     if (cancelled()) return
+    const rollbackHint = await buildModRollbackHintOnStartupFailure(task.instanceId, instance?.installPath).catch(() => null)
     emitPanelEvent({ type: 'instance_exited_unexpectedly', subjectId: task.instanceId, subjectName: instance?.name ?? task.instanceId, severity: 'critical',
       occurrenceKey: `startup:${task.snapshot.taskId}:${idFor(shard)}`, at: task.snapshot.updatedAt,
-      message: `${label(shard)}启动失败：${message}${keepMaster ? '；主世界继续运行' : ''}` })
+      message: `${label(shard)}启动失败：${message}${keepMaster ? '；主世界继续运行' : ''}${rollbackHint ? `。${rollbackHint}` : ''}` })
   }
 
   const failConnection = (lobbyRetrying: boolean) => {
@@ -478,7 +480,12 @@ export async function runStartupMonitor(app: FastifyInstance, input: {
     task.snapshot.diagnosis = null
     if (context?.complete === false) { await persistStartupTask(task); return }
     await changeStartupPhase(task, 'ready')
-    if (!cancelled()) instanceConsoleLogStore.appendSystem(task.instanceId, task.snapshot.target === 'master' ? '主世界已就绪' : task.snapshot.target === 'caves' ? '洞穴已就绪并连接主世界' : '实例已就绪，所有启用的分片已完成加载和连接')
+    if (!cancelled()) {
+      instanceConsoleLogStore.appendSystem(task.instanceId, task.snapshot.target === 'master' ? '主世界已就绪' : task.snapshot.target === 'caves' ? '洞穴已就绪并连接主世界' : '实例已就绪，所有启用的分片已完成加载和连接')
+      void getGameInstanceById(task.instanceId)
+        .then(inst => recordGoodBootModVersions(task.instanceId, inst?.installPath))
+        .catch(() => {})
+    }
   }
   catch (error) {
     if (!cancelled()) await fail('startup_internal_error', '启动监控发生异常，请查看控制台', String(error))

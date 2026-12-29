@@ -23,6 +23,7 @@ import {
   deleteAiSessionsByInstanceId,
   deleteGameInstanceById,
   deleteInstanceGrantsByInstanceId,
+  deleteInstanceModVersionsByInstanceId,
   getGameInstanceById,
   getServerNodeById,
   getSystemBackupSettings,
@@ -41,6 +42,7 @@ import { withDstPortOperation } from '../../shared/instance/dst-port-operation'
 import { createInstanceBackup } from '../backup/backup-service'
 import { authorizeInstance, resolveAuthorizedContext, resolveInstanceScope } from '../system/auth'
 import { ensureContainerRuntimeReady, removeInstanceContainer, stopInstanceContainer } from './container-lifecycle'
+import { markInstanceManualStop } from './crash-recovery-service'
 import { allocateDstGamePort, collectReservedDstPortsOnNode, isDstPortBlockAvailable } from './dst-port-service'
 import { applyDstPortAutoAllocate } from './dst-port-sync'
 import {
@@ -495,6 +497,7 @@ export function registerInstanceCrudRoutes(app: FastifyInstance) {
     const runtimeError = await requireContainerRuntime(request)
     if (runtimeError) return runtimeError
     if (current.status === 'running' || current.containerId) {
+      await markInstanceManualStop(id)
       try {
         app.log.info({ instanceId: id }, '删除实例前自动停止运行中的容器')
         await stopInstanceContainer(id)
@@ -549,6 +552,9 @@ export function registerInstanceCrudRoutes(app: FastifyInstance) {
     })
     await deleteAiSessionsByInstanceId(id).catch((error) => {
       app.log.warn({ instanceId: id, error }, '清理实例 AI 诊断会话失败')
+    })
+    await deleteInstanceModVersionsByInstanceId(id).catch((error) => {
+      app.log.warn({ instanceId: id, error }, '清理实例 Mod 历史版本记录失败')
     })
     return success({ isSuccess: true }, request)
   })

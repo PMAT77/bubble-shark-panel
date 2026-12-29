@@ -14,10 +14,13 @@ const props = defineProps<{
   blacklisted?: boolean
   pinned?: boolean
 }>()
-const emit = defineEmits<{ retry: [], update: [], configure: [], import: [], unsubscribe: [], detail: [], togglePin: [] }>()
+const emit = defineEmits<{ retry: [], update: [], configure: [], import: [], unsubscribe: [], detail: [], togglePin: [], history: [] }>()
 const { auth: hasPermission } = useAppAuth()
 const options = computed(() => {
   const items: DropdownOption[] = [{ key: 'detail', label: '查看详情', disabled: props.disabled }]
+  if (props.status === 'ready') {
+    items.push({ key: 'history', label: '历史版本与回退', disabled: props.disabled })
+  }
   if (hasPermission('mod:toggle') && props.status === 'ready') {
     items.push({ key: 'toggle-pin', label: props.pinned ? '解除版本钉版' : '钉版锁定（跳过自动更新）', disabled: props.disabled })
   }
@@ -30,8 +33,9 @@ const options = computed(() => {
   }
   return items
 })
-function select(key: 'detail' | 'toggle-pin' | 'update' | 'import' | 'unsubscribe') {
+function select(key: 'detail' | 'history' | 'toggle-pin' | 'update' | 'import' | 'unsubscribe') {
   if (key === 'detail') emit('detail')
+  else if (key === 'history') emit('history')
   else if (key === 'toggle-pin') emit('togglePin')
   else if (key === 'update') emit('update')
   else if (key === 'import') emit('import')

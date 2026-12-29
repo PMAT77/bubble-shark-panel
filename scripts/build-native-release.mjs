@@ -77,7 +77,7 @@ await build({
 copyRequired(path.join(repoRoot, 'dist'), path.join(outputRoot, 'dist'))
 copyRequired(path.join(repoRoot, 'server', 'drizzle'), path.join(outputRoot, 'server', 'drizzle'))
 // 同步随面板附带的社区示例与官方插件（Native 启动时会自动复制到数据目录 plugins/）
-for (const dirName of ['audit-reporter', 'official-easytier']) {
+for (const dirName of ['audit-reporter', 'official-easytier', 'official-frp']) {
   const bundledDest = path.join(outputRoot, 'server', 'dist', 'bundled-plugins', dirName)
   fs.mkdirSync(bundledDest, { recursive: true })
   for (const fileName of ['plugin.json', 'plugin.mjs', 'README.md']) {

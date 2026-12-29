@@ -3,12 +3,15 @@ import type { Readable } from 'node:stream'
 import { z } from 'zod'
 import { ErrorCode } from '../../../../shared/constants/error-code'
 import type {
+  InstanceChannelFrp,
   InstanceTunnelInfo,
   TunnelAssetStatus,
   TunnelSharePayload,
   TunnelStatusSnapshot,
 } from '../../../../shared/contracts/tunnel'
+import type { FrpStatusSnapshot } from '../../../../shared/contracts/frp'
 import { tunnelConfigPayloadSchema } from '../../../../shared/contracts/tunnel'
+import { callFrpPluginJson, inspectOfficialFrpPlugin } from './frp-routes'
 import {
   renderDirectCommand,
   resolveInstanceConnectTemplate,
@@ -239,6 +242,7 @@ export function registerTunnelRoutes(app: FastifyInstance, getRuntime: () => Plu
 
     const runtime = getRuntime()
     const pluginState = inspectOfficialTunnelPlugin(runtime)
+    const frpPluginState = inspectOfficialFrpPlugin(runtime)
     let tunnelRunning = false
     let tunnelRole: 'host' | 'guest' | null = null
     let tunnelMode: 'tun' | 'no-tun' = 'no-tun'
@@ -247,24 +251,79 @@ export function registerTunnelRoutes(app: FastifyInstance, getRuntime: () => Plu
     let guestDirectAddress: string | null = null
     let guestDirectCommand: string | null = null
 
-    if (pluginState.installed && pluginState.enabled && runtime) {
-      const proxied = await callTunnelPluginJson<Partial<TunnelStatusSnapshot>>(runtime, {
-        method: 'GET',
-        subPath: 'status',
-        operator: { userId: auth.context.user.id, account: auth.context.user.account },
-      })
-      if (proxied.ok) {
-        tunnelRunning = Boolean(proxied.data.running)
-        tunnelRole = proxied.data.role === 'host' || proxied.data.role === 'guest' ? proxied.data.role : null
-        tunnelMode = proxied.data.mode === 'tun' ? 'tun' : 'no-tun'
-        virtualIp = proxied.data.virtualIp ?? null
-        connectIp = proxied.data.connectIp ?? proxied.data.virtualIp ?? null
-        guestDirectAddress = proxied.data.guestConnection?.directAddress ?? null
-        guestDirectCommand = proxied.data.guestConnection?.directCommand ?? null
+    let frpChannel: InstanceChannelFrp = {
+      enabled: frpPluginState.enabled,
+      running: false,
+      mapped: false,
+      serverAddr: null,
+      healthyCount: 0,
+      totalCount: 0,
+      portParityWarning: false,
+      directAddress: null,
+      directCommand: null,
+      mappings: [],
+    }
+
+    const operator = { userId: auth.context.user.id, account: auth.context.user.account }
+    const [easytierRes, frpRes] = await Promise.all([
+      (pluginState.installed && pluginState.enabled && runtime)
+        ? callTunnelPluginJson<Partial<TunnelStatusSnapshot>>(runtime, { method: 'GET', subPath: 'status', operator })
+        : Promise.resolve(null),
+      (frpPluginState.installed && frpPluginState.enabled && runtime)
+        ? callFrpPluginJson<Partial<FrpStatusSnapshot>>(runtime, { method: 'GET', subPath: 'status', operator })
+        : Promise.resolve(null),
+    ])
+
+    if (easytierRes?.ok) {
+      tunnelRunning = Boolean(easytierRes.data.running)
+      tunnelRole = easytierRes.data.role === 'host' || easytierRes.data.role === 'guest' ? easytierRes.data.role : null
+      tunnelMode = easytierRes.data.mode === 'tun' ? 'tun' : 'no-tun'
+      virtualIp = easytierRes.data.virtualIp ?? null
+      connectIp = easytierRes.data.connectIp ?? easytierRes.data.virtualIp ?? null
+      guestDirectAddress = easytierRes.data.guestConnection?.directAddress ?? null
+      guestDirectCommand = easytierRes.data.guestConnection?.directCommand ?? null
+    }
+
+    if (frpRes?.ok) {
+      const serverAddr = frpRes.data.config?.serverAddr || null
+      const instanceMappings = (Array.isArray(frpRes.data.proxies) ? frpRes.data.proxies : [])
+        .filter(item => item.instanceId === instance.id && item.enabled)
+      const primaryMapping = instanceMappings.find(item => item.portId === (endpoints.find(ep => ep.exposure === 'primary')?.id))
+        ?? instanceMappings.find(item => Boolean(item.directAddress))
+        ?? instanceMappings[0]
+        ?? null
+      const remoteAddr = primaryMapping?.remoteAddress ?? null
+      const directCmd = primaryMapping?.directCommand
+        ?? (serverAddr && primaryMapping ? renderDirectCommand(template, serverAddr, primaryMapping.remotePort) : null)
+      frpChannel = {
+        enabled: frpPluginState.enabled,
+        running: Boolean(frpRes.data.running),
+        mapped: instanceMappings.length > 0,
+        serverAddr,
+        healthyCount: instanceMappings.filter(item => item.runtimeStatus === 'running').length,
+        totalCount: instanceMappings.length,
+        portParityWarning: instanceMappings.some(item => item.parityMismatch),
+        directAddress: remoteAddr,
+        directCommand: directCmd,
+        mappings: instanceMappings.map(item => ({
+          portId: item.portId,
+          label: item.portLabel,
+          protocol: item.protocol,
+          localPort: item.localPort,
+          remotePort: item.remotePort,
+          remoteAddress: item.remoteAddress ?? '',
+          status: item.runtimeStatus,
+          parityMismatch: item.parityMismatch,
+        })),
       }
     }
 
     const hostDirectAddress = connectIp && template.primaryPort ? `${connectIp}:${template.primaryPort}` : null
+    const easyTierDirectAddress = tunnelRole === 'guest' ? guestDirectAddress : hostDirectAddress
+    const easyTierDirectCommand = tunnelRole === 'guest'
+      ? guestDirectCommand
+      : (connectIp ? renderDirectCommand(template, connectIp, template.primaryPort) : null)
+
     const payload: InstanceTunnelInfo = {
       instanceId: instance.id,
       instanceName: instance.name,
@@ -278,11 +337,22 @@ export function registerTunnelRoutes(app: FastifyInstance, getRuntime: () => Plu
       connectIp,
       virtualIp,
       endpoints: probed,
-      directAddress: tunnelRole === 'guest' ? guestDirectAddress : hostDirectAddress,
-      directCommand: tunnelRole === 'guest'
-        ? guestDirectCommand
-        : (connectIp ? renderDirectCommand(template, connectIp, template.primaryPort) : null),
+      directAddress: easyTierDirectAddress,
+      directCommand: easyTierDirectCommand,
       hasPassword: template.hasPassword,
+      anyPluginEnabled: pluginState.enabled || frpPluginState.enabled,
+      channels: {
+        easytier: {
+          enabled: pluginState.enabled,
+          running: tunnelRunning,
+          role: tunnelRole,
+          mode: tunnelMode,
+          virtualIp,
+          directAddress: easyTierDirectAddress,
+          directCommand: easyTierDirectCommand,
+        },
+        frp: frpChannel,
+      },
     }
     return v1Ok(reply, payload, request)
   })

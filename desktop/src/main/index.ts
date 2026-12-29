@@ -42,6 +42,7 @@ import {
   validateDataRootChangeTarget,
 } from './data-root-migration'
 import { DesktopReleaseNotesService } from './release-notes-service'
+import { createSystemShutdownHandlers } from './shutdown-coordinator'
 import type { PendingCertificatePrompt, ShellStateSnapshot } from './types'
 import { DesktopUpdater } from './updater'
 import { ensureDisabledChromiumFeatures, WorkspaceManager } from './workspace-manager'
@@ -89,6 +90,7 @@ async function bootstrapApplication(): Promise<void> {
   let runningInstances: DesktopRunningInstanceInfo[] = []
   let pendingCertPrompt: PendingCertificatePrompt | null = null
   let isQuitting = false
+  let isSystemShuttingDown = false
   let isHandingOffToInstaller = false
   let isChangingDataRoot = false
   const appInstallDir = path.dirname(process.execPath)
@@ -115,6 +117,51 @@ async function bootstrapApplication(): Promise<void> {
     },
   }, configStore.getDefaultWorldRoot())
 
+  const performQuit = async (
+    skipConfirm = false,
+    options: { shutdownTimeoutMs?: number, useExit?: boolean } = {},
+  ) => {
+    if (isQuitting) return
+    if (!skipConfirm) {
+      const confirmed = await trayController.confirmQuitIfRunning()
+      if (!confirmed) return
+    }
+    isQuitting = true
+    proxyBridge.stopPolling()
+    workspaceManager.markForceClosing()
+    await backendHost.gracefulShutdown(options.shutdownTimeoutMs ?? 30_000)
+    if (isSystemShuttingDown) {
+      return
+    }
+    sleepPrevention.release()
+    trayController.dispose()
+    workspaceManager.dispose()
+    if (options.useExit) {
+      app.exit(0)
+      return
+    }
+    app.quit()
+  }
+
+  const shutdownHandlers = createSystemShutdownHandlers({
+    isQuitting: () => isQuitting,
+    getRunningInstanceCount: () => runningInstances.length,
+    onStartSilentShutdownForRunningInstances: () => {
+      void performQuit(true, { shutdownTimeoutMs: 15_000, useExit: true })
+    },
+    onMarkSystemShuttingDown: () => {
+      isSystemShuttingDown = true
+      isQuitting = true
+    },
+    stopProxyPolling: () => proxyBridge.stopPolling(),
+    releaseSleepPrevention: () => sleepPrevention.release(),
+    disposeTray: () => trayController.dispose(),
+    terminateBackendSync: () => backendHost.terminateForSystemShutdown(),
+    prepareWorkspaceForSystemShutdown: () => workspaceManager.prepareForSystemShutdown(),
+    exitApp: code => app.exit(code),
+    onLog: message => console.log(message),
+  })
+
   workspaceManager = new WorkspaceManager(configStore, {
     onCertificatePrompt: (prompt) => {
       pendingCertPrompt = prompt
@@ -131,6 +178,12 @@ async function bootstrapApplication(): Promise<void> {
       if (hiddenDurationMs >= CHRISTMAS_TRAY_RETURN_THRESHOLD_MS) {
         workspaceManager.sendToLocalView('bsp-desktop:window-resumed', { hiddenDurationMs })
       }
+    },
+    onQuerySessionEnd: (event) => {
+      shutdownHandlers.handleQuerySessionEnd(event)
+    },
+    onSessionEnd: (event) => {
+      shutdownHandlers.handleSessionEnd(event)
     },
   })
 
@@ -151,25 +204,10 @@ async function bootstrapApplication(): Promise<void> {
   }
 
   const broadcastShellState = () => {
+    if (isSystemShuttingDown) return
     const win = workspaceManager.getWindow()
     if (!win || win.isDestroyed()) return
     win.webContents.send('bsp-shell:state', buildShellState())
-  }
-
-  const performQuit = async (skipConfirm = false) => {
-    if (isQuitting) return
-    if (!skipConfirm) {
-      const confirmed = await trayController.confirmQuitIfRunning()
-      if (!confirmed) return
-    }
-    isQuitting = true
-    proxyBridge.stopPolling()
-    workspaceManager.markForceClosing()
-    await backendHost.gracefulShutdown(30_000)
-    sleepPrevention.release()
-    trayController.dispose()
-    workspaceManager.dispose()
-    app.quit()
   }
 
   const prepareForUpdateInstall = async (targetVersion: string | null): Promise<{ proceed: boolean, error?: string }> => {
@@ -204,8 +242,10 @@ async function bootstrapApplication(): Promise<void> {
     },
     onBeforeQuitAndInstall: prepareForUpdateInstall,
     onInstallLaunchFailed: () => {
+      if (isSystemShuttingDown) return
       isQuitting = false
       isHandingOffToInstaller = false
+      workspaceManager.cancelForceClosing()
       trayController.init()
       workspaceManager.showWindow()
     },
@@ -259,7 +299,7 @@ async function bootstrapApplication(): Promise<void> {
   })
 
   app.on('window-all-closed', () => {
-    if (!isHandingOffToInstaller) {
+    if (!isHandingOffToInstaller && !isSystemShuttingDown) {
       app.quit()
     }
   })

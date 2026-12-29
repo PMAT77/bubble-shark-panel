@@ -19,6 +19,7 @@ const {
   importLocalSaveDirectoryMock,
   getTunnelStatusMock,
   getTunnelInstanceInfoMock,
+  getFrpStatusMock,
   copyTextToClipboardMock,
 } = vi.hoisted(() => ({
   pushMock: vi.fn(),
@@ -38,6 +39,7 @@ const {
   importLocalSaveDirectoryMock: vi.fn(),
   getTunnelStatusMock: vi.fn(),
   getTunnelInstanceInfoMock: vi.fn(),
+  getFrpStatusMock: vi.fn(),
   copyTextToClipboardMock: vi.fn(),
 }))
 
@@ -80,6 +82,12 @@ vi.mock('@/api/modules/tunnel', () => ({
   default: {
     getTunnelStatus: getTunnelStatusMock,
     getTunnelInstanceInfo: getTunnelInstanceInfoMock,
+  },
+}))
+
+vi.mock('@/api/modules/frp', () => ({
+  default: {
+    getFrpStatus: getFrpStatusMock,
   },
 }))
 
@@ -220,6 +228,9 @@ describe('DesktopWorkbenchLayout.vue', () => {
     })
     getTunnelStatusMock.mockResolvedValue({
       data: { pluginEnabled: false, running: false, role: null },
+    })
+    getFrpStatusMock.mockResolvedValue({
+      data: { pluginEnabled: false, running: false },
     })
     getTunnelInstanceInfoMock.mockResolvedValue({
       data: { pluginEnabled: false, tunnelRunning: false, directCommand: null, virtualIp: null },

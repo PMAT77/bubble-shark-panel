@@ -275,20 +275,30 @@ describe('WorkspaceManager visual recovery & lifecycle', () => {
     onMinimizeToTray?: () => void
     onShellReloaded?: () => void
     onWindowResumed?: (hiddenDurationMs: number) => void
+    onQuerySessionEnd?: (event: Electron.WindowSessionEndEvent) => void
+    onSessionEnd?: (event: Electron.WindowSessionEndEvent) => void
   }) {
     const configStore = createMockConfigStore()
     const onCertificatePrompt = vi.fn()
     const onMinimizeToTray = vi.fn(callbacks?.onMinimizeToTray)
     const onShellReloaded = vi.fn(callbacks?.onShellReloaded)
     const onWindowResumed = vi.fn(callbacks?.onWindowResumed)
+    const onQuerySessionEnd = vi.fn(callbacks?.onQuerySessionEnd)
+    const onSessionEnd = vi.fn(callbacks?.onSessionEnd)
     manager = new WorkspaceManager(configStore, {
       onCertificatePrompt,
       onMinimizeToTray,
       onShellReloaded,
       onWindowResumed,
+      onQuerySessionEnd,
+      onSessionEnd,
     })
     const win = manager.createWindow() as unknown as InstanceType<typeof EventEmitter> & {
       webContents: any
+      contentView: {
+        addChildView: ReturnType<typeof vi.fn>
+        removeChildView: ReturnType<typeof vi.fn>
+      }
       visible: boolean
       minimized: boolean
       focused: boolean
@@ -310,7 +320,7 @@ describe('WorkspaceManager visual recovery & lifecycle', () => {
     localView.setBounds.mockClear()
     localView.setVisible.mockClear()
     configStore.update.mockClear()
-    return { configStore, onMinimizeToTray, onShellReloaded, win, localView }
+    return { configStore, onMinimizeToTray, onShellReloaded, onQuerySessionEnd, onSessionEnd, win, localView }
   }
 
   it('bounces active view bounds, invalidates webContents, and schedules delayed repaints on showWindow/show/restore', () => {
@@ -560,5 +570,82 @@ describe('WorkspaceManager visual recovery & lifecycle', () => {
     electronMocks.app.emit('child-process-gone', {}, { type: 'GPU', reason: 'crashed', exitCode: 1 })
     vi.advanceTimersByTime(1000)
     expect(onWindowResumed).not.toHaveBeenCalled()
+  })
+
+  it('forwards query-session-end and session-end callbacks and flushes pending window bounds', () => {
+    const { configStore, onQuerySessionEnd, onSessionEnd, win } = setupReadyManager()
+
+    win.bounds = { x: 120, y: 140, width: 1360, height: 860 }
+    win.emit('move')
+    expect(configStore.update).not.toHaveBeenCalled()
+
+    const queryEvent = { reasons: ['shutdown'], preventDefault: vi.fn() } as unknown as Electron.WindowSessionEndEvent
+    win.emit('query-session-end', queryEvent)
+    expect(configStore.update).toHaveBeenCalledTimes(1)
+    expect(onQuerySessionEnd).toHaveBeenCalledWith(queryEvent)
+
+    const endEvent = { reasons: ['shutdown'] } as unknown as Electron.WindowSessionEndEvent
+    win.emit('session-end', endEvent)
+    expect(onSessionEnd).toHaveBeenCalledWith(endEvent)
+  })
+
+  it('suppresses tray interception, crash recovery, GPU bounce, and beforeunload during system shutdown or force close', () => {
+    const { onMinimizeToTray, win, localView } = setupReadyManager()
+
+    // 正常状态下关闭窗口会拦截并隐藏到托盘
+    const normalClose = { preventDefault: vi.fn() }
+    win.emit('close', normalClose)
+    expect(normalClose.preventDefault).toHaveBeenCalledTimes(1)
+    expect(onMinimizeToTray).toHaveBeenCalledTimes(1)
+
+    // 正常状态下 will-prevent-unload 不绕过页面拦截
+    const normalUnload = { preventDefault: vi.fn() }
+    localView.webContents.emit('will-prevent-unload', normalUnload)
+    expect(normalUnload.preventDefault).not.toHaveBeenCalled()
+
+    // 切回可见并挂起 GPU bounce 定时器，随后触发系统关机清理
+    win.visible = true
+    win.hide.mockClear()
+    win.loadFile.mockClear()
+    localView.webContents.loadURL.mockClear()
+    electronMocks.app.emit('child-process-gone', {}, { type: 'GPU', reason: 'crashed', exitCode: 1 })
+
+    manager!.prepareForSystemShutdown()
+
+    // 视图应先从 contentView 移除再以 waitForBeforeUnload: false 关闭
+    expect(win.contentView.removeChildView).toHaveBeenCalledWith(localView)
+    expect(localView.webContents.close).toHaveBeenCalledWith({ waitForBeforeUnload: false })
+    expect(electronMocks.app.listenerCount('child-process-gone')).toBe(0)
+
+    // 系统关机态关闭窗口不再缩进托盘
+    onMinimizeToTray.mockClear()
+    const shutdownClose = { preventDefault: vi.fn() }
+    win.emit('close', shutdownClose)
+    expect(shutdownClose.preventDefault).not.toHaveBeenCalled()
+    expect(onMinimizeToTray).not.toHaveBeenCalled()
+
+    // 系统关机态渲染进程退出与延迟 GPU 恢复定时器均不再触发重载或 hide/show
+    win.webContents.emit('render-process-gone', {}, { reason: 'killed', exitCode: 1 })
+    localView.webContents.emit('render-process-gone', {}, { reason: 'killed', exitCode: 1 })
+    vi.advanceTimersByTime(2_000)
+    expect(win.loadFile).not.toHaveBeenCalled()
+    expect(localView.webContents.loadURL).not.toHaveBeenCalled()
+    expect(win.hide).not.toHaveBeenCalled()
+
+    // 强制关闭/系统关机态自动放行 will-prevent-unload
+    const shellUnload = { preventDefault: vi.fn() }
+    win.webContents.emit('will-prevent-unload', shellUnload)
+    expect(shellUnload.preventDefault).toHaveBeenCalledTimes(1)
+  })
+
+  it('restores system listeners when cancelForceClosing is called after markForceClosing', () => {
+    setupReadyManager()
+
+    expect(electronMocks.app.listenerCount('child-process-gone')).toBe(1)
+    manager!.markForceClosing()
+    expect(electronMocks.app.listenerCount('child-process-gone')).toBe(0)
+
+    manager!.cancelForceClosing()
+    expect(electronMocks.app.listenerCount('child-process-gone')).toBe(1)
   })
 })

@@ -82,6 +82,30 @@ export const PLUGIN_STORE_CATALOG: readonly PluginStoreEntry[] = [
     },
   },
   {
+    id: 'official-frp',
+    name: '内网穿透（FRP）',
+    publisher: 'bsp-official',
+    summary: '配合自建 BGP 或标准兼容 frps 服务端，实现朋友零门槛公网直连。',
+    detail:
+      '基于标准开源 fatedier/frp（frpc）：纯用户态 TCP/UDP 转发，四端免特权与虚拟网卡。'
+      + '内置自建 BGP frps 一键部署向导、标准 frpc.toml 白名单提取、多世界端口一致性守护与不断服热重载；'
+      + '宿主强制锁定仅可转发面板托管游戏实例端口，保障面板安全。',
+    requiredCapabilities: [
+      'daemon:managed-binary',
+      'instances:read',
+      'instances:endpoints',
+      'host:firewall-status',
+      'http:route',
+      'storage:kv',
+    ],
+    requiredLicense: null,
+    access: {
+      state: 'bundled',
+      label: '随面板分发',
+      detail: '随面板一同提供，默认停用；开启后按提示下载或导入 FRP 引擎即可使用。',
+    },
+  },
+  {
     id: 'example-audit-reporter',
     name: '示例：调用记录播报',
     publisher: 'gsh-official',

@@ -48,7 +48,7 @@ describe('随面板附带示例插件初始化', () => {
 
   it('首次启动自动复制 audit-reporter 至 pluginsRoot 且默认停用', () => {
     const res = ensureBundledPluginsInstalled({ pluginsRoot })
-    assert.deepEqual(res.installed, ['example-audit-reporter', 'official-easytier'])
+    assert.deepEqual(res.installed, ['example-audit-reporter', 'official-easytier', 'official-frp'])
     assert.deepEqual(res.updated, [])
 
     const targetDir = path.join(pluginsRoot, 'audit-reporter')
@@ -71,12 +71,12 @@ describe('随面板附带示例插件初始化', () => {
 
   it('再次启动幂等跳过，不重复覆盖', () => {
     const first = ensureBundledPluginsInstalled({ pluginsRoot })
-    assert.deepEqual(first.installed, ['example-audit-reporter', 'official-easytier'])
+    assert.deepEqual(first.installed, ['example-audit-reporter', 'official-easytier', 'official-frp'])
 
     const second = ensureBundledPluginsInstalled({ pluginsRoot })
     assert.deepEqual(second.installed, [])
     assert.deepEqual(second.updated, [])
-    assert.deepEqual(second.skipped, ['example-audit-reporter', 'official-easytier'])
+    assert.deepEqual(second.skipped, ['example-audit-reporter', 'official-easytier', 'official-frp'])
   })
 
   it('卸载后再次启动不再强行装回，手动清除标记后可恢复安装', async () => {

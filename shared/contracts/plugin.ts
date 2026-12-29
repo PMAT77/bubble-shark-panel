@@ -195,8 +195,8 @@ export const pluginManifestSchema = z.object({
   actions: z.array(pluginActionSpecSchema).max(16).optional(),
   extApi: pluginExtApiSpecSchema.optional(),
   commercial: pluginCommercialSpecSchema.optional(),
-  /** 宿主内置标准 UI 槽位声明（一期支持 tunnel 外网联机工作台与实例卡片） */
-  uiSlot: z.enum(['tunnel']).optional(),
+  /** 宿主内置标准 UI 槽位声明（tunnel=EasyTier，tunnel-frp=FRP） */
+  uiSlot: z.enum(['tunnel', 'tunnel-frp']).optional(),
 })
 export type PluginManifest = z.infer<typeof pluginManifestSchema>
 
@@ -413,7 +413,7 @@ export const pluginListItemSchema = z.object({
   configSchema: pluginConfigSchemaSpec.nullable().optional(),
   actions: z.array(pluginActionSpecSchema).optional(),
   extApiEnabled: z.boolean().optional(),
-  uiSlot: z.enum(['tunnel']).nullable().optional(),
+  uiSlot: z.enum(['tunnel', 'tunnel-frp']).nullable().optional(),
   homepage: z.string().nullable().optional(),
   repository: z.string().nullable().optional(),
   hasConfig: z.boolean().optional(),

@@ -5,6 +5,8 @@ import { pipeline } from 'node:stream/promises'
 import type { Readable } from 'node:stream'
 import { Readable as NodeReadable } from 'node:stream'
 import type { ReadableStream as WebReadableStream } from 'node:stream/web'
+import { createGunzip } from 'node:zlib'
+import tar from 'tar-stream'
 import yauzl from 'yauzl'
 import type { TunnelAssetStatus } from '../../../../shared/contracts/tunnel'
 import { loadServerConfig } from '../../shared/config'
@@ -16,7 +18,9 @@ import {
 } from './profiles'
 
 const MAX_ASSET_ARCHIVE_BYTES = 128 * 1024 * 1024
+const MAX_TAR_GUNZIP_BYTES = 256 * 1024 * 1024
 const DOWNLOAD_IDLE_TIMEOUT_MS = 60_000
+const INSTALLED_META_FILE = '.installed-meta.json'
 
 interface AssetDownloadRuntimeState {
   downloading: boolean
@@ -48,13 +52,26 @@ function getOrCreateDownloadState(profileId: string): AssetDownloadRuntimeState 
   return state
 }
 
-/** 资产统一落在 <dataRoot>/runtime/network-tools/（被桌面迁移 MANAGED_DATA_SUBDIRS 保护） */
+/** 推断平台资产压缩包格式（显式配置优先，否则按文件名后缀） */
+export function resolvePlatformArchiveFormat(platformAsset: Pick<ManagedDaemonPlatformAsset, 'archiveFileName' | 'archiveFormat'>): 'zip' | 'tar.gz' {
+  if (platformAsset.archiveFormat) {
+    return platformAsset.archiveFormat
+  }
+  const lower = platformAsset.archiveFileName.toLowerCase()
+  return lower.endsWith('.tar.gz') || lower.endsWith('.tgz') ? 'tar.gz' : 'zip'
+}
+
+/** 资产统一落在持久化目录（Docker 模式落在 /app/data/runtime/network-tools，桌面端受 MANAGED_DATA_SUBDIRS 保护） */
 export function resolveNetworkToolsRoot(): string {
   const config = loadServerConfig()
-  const base = config.dataRoot
-    ? path.join(config.dataRoot, 'runtime')
-    : config.nativeRuntimeDir
-  return path.join(base, 'network-tools')
+  if (config.dataRoot) {
+    return path.join(config.dataRoot, 'runtime', 'network-tools')
+  }
+  if (config.runtimeMode === 'docker') {
+    // Docker 仅持久挂载 /app/data（dbPath 所在目录），避免落到容器临时层或无法解析宿主机路径
+    return path.join(path.dirname(config.dbPath), 'runtime', 'network-tools')
+  }
+  return path.join(config.nativeRuntimeDir, 'network-tools')
 }
 
 export function resolveManagedAssetDir(profileId: string, version: string, platformArch = getCurrentPlatformArchKey()): string {
@@ -108,6 +125,7 @@ export async function verifyInstalledAsset(profileId: string, platformArch = get
   if (!resolved) {
     return { ready: false, sha256Verified: false, error: `当前平台（${platformArch}）暂不支持 ${profileId}` }
   }
+  const hasMeta = fs.existsSync(path.join(resolved.assetDir, INSTALLED_META_FILE))
   for (const [fileName, expectedSha] of Object.entries(resolved.platformAsset.allowedFiles)) {
     const filePath = path.join(resolved.assetDir, fileName)
     let stat: fs.Stats
@@ -115,6 +133,13 @@ export async function verifyInstalledAsset(profileId: string, platformArch = get
       stat = fs.lstatSync(filePath)
     }
     catch {
+      if (process.platform === 'win32' && hasMeta) {
+        return {
+          ready: false,
+          sha256Verified: false,
+          error: `检测到核心程序 ${fileName} 已缺失，可能被 Windows Defender 或安全软件误报隔离。请将目录 ${resolved.assetDir} 加入杀毒软件白名单后重新下载或导入离线包。`,
+        }
+      }
       return { ready: false, sha256Verified: false, error: null }
     }
     if (!stat.isFile() || stat.isSymbolicLink()) {
@@ -148,7 +173,9 @@ export async function getManagedAssetStatus(profileId: string): Promise<TunnelAs
       error: `未知的联机引擎：${profileId}`,
     }
   }
+  const platformAsset = profile.platforms[platformArch]
   const verified = await verifyInstalledAsset(profileId, platformArch)
+  const resolved = resolveManagedAssetPaths(profileId, platformArch)
   return {
     profileId,
     version: profile.version,
@@ -162,7 +189,55 @@ export async function getManagedAssetStatus(profileId: string): Promise<TunnelAs
     speedBytesPerSec: dl.speedBytesPerSec,
     sourceLabel: dl.sourceLabel,
     error: dl.error ?? verified.error,
+    ...(resolved ? { assetDir: resolved.assetDir } : {}),
+    ...(platformAsset
+      ? {
+          archiveFormat: resolvePlatformArchiveFormat(platformAsset),
+          archiveFileName: platformAsset.archiveFileName,
+        }
+      : {}),
   }
+}
+
+function writeInstalledMeta(stageDir: string, platformAsset: ManagedDaemonPlatformAsset): void {
+  fs.writeFileSync(
+    path.join(stageDir, INSTALLED_META_FILE),
+    `${JSON.stringify({
+      archiveFileName: platformAsset.archiveFileName,
+      coreBinary: platformAsset.coreBinary,
+      installedAt: new Date().toISOString(),
+    }, null, 2)}\n`,
+    'utf8',
+  )
+}
+
+function commitStagedAssetDir(stageDir: string, targetDir: string, backupDir: string): void {
+  fs.mkdirSync(path.dirname(targetDir), { recursive: true })
+  let backedUp = false
+  if (fs.existsSync(targetDir)) {
+    fs.renameSync(targetDir, backupDir)
+    backedUp = true
+  }
+  try {
+    fs.renameSync(stageDir, targetDir)
+  }
+  catch (err) {
+    if (backedUp && !fs.existsSync(targetDir) && fs.existsSync(backupDir)) {
+      fs.renameSync(backupDir, targetDir)
+    }
+    throw err
+  }
+  if (backedUp) {
+    fs.rmSync(backupDir, { recursive: true, force: true })
+  }
+}
+
+function isUnsafeArchiveEntryName(name: string): boolean {
+  if (!name || name.includes('\0') || name.includes('..')) {
+    return true
+  }
+  const normalized = name.replace(/\\/g, '/')
+  return normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)
 }
 
 /** 从已校验压缩包中仅提取白名单文件名并逐文件强校验 SHA-256 */
@@ -202,7 +277,7 @@ export async function extractVerifiedZipArchive(
             if (type && type !== 0x8000) {
               throw new Error(`压缩包不允许包含符号链接或特殊文件：${entry.fileName}`)
             }
-            if (entry.fileName.includes('..') || entry.fileName.includes('\0')) {
+            if (isUnsafeArchiveEntryName(entry.fileName)) {
               throw new Error(`压缩包包含非法路径：${entry.fileName}`)
             }
             const baseName = path.posix.basename(entry.fileName.replace(/\\/g, '/'))
@@ -258,30 +333,149 @@ export async function extractVerifiedZipArchive(
       throw new Error(`压缩包缺少必要核心文件：${missing.join('、')}`)
     }
 
-    fs.mkdirSync(path.dirname(targetDir), { recursive: true })
-    let backedUp = false
-    if (fs.existsSync(targetDir)) {
-      fs.renameSync(targetDir, backupDir)
-      backedUp = true
-    }
-    try {
-      fs.renameSync(stageDir, targetDir)
-    }
-    catch (err) {
-      if (backedUp && !fs.existsSync(targetDir) && fs.existsSync(backupDir)) {
-        fs.renameSync(backupDir, targetDir)
-      }
-      throw err
-    }
-    if (backedUp) {
-      fs.rmSync(backupDir, { recursive: true, force: true })
-    }
+    writeInstalledMeta(stageDir, platformAsset)
+    commitStagedAssetDir(stageDir, targetDir, backupDir)
     return { ok: true }
   }
   catch (error) {
     fs.rmSync(stageDir, { recursive: true, force: true })
     return { ok: false, message: error instanceof Error ? error.message : String(error) }
   }
+}
+
+/** 从已校验 .tar.gz 压缩包中仅提取白名单文件名（防符号链接/特殊文件/路径穿越/解压炸弹） */
+export async function extractVerifiedTarGzArchive(
+  archivePath: string,
+  targetDir: string,
+  platformAsset: ManagedDaemonPlatformAsset,
+  options: { requireArchiveSha256?: boolean } = {},
+): Promise<{ ok: true } | { ok: false, message: string }> {
+  if (options.requireArchiveSha256 !== false) {
+    const actualArchiveSha = await sha256FileHex(archivePath)
+    if (actualArchiveSha !== platformAsset.archiveSha256) {
+      return {
+        ok: false,
+        message: `压缩包 SHA-256 校验失败（预期 ${platformAsset.archiveSha256.slice(0, 12)}…，实际 ${actualArchiveSha.slice(0, 12)}…），已拒绝导入`,
+      }
+    }
+  }
+
+  const stageDir = `${targetDir}.stage-${process.pid}-${Date.now()}`
+  const backupDir = `${targetDir}.bak-${process.pid}-${Date.now()}`
+  fs.mkdirSync(stageDir, { recursive: true })
+  const extractedNames = new Set<string>()
+
+  try {
+    const extract = tar.extract()
+    const fileStream = fs.createReadStream(archivePath)
+    const gunzip = createGunzip({ maxOutputLength: MAX_TAR_GUNZIP_BYTES })
+    let abortedError: Error | null = null
+
+    extract.on('entry', (header, stream, next) => {
+      if (abortedError) {
+        stream.once('error', () => {})
+        stream.resume()
+        next()
+        return
+      }
+      const fail = (err: Error) => {
+        if (!abortedError) abortedError = err
+        stream.once('error', () => {})
+        stream.resume()
+        extract.destroy(err)
+        next()
+      }
+      if (isUnsafeArchiveEntryName(header.name)) {
+        fail(new Error(`压缩包包含非法路径：${header.name}`))
+        return
+      }
+      if (header.type === 'directory') {
+        stream.resume()
+        next()
+        return
+      }
+      if (header.type !== 'file') {
+        fail(new Error(`压缩包不允许包含符号链接或特殊文件：${header.name}`))
+        return
+      }
+      const baseName = path.posix.basename(header.name.replace(/\\/g, '/'))
+      const expectedSha = platformAsset.allowedFiles[baseName]
+      if (!expectedSha) {
+        stream.resume()
+        next()
+        return
+      }
+      const hash = createHash('sha256')
+      const chunks: Buffer[] = []
+      let total = 0
+      stream.on('data', (raw: Buffer) => {
+        if (abortedError) return
+        const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw)
+        total += buf.length
+        if (total > MAX_ASSET_ARCHIVE_BYTES) {
+          fail(new Error(`文件 ${baseName} 超过体积上限`))
+          return
+        }
+        hash.update(buf)
+        chunks.push(buf)
+      })
+      stream.once('error', err => fail(err instanceof Error ? err : new Error(String(err))))
+      stream.once('end', () => {
+        if (abortedError) {
+          next()
+          return
+        }
+        try {
+          const fileSha = hash.digest('hex')
+          if (fileSha !== expectedSha) {
+            throw new Error(`文件 ${baseName} SHA-256 与官方清单不符（实际 ${fileSha.slice(0, 12)}…）`)
+          }
+          const destPath = path.join(stageDir, baseName)
+          fs.writeFileSync(destPath, Buffer.concat(chunks))
+          if (process.platform !== 'win32' && !baseName.endsWith('.dll') && !baseName.endsWith('.sys')) {
+            fs.chmodSync(destPath, 0o755)
+          }
+          extractedNames.add(baseName)
+          next()
+        }
+        catch (err) {
+          fail(err instanceof Error ? err : new Error(String(err)))
+        }
+      })
+      stream.resume()
+    })
+
+    await pipeline(fileStream, gunzip, extract)
+    if (abortedError) {
+      throw abortedError
+    }
+
+    const missing = Object.keys(platformAsset.allowedFiles).filter(name => !extractedNames.has(name))
+    if (missing.length > 0) {
+      throw new Error(`压缩包缺少必要核心文件：${missing.join('、')}`)
+    }
+
+    writeInstalledMeta(stageDir, platformAsset)
+    commitStagedAssetDir(stageDir, targetDir, backupDir)
+    return { ok: true }
+  }
+  catch (error) {
+    fs.rmSync(stageDir, { recursive: true, force: true })
+    return { ok: false, message: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/** 根据平台资产格式自动分发至 .zip 或 .tar.gz 安全校验解压器 */
+export async function extractVerifiedArchive(
+  archivePath: string,
+  targetDir: string,
+  platformAsset: ManagedDaemonPlatformAsset,
+  options: { requireArchiveSha256?: boolean } = {},
+): Promise<{ ok: true } | { ok: false, message: string }> {
+  const format = resolvePlatformArchiveFormat(platformAsset)
+  return format === 'tar.gz'
+    ? extractVerifiedTarGzArchive(archivePath, targetDir, platformAsset, options)
+    : extractVerifiedZipArchive(archivePath, targetDir, platformAsset, options)
 }
 
 function sourceLabelOfUrl(url: string): string {
@@ -373,7 +567,7 @@ export async function startManagedAssetDownload(profileId: string): Promise<{ ok
           }
 
           fs.renameSync(partPath, finalZipPath)
-          const extracted = await extractVerifiedZipArchive(finalZipPath, resolved.assetDir, resolved.platformAsset, {
+          const extracted = await extractVerifiedArchive(finalZipPath, resolved.assetDir, resolved.platformAsset, {
             requireArchiveSha256: true,
           })
           fs.rmSync(finalZipPath, { force: true })
@@ -419,11 +613,13 @@ export async function importManagedAssetArchive(
   }
   const tmpDir = path.join(resolveNetworkToolsRoot(), '.tmp')
   fs.mkdirSync(tmpDir, { recursive: true })
-  const tempZipPath = path.join(tmpDir, `import-${profileId}-${process.pid}-${Date.now()}.zip`)
+  const format = resolvePlatformArchiveFormat(resolved.platformAsset)
+  const ext = format === 'tar.gz' ? '.tar.gz' : '.zip'
+  const tempArchivePath = path.join(tmpDir, `import-${profileId}-${process.pid}-${Date.now()}${ext}`)
   let total = 0
 
   try {
-    const out = fs.createWriteStream(tempZipPath)
+    const out = fs.createWriteStream(tempArchivePath)
     payload.on('data', (chunk: Buffer) => {
       total += chunk.length
       if (total > MAX_ASSET_ARCHIVE_BYTES) {
@@ -432,7 +628,7 @@ export async function importManagedAssetArchive(
     })
     await pipeline(payload, out)
 
-    const extracted = await extractVerifiedZipArchive(tempZipPath, resolved.assetDir, resolved.platformAsset, {
+    const extracted = await extractVerifiedArchive(tempArchivePath, resolved.assetDir, resolved.platformAsset, {
       requireArchiveSha256: true,
     })
     if (!extracted.ok) {
@@ -454,6 +650,6 @@ export async function importManagedAssetArchive(
     return { ok: false, message: err instanceof Error ? err.message : '导入离线包失败' }
   }
   finally {
-    fs.rmSync(tempZipPath, { force: true })
+    fs.rmSync(tempArchivePath, { force: true })
   }
 }

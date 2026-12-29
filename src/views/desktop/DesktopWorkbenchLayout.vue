@@ -19,6 +19,7 @@ import apiCluster from '@/api/modules/cluster'
 import apiDstSummary, { type DstRoomSummaryDto } from '@/api/modules/dst-summary'
 import apiInstance, { type InstanceConnectInfo, type InstanceItem } from '@/api/modules/instance'
 import apiSystem, { type DesktopNetworkSettings } from '@/api/modules/system'
+import apiFrp from '@/api/modules/frp'
 import apiTunnel from '@/api/modules/tunnel'
 import { useScheduleRunNotifier } from '@/composables/useScheduleRunNotifier'
 import { resolveRouterViewKey } from '@/router/view-key'
@@ -77,6 +78,10 @@ const connectDetailLoading = ref(false)
 const tunnelEnabled = ref(false)
 const tunnelRunning = ref(false)
 const tunnelRole = ref<'host' | 'guest' | null>(null)
+const frpEnabled = ref(false)
+const frpRunning = ref(false)
+const anyTunnelEnabled = computed(() => tunnelEnabled.value || frpEnabled.value)
+const anyTunnelRunning = computed(() => tunnelRunning.value || frpRunning.value)
 const worldStateLabel = ref('')
 const loadingList = ref(true)
 const lifecycleBusy = ref(false)
@@ -329,15 +334,24 @@ async function fetchWorkbenchData(silent = false) {
 
     const current = activeInstance.value
     if (hasPermission('tunnel:read')) {
-      const tunnelRes = await apiTunnel.getTunnelStatus().catch(() => null)
+      const [tunnelSettled, frpSettled] = await Promise.allSettled([
+        apiTunnel.getTunnelStatus(),
+        apiFrp.getFrpStatus(),
+      ])
+      const tunnelRes = tunnelSettled.status === 'fulfilled' ? tunnelSettled.value : null
+      const frpRes = frpSettled.status === 'fulfilled' ? frpSettled.value : null
       tunnelEnabled.value = Boolean(tunnelRes?.data?.pluginEnabled)
       tunnelRunning.value = Boolean(tunnelRes?.data?.running)
       tunnelRole.value = tunnelRes?.data?.role ?? null
+      frpEnabled.value = Boolean(frpRes?.data?.pluginEnabled)
+      frpRunning.value = Boolean(frpRes?.data?.running)
     }
     else {
       tunnelEnabled.value = false
       tunnelRunning.value = false
       tunnelRole.value = null
+      frpEnabled.value = false
+      frpRunning.value = false
     }
     if (current && current.status === 'running') {
       await loadInstanceConnectContext(current.id)
@@ -926,16 +940,16 @@ async function handleConfirmDeleteInstance() {
           <span class="text-[11px] text-[#7C7268]">Klei</span>
         </button>
         <button
-          v-if="hasPermission('tunnel:read') && tunnelEnabled"
+          v-if="hasPermission('tunnel:read') && anyTunnelEnabled"
           type="button"
           class="flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 text-xs transition-colors"
           :class="isTunnelRoute ? 'bg-[#E8923A]/16 text-[#F8D0A3]' : 'text-[#C7BDB2] hover:bg-[#241F1B]'"
-          @click="router.push(DESKTOP_PATHS.tunnel)"
+          @click="router.push({ path: DESKTOP_PATHS.tunnel, query: { tab: !tunnelEnabled && frpEnabled ? 'frp' : 'easytier' } })"
         >
           <span>联机开黑</span>
           <span
             class="h-2 w-2 rounded-full"
-            :class="tunnelRunning ? 'bg-[#55C77A]' : 'bg-[#6D645B]'"
+            :class="anyTunnelRunning ? 'bg-[#55C77A]' : 'bg-[#6D645B]'"
           />
         </button>
         <button

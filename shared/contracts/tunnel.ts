@@ -18,6 +18,16 @@ export type HealthLight = z.infer<typeof healthLightSchema>
 export const instanceEndpointExposureSchema = z.enum(['primary', 'secondary', 'internal'])
 export type InstanceEndpointExposure = z.infer<typeof instanceEndpointExposureSchema>
 
+export const instancePortPurposeSchema = z.enum([
+  'game',
+  'steam-auth',
+  'steam-master',
+  'query',
+  'rcon',
+  'interconnect',
+])
+export type InstancePortPurpose = z.infer<typeof instancePortPurposeSchema>
+
 /** 跨游戏通用实例端口定义（禁止硬编码 DST 的 master/caves 或 10999/11000） */
 export const instanceEndpointPortSchema = z.object({
   id: z.string().min(1),
@@ -26,6 +36,12 @@ export const instanceEndpointPortSchema = z.object({
   port: z.number().int().min(1).max(65535),
   exposure: instanceEndpointExposureSchema,
   scopeId: z.string().optional(),
+  /** 端口业务角色（区分玩家游戏口与 Steam 辅助口） */
+  portPurpose: instancePortPurposeSchema.optional(),
+  /** 在逐端口转发（FRP）中是否默认勾选 */
+  defaultForward: z.boolean().optional(),
+  /** 多世界/跨分片场景下是否要求公网端口与本地端口一致 */
+  requiresPortParity: z.boolean().optional(),
 })
 export type InstanceEndpointPort = z.infer<typeof instanceEndpointPortSchema>
 
@@ -110,6 +126,9 @@ export const tunnelAssetStatusSchema = z.object({
   speedBytesPerSec: z.number().nullable().optional(),
   sourceLabel: z.string().nullable().optional(),
   error: z.string().nullable(),
+  assetDir: z.string().optional(),
+  archiveFormat: z.enum(['zip', 'tar.gz']).optional(),
+  archiveFileName: z.string().optional(),
 })
 export type TunnelAssetStatus = z.infer<typeof tunnelAssetStatusSchema>
 
@@ -195,6 +214,43 @@ export const tunnelSharePayloadSchema = z.object({
 })
 export type TunnelSharePayload = z.infer<typeof tunnelSharePayloadSchema>
 
+export const instanceChannelEasyTierSchema = z.object({
+  enabled: z.boolean(),
+  running: z.boolean(),
+  role: tunnelRoleSchema.nullable(),
+  mode: tunnelNetworkModeSchema,
+  virtualIp: z.string().nullable(),
+  directAddress: z.string().nullable(),
+  directCommand: z.string().nullable(),
+})
+export type InstanceChannelEasyTier = z.infer<typeof instanceChannelEasyTierSchema>
+
+export const instanceChannelFrpMappingSchema = z.object({
+  portId: z.string(),
+  label: z.string(),
+  protocol: tunnelProtocolSchema,
+  localPort: z.number().int().min(1).max(65535),
+  remotePort: z.number().int().min(1).max(65535),
+  remoteAddress: z.string(),
+  status: z.enum(['running', 'starting', 'error', 'stopped']),
+  parityMismatch: z.boolean(),
+})
+export type InstanceChannelFrpMapping = z.infer<typeof instanceChannelFrpMappingSchema>
+
+export const instanceChannelFrpSchema = z.object({
+  enabled: z.boolean(),
+  running: z.boolean(),
+  mapped: z.boolean(),
+  serverAddr: z.string().nullable(),
+  healthyCount: z.number().int().nonnegative(),
+  totalCount: z.number().int().nonnegative(),
+  portParityWarning: z.boolean(),
+  directAddress: z.string().nullable(),
+  directCommand: z.string().nullable(),
+  mappings: z.array(instanceChannelFrpMappingSchema),
+})
+export type InstanceChannelFrp = z.infer<typeof instanceChannelFrpSchema>
+
 export const instanceTunnelInfoSchema = z.object({
   instanceId: z.string(),
   instanceName: z.string(),
@@ -211,5 +267,12 @@ export const instanceTunnelInfoSchema = z.object({
   directAddress: z.string().nullable(),
   directCommand: z.string().nullable(),
   hasPassword: z.boolean(),
+  /** 任意联机通道插件是否启用（EasyTier 或 FRP） */
+  anyPluginEnabled: z.boolean().optional(),
+  /** 多通道聚合摘要（保留上方旧字段 100% 兼容） */
+  channels: z.object({
+    easytier: instanceChannelEasyTierSchema.optional(),
+    frp: instanceChannelFrpSchema.optional(),
+  }).optional(),
 })
 export type InstanceTunnelInfo = z.infer<typeof instanceTunnelInfoSchema>

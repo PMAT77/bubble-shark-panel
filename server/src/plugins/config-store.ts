@@ -277,24 +277,51 @@ function validateKvKey(key: string): boolean {
   return KV_KEY_PATTERN.test(key)
 }
 
+function isEncryptedKvEnvelope(value: unknown): value is { __bspEncryptedKv: 1, cipher: string } {
+  return Boolean(
+    value
+    && typeof value === 'object'
+    && !Array.isArray(value)
+    && (value as { __bspEncryptedKv?: unknown }).__bspEncryptedKv === 1
+    && typeof (value as { cipher?: unknown }).cipher === 'string',
+  )
+}
+
 export function pluginKvGet(pluginId: string, key: string): { ok: true, value: unknown } | { ok: false, message: string } {
   if (!validateKvKey(key)) {
     return { ok: false, message: 'KV 键名不合法（仅允许字母、数字、_、.、:、-，长度 1-128）' }
   }
   const store = readJsonRecord(kvFilePath(pluginId))
-  return { ok: true, value: key in store ? store[key] : null }
+  if (!(key in store)) {
+    return { ok: true, value: null }
+  }
+  const raw = store[key]
+  if (isEncryptedKvEnvelope(raw)) {
+    try {
+      const plaintext = decryptSecret(raw.cipher)
+      return { ok: true, value: plaintext ? JSON.parse(plaintext) : null }
+    }
+    catch {
+      return { ok: true, value: null }
+    }
+  }
+  return { ok: true, value: raw }
 }
 
 export function pluginKvSet(
   pluginId: string,
   key: string,
   value: unknown,
+  options?: { encrypt?: boolean },
 ): { ok: true } | { ok: false, message: string } {
   if (!validateKvKey(key)) {
     return { ok: false, message: 'KV 键名不合法（仅允许字母、数字、_、.、:、-，长度 1-128）' }
   }
   const store = readJsonRecord(kvFilePath(pluginId))
-  const next = { ...store, [key]: value }
+  const storedValue = options?.encrypt
+    ? { __bspEncryptedKv: 1 as const, cipher: encryptSecret(JSON.stringify(value ?? null)) }
+    : value
+  const next = { ...store, [key]: storedValue }
   if (Object.keys(next).length > MAX_KV_KEYS) {
     return { ok: false, message: `KV 存储键数量超出上限（最多 ${MAX_KV_KEYS} 个）` }
   }

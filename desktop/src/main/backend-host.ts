@@ -107,7 +107,12 @@ export class BackendHost {
   private bootstrapSession: DesktopBootstrapSession | null = null
   private stopping = false
   private shutdownWaiter: (() => void) | null = null
-  private readyWaiters: Array<{ resolve: (snap: BackendStateSnapshot) => void, reject: (err: Error) => void }> = []
+  private restartTimer: NodeJS.Timeout | null = null
+  private readyWaiters: Array<{
+    resolve: (snap: BackendStateSnapshot) => void
+    reject: (err: Error) => void
+    cancel: () => void
+  }> = []
   private crashTimestamps: number[] = []
   private lastProxy: ResolvedProxyInfo = {
     enabled: false,
@@ -161,8 +166,16 @@ export class BackendHost {
     this.callbacks.onStateChange(this.getState())
   }
 
+  private clearRestartTimer(): void {
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer)
+      this.restartTimer = null
+    }
+  }
+
   async start(proxy: ResolvedProxyInfo): Promise<BackendStateSnapshot> {
     this.lastProxy = proxy
+    this.clearRestartTimer()
     if (this.child) {
       return this.getState()
     }
@@ -240,11 +253,14 @@ export class BackendHost {
       this.crashTimestamps = this.crashTimestamps.filter(t => now - t < 30_000)
       if (this.crashTimestamps.length < 3) {
         this.crashTimestamps.push(now)
-        setTimeout(() => {
+        this.clearRestartTimer()
+        this.restartTimer = setTimeout(() => {
+          this.restartTimer = null
           if (!this.stopping && !this.child) {
             void this.start(this.lastProxy).catch(() => {})
           }
         }, 1200)
+        this.restartTimer.unref?.()
       }
     })
 
@@ -260,6 +276,9 @@ export class BackendHost {
         reject: (err) => {
           clearTimeout(timeout)
           reject(err)
+        },
+        cancel: () => {
+          clearTimeout(timeout)
         },
       })
     })
@@ -334,8 +353,31 @@ export class BackendHost {
     this.sendMessage({ type: 'stop-instance', instanceId })
   }
 
+  terminateForSystemShutdown(): void {
+    this.stopping = true
+    this.clearRestartTimer()
+    this.crashTimestamps = []
+    for (const waiter of this.readyWaiters.splice(0)) {
+      waiter.cancel()
+    }
+    const done = this.shutdownWaiter
+    this.shutdownWaiter = null
+    done?.()
+    const child = this.child
+    this.child = null
+    if (child) {
+      try {
+        child.kill()
+      }
+      catch {
+        // ignore kill failure during OS shutdown
+      }
+    }
+  }
+
   async gracefulShutdown(timeoutMs = 30_000): Promise<void> {
     this.stopping = true
+    this.clearRestartTimer()
     const child = this.child
     if (!child) {
       this.emitState({ phase: 'stopped', port: null })

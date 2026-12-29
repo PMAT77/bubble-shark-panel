@@ -9,12 +9,26 @@ defineOptions({
   name: 'TunnelAssetModal',
 })
 
+export interface TunnelAssetApiAdapter {
+  getStatus: () => Promise<{ data: TunnelAssetStatus }>
+  download: () => Promise<{ data: { message: string, status: TunnelAssetStatus } }>
+  importArchive: (file: File) => Promise<{ data: { message: string, status: TunnelAssetStatus } }>
+}
+
 const props = withDefaults(defineProps<{
   show: boolean
   asset: TunnelAssetStatus | null
   variant?: 'desktop' | 'web'
+  engineName?: string
+  modalTitle?: string
+  archiveAccept?: string
+  apiAdapter?: TunnelAssetApiAdapter
 }>(), {
   variant: 'desktop',
+  engineName: 'EasyTier',
+  modalTitle: undefined,
+  archiveAccept: undefined,
+  apiAdapter: undefined,
 })
 
 const emit = defineEmits<{
@@ -23,10 +37,29 @@ const emit = defineEmits<{
   (e: 'ready', status: TunnelAssetStatus): void
 }>()
 
+import { getDesktopBridge } from '@/utils/desktop-bridge'
+
 const message = useMessage()
 const { auth: hasPermission } = useAppAuth()
+const desktopBridge = getDesktopBridge()
 const isDesktop = computed(() => props.variant === 'desktop')
 const canManage = computed(() => hasPermission('tunnel:manage'))
+const effectiveTitle = computed(() => props.modalTitle || `准备 ${props.engineName} 组网引擎`)
+const effectiveAdapter = computed<TunnelAssetApiAdapter>(() => props.apiAdapter ?? {
+  getStatus: () => apiTunnel.getTunnelAssetStatus(),
+  download: () => apiTunnel.downloadTunnelAsset(),
+  importArchive: (file: File) => apiTunnel.importTunnelAsset(file),
+})
+const effectiveArchiveFormat = computed<'zip' | 'tar.gz'>(() => {
+  if (localAsset.value?.archiveFormat) return localAsset.value.archiveFormat
+  return (props.archiveAccept ?? '').includes('tar.gz') ? 'tar.gz' : 'zip'
+})
+const effectiveAccept = computed(() =>
+  props.archiveAccept ?? (effectiveArchiveFormat.value === 'tar.gz' ? '.tar.gz,.tgz' : '.zip'),
+)
+const isSecurityBlockError = computed(() =>
+  Boolean(localAsset.value?.error && /Defender|安全软件|杀毒|隔离/i.test(localAsset.value.error)),
+)
 
 const localAsset = ref<TunnelAssetStatus | null>(props.asset)
 const startingDownload = ref(false)
@@ -73,7 +106,7 @@ function ensurePolling() {
 async function refreshStatus() {
   if (!hasPermission('tunnel:read')) return
   try {
-    const res = await apiTunnel.getTunnelAssetStatus()
+    const res = await effectiveAdapter.value.getStatus()
     localAsset.value = res.data
     emit('updated', res.data)
     if (res.data.downloading) {
@@ -84,7 +117,7 @@ async function refreshStatus() {
       stopPolling()
       if (watchedDownload.value && res.data.ready) {
         watchedDownload.value = false
-        message.success('EasyTier 引擎已就绪')
+        message.success(`${props.engineName} 引擎已就绪`)
         emit('ready', res.data)
         emit('update:show', false)
       }
@@ -99,7 +132,7 @@ async function handleDownload() {
   if (!canManage.value || startingDownload.value) return
   startingDownload.value = true
   try {
-    const res = await apiTunnel.downloadTunnelAsset()
+    const res = await effectiveAdapter.value.download()
     localAsset.value = res.data.status
     emit('updated', res.data.status)
     watchedDownload.value = true
@@ -114,11 +147,11 @@ async function handleDownload() {
   }
 }
 
-async function importZipFile(file: File | undefined) {
+async function importArchiveFile(file: File | undefined) {
   if (!file || !canManage.value || importing.value) return
   importing.value = true
   try {
-    const res = await apiTunnel.importTunnelAsset(file)
+    const res = await effectiveAdapter.value.importArchive(file)
     localAsset.value = res.data.status
     emit('updated', res.data.status)
     message.success(res.data.message)
@@ -137,14 +170,32 @@ async function importZipFile(file: File | undefined) {
   }
 }
 
+async function handleOpenAssetDir() {
+  const dir = localAsset.value?.assetDir
+  if (!dir) return
+  if (isDesktop.value && desktopBridge?.openPathInExplorer) {
+    try {
+      await desktopBridge.openPathInExplorer(dir)
+      return
+    }
+    catch {
+      // 回退为复制路径
+    }
+  }
+  const { copyTextToClipboard } = await import('@/utils/copyToClipboard')
+  const ok = await copyTextToClipboard(dir)
+  if (ok) message.success('引擎目录路径已复制')
+  else message.error('复制失败，请手动复制')
+}
+
 function onFileChange(event: Event) {
   const input = event.target as HTMLInputElement
-  void importZipFile(input.files?.[0])
+  void importArchiveFile(input.files?.[0])
 }
 
 function onDrop(event: DragEvent) {
   dragOver.value = false
-  void importZipFile(event.dataTransfer?.files?.[0])
+  void importArchiveFile(event.dataTransfer?.files?.[0])
 }
 
 onBeforeUnmount(stopPolling)
@@ -154,14 +205,14 @@ onBeforeUnmount(stopPolling)
   <NModal
     :show="show"
     preset="card"
-    title="准备 EasyTier 组网引擎"
+    :title="effectiveTitle"
     style="width: 480px; max-width: 94vw;"
     @update:show="val => emit('update:show', val)"
   >
     <div class="space-y-4">
       <div class="flex items-center justify-between gap-2 text-xs">
         <span :class="isDesktop ? 'text-[#B5A99D]' : 'text-muted-foreground'">
-          {{ localAsset?.version || 'v2.7.2' }} · {{ localAsset?.platformArch || '-' }}
+          {{ localAsset?.version || '-' }} · {{ localAsset?.platformArch || '-' }}
         </span>
         <NTag v-if="localAsset?.ready" size="small" type="success" :bordered="false">
           SHA-256 已校验
@@ -186,14 +237,22 @@ onBeforeUnmount(stopPolling)
         <NProgress type="line" :percentage="localAsset.progressPercent" color="#E8923A" />
       </div>
 
-      <p v-if="localAsset?.error" class="m-0 text-xs text-rose-400">
-        {{ localAsset.error }}
-      </p>
+      <div v-if="localAsset?.error" class="space-y-1.5 rounded-lg border p-2.5 text-xs" :class="isDesktop ? 'border-rose-500/30 bg-rose-500/8 text-rose-300' : 'border-rose-500/30 bg-rose-500/5 text-rose-600 dark:text-rose-400'">
+        <p class="m-0 leading-relaxed">
+          {{ localAsset.error }}
+        </p>
+        <div v-if="isSecurityBlockError && localAsset.assetDir" class="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <code class="max-w-full truncate font-mono text-[11px] opacity-85">{{ localAsset.assetDir }}</code>
+          <NButton size="tiny" secondary @click="handleOpenAssetDir">
+            {{ isDesktop && desktopBridge?.openPathInExplorer ? '打开白名单目录' : '复制目录路径' }}
+          </NButton>
+        </div>
+      </div>
 
       <input
         ref="fileInputRef"
         type="file"
-        accept=".zip"
+        :accept="effectiveAccept"
         class="hidden"
         @change="onFileChange"
       >
@@ -209,7 +268,7 @@ onBeforeUnmount(stopPolling)
           <FaIcon name="i-lucide:circle-check-big" class="mt-0.5 size-5 shrink-0 text-[#55C77A]" />
           <div class="space-y-1">
             <div class="text-sm font-semibold" :class="isDesktop ? 'text-[#E8F5EC]' : 'text-foreground'">
-              EasyTier {{ localAsset.version }} 已就绪
+              {{ engineName }} {{ localAsset.version }} 已就绪
             </div>
             <div class="text-xs" :class="isDesktop ? 'text-[#9FB8A7]' : 'text-muted-foreground'">
               已通过 SHA-256 校验，可直接开启联机
@@ -259,7 +318,10 @@ onBeforeUnmount(stopPolling)
       >
         <FaIcon name="i-lucide:package-check" class="mx-auto mb-2 size-6 opacity-75" />
         <div class="text-xs font-medium">
-          拖拽官方 EasyTier .zip 离线包到此处
+          拖拽官方 {{ engineName }} {{ effectiveArchiveFormat === 'tar.gz' ? '.tar.gz' : '.zip' }} 离线包到此处
+        </div>
+        <div v-if="localAsset?.archiveFileName" class="mt-1 font-mono text-[11px] opacity-55">
+          {{ localAsset.archiveFileName }}
         </div>
         <div class="mt-1 text-[11px] opacity-65">
           自动执行压缩包与核心可执行文件 SHA-256 强校验

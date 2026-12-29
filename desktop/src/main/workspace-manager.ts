@@ -84,6 +84,8 @@ export interface WorkspaceManagerCallbacks {
   onMinimizeToTray: () => void
   onShellReloaded?: () => void
   onWindowResumed?: (hiddenDurationMs: number) => void
+  onQuerySessionEnd?: (event: Electron.WindowSessionEndEvent) => void
+  onSessionEnd?: (event: Electron.WindowSessionEndEvent) => void
 }
 
 function getCertFingerprint(cert: Electron.Certificate): string {
@@ -100,6 +102,7 @@ export class WorkspaceManager {
   private localPort: number | null = null
   private overlayOpen = false
   private forceCloseRequested = false
+  private systemShuttingDown = false
   private saveBoundsTimer: NodeJS.Timeout | null = null
   private refreshTimers = new Set<NodeJS.Timeout>()
   private gpuBounceTimer: NodeJS.Timeout | null = null
@@ -220,7 +223,7 @@ export class WorkspaceManager {
 
     win.on('close', (event) => {
       flushSaveBounds()
-      if (this.forceCloseRequested) {
+      if (this.isClosingOrShuttingDown()) {
         return
       }
       if (this.configStore.get().minimizeToTray) {
@@ -228,6 +231,16 @@ export class WorkspaceManager {
         win.hide()
         this.callbacks.onMinimizeToTray()
       }
+    })
+
+    win.on('query-session-end', (event) => {
+      flushSaveBounds()
+      this.callbacks.onQuerySessionEnd?.(event)
+    })
+
+    win.on('session-end', (event) => {
+      flushSaveBounds()
+      this.callbacks.onSessionEnd?.(event)
     })
 
     win.on('closed', () => {
@@ -243,6 +256,8 @@ export class WorkspaceManager {
       this.scheduleVisualRefresh('ready-to-show', { forceRelayout: false })
     })
 
+    this.bindWillPreventUnloadGuard(win.webContents)
+
     win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
       if (!isMainFrame || errorCode === -3) return
       console.error(`[desktop] Shell 页面加载失败 (code=${errorCode}, url=${validatedURL}): ${errorDescription}`)
@@ -252,7 +267,7 @@ export class WorkspaceManager {
     })
 
     win.webContents.on('render-process-gone', (_event, details) => {
-      if (details.reason === 'clean-exit') return
+      if (this.isClosingOrShuttingDown() || details.reason === 'clean-exit') return
       if (!this.canAutoRecoverRenderer('shell')) {
         console.error(`[desktop] Shell 渲染进程连续崩溃超限，已停止自动重载 (reason=${details.reason}, exitCode=${details.exitCode})`)
         return
@@ -290,8 +305,38 @@ export class WorkspaceManager {
     return this.localPort
   }
 
+  private isClosingOrShuttingDown(): boolean {
+    return this.forceCloseRequested || this.systemShuttingDown
+  }
+
+  private bindWillPreventUnloadGuard(webContents: Electron.WebContents): void {
+    webContents.on('will-prevent-unload', (event) => {
+      if (this.isClosingOrShuttingDown()) {
+        event.preventDefault()
+      }
+    })
+  }
+
   markForceClosing(): void {
     this.forceCloseRequested = true
+    this.clearLifecycleTimers()
+    this.cleanupSystemListeners()
+  }
+
+  cancelForceClosing(): void {
+    if (this.systemShuttingDown) {
+      return
+    }
+    this.forceCloseRequested = false
+    if (this.getWindow()) {
+      this.registerSystemListeners()
+    }
+  }
+
+  prepareForSystemShutdown(): void {
+    this.systemShuttingDown = true
+    this.forceCloseRequested = true
+    this.dispose()
   }
 
   showWindow(): void {
@@ -339,6 +384,7 @@ export class WorkspaceManager {
         }
         return { action: 'deny' }
       })
+      this.bindWillPreventUnloadGuard(view.webContents)
       this.attachViewCrashRecovery(view, 'local', () => {
         if (this.localPort === null) {
           return null
@@ -441,6 +487,7 @@ export class WorkspaceManager {
       }
       return { action: 'deny' }
     })
+    this.bindWillPreventUnloadGuard(view.webContents)
     this.attachViewCrashRecovery(view, `remote:${workspace.id}`, () => workspace.url)
 
     this.remoteViews.set(workspace.id, view)
@@ -565,6 +612,9 @@ export class WorkspaceManager {
   }
 
   private handleGpuProcessGone(details: { reason: string, exitCode: number }): void {
+    if (this.isClosingOrShuttingDown()) {
+      return
+    }
     console.warn(`[desktop] GPU 进程异常退出 (reason=${details.reason}, exitCode=${details.exitCode})，将恢复窗口渲染表面`)
     this.surfaceNeedsRecovery = true
     const win = this.getWindow()
@@ -584,6 +634,9 @@ export class WorkspaceManager {
     }
     this.gpuBounceTimer = setTimeout(() => {
       this.gpuBounceTimer = null
+      if (this.isClosingOrShuttingDown()) {
+        return
+      }
       const currentWin = this.getWindow()
       if (!currentWin || !currentWin.isVisible() || currentWin.isMinimized()) {
         return
@@ -705,7 +758,7 @@ export class WorkspaceManager {
     resolveReloadUrl: () => string | null,
   ): void {
     view.webContents.on('render-process-gone', (_event, details) => {
-      if (details.reason === 'clean-exit') return
+      if (this.isClosingOrShuttingDown() || details.reason === 'clean-exit') return
       if (!this.canAutoRecoverRenderer(recoveryKey)) {
         console.error(`[desktop] 视图 ${recoveryKey} 渲染进程连续崩溃超限，已停止自动重载 (reason=${details.reason}, exitCode=${details.exitCode})`)
         return
@@ -779,18 +832,35 @@ export class WorkspaceManager {
     }
   }
 
+  private detachAndCloseView(view: WebContentsView): void {
+    try {
+      if (this.window && !this.window.isDestroyed()) {
+        this.window.contentView.removeChildView(view)
+      }
+    }
+    catch {
+      // ignore detach failure during teardown
+    }
+    if (!view.webContents.isDestroyed()) {
+      try {
+        view.webContents.close({ waitForBeforeUnload: false })
+      }
+      catch {
+        // ignore close failure during teardown
+      }
+    }
+  }
+
   dispose(): void {
     this.clearLifecycleTimers()
     this.cleanupSystemListeners()
     this.rendererCrashTimestamps.clear()
     for (const view of this.remoteViews.values()) {
-      if (!view.webContents.isDestroyed()) {
-        view.webContents.close()
-      }
+      this.detachAndCloseView(view)
     }
     this.remoteViews.clear()
-    if (this.localView && !this.localView.webContents.isDestroyed()) {
-      this.localView.webContents.close()
+    if (this.localView) {
+      this.detachAndCloseView(this.localView)
     }
     this.localView = null
   }

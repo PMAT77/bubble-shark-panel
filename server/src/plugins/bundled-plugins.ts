@@ -31,6 +31,12 @@ export const BUNDLED_PLUGINS: readonly BundledPluginSpec[] = [
     files: ['plugin.json', 'plugin.mjs', 'README.md'],
     officialTrusted: true,
   },
+  {
+    id: 'official-frp',
+    dirName: 'official-frp',
+    files: ['plugin.json', 'plugin.mjs', 'README.md'],
+    officialTrusted: true,
+  },
 ]
 
 /**

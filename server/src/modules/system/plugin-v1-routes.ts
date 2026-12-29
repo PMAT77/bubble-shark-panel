@@ -7,6 +7,7 @@ import {
   pluginImportRequestSchema,
 } from '../../../../shared/contracts/plugin'
 import { readPluginConfigForUi, savePluginConfig } from '../../plugins/config-store'
+import { stopManagedDaemonForPlugin } from '../../infra/managed-daemon/supervisor'
 import type { PluginRuntime } from '../../plugins/host'
 import {
   installPluginPackageAsync,
@@ -156,6 +157,11 @@ export function registerPluginV1Routes(app: FastifyInstance, getRuntime: () => P
       const code = status === 404 ? ErrorCode.PLUGIN_NOT_FOUND : ErrorCode.PLUGIN_PERMISSION_DENIED
       return v1Fail(reply, result.message, code, request, status)
     }
+    if (!parsedBody.data.enabled) {
+      await stopManagedDaemonForPlugin(parsedParams.data.pluginId).catch((error) => {
+        app.log.warn({ error, pluginId: parsedParams.data.pluginId }, '停用插件后停止关联守护进程失败')
+      })
+    }
     try {
       getRuntime()?.sync()
     }
@@ -200,6 +206,9 @@ export function registerPluginV1Routes(app: FastifyInstance, getRuntime: () => P
     const result = await uninstallPluginPackage(parsedParams.data.pluginId, {
       purgeData,
       stopPlugin: async (pluginId) => {
+        await stopManagedDaemonForPlugin(pluginId).catch((error) => {
+          app.log.warn({ error, pluginId }, '卸载插件前停止关联守护进程失败')
+        })
         await getRuntime()?.stopAsync(pluginId)
       },
     })

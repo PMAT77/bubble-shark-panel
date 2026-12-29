@@ -79,8 +79,9 @@ const dstGamePortAdapter: GamePortAdapter = {
       try {
         const registry = readInstanceWorldRegistry('instance-ports', installPath)
         const inspected = inspectClusterWorlds(resolveClusterPaths(installPath).clusterRoot)
-        for (const world of registry.worlds) {
-          if (!world.enabled) continue
+        const enabledWorlds = registry.worlds.filter(world => world.enabled)
+        const isMultiWorld = enabledWorlds.length > 1 || clusterMeta.shardEnabled
+        for (const world of enabledWorlds) {
           const actual = inspected.find(item => item.directory === world.directory)?.settings
           if (!actual) continue
           const isPrimaryWorld = world.role === 'master'
@@ -92,6 +93,9 @@ const dstGamePortAdapter: GamePortAdapter = {
               port: actual.serverPort,
               exposure: isPrimaryWorld ? 'primary' : 'secondary',
               scopeId: world.id,
+              portPurpose: 'game',
+              defaultForward: true,
+              requiresPortParity: isMultiWorld,
             })
           }
           if (actual.steamAuthPort != null) {
@@ -102,6 +106,8 @@ const dstGamePortAdapter: GamePortAdapter = {
               port: actual.steamAuthPort,
               exposure: 'secondary',
               scopeId: world.id,
+              portPurpose: 'steam-auth',
+              defaultForward: false,
             })
           }
           if (actual.steamMasterPort != null) {
@@ -112,6 +118,8 @@ const dstGamePortAdapter: GamePortAdapter = {
               port: actual.steamMasterPort,
               exposure: 'secondary',
               scopeId: world.id,
+              portPurpose: 'steam-master',
+              defaultForward: false,
             })
           }
         }
@@ -124,6 +132,8 @@ const dstGamePortAdapter: GamePortAdapter = {
     if (ports.length === 0 && installPath) {
       try {
         const master = readMasterServerIniFields(installPath, instance.gamePort)
+        const caves = readCavesServerIniFields(installPath)
+        const isMultiWorld = Boolean(caves) || clusterMeta.shardEnabled
         pushPortIfValid(ports, seen, {
           id: 'dst:master:game',
           label: '主世界 · 游戏端口',
@@ -131,6 +141,9 @@ const dstGamePortAdapter: GamePortAdapter = {
           port: master.serverPort,
           exposure: 'primary',
           scopeId: 'master',
+          portPurpose: 'game',
+          defaultForward: true,
+          requiresPortParity: isMultiWorld,
         })
         pushPortIfValid(ports, seen, {
           id: 'dst:master:auth',
@@ -139,6 +152,8 @@ const dstGamePortAdapter: GamePortAdapter = {
           port: master.steamAuthPort,
           exposure: 'secondary',
           scopeId: 'master',
+          portPurpose: 'steam-auth',
+          defaultForward: false,
         })
         pushPortIfValid(ports, seen, {
           id: 'dst:master:master',
@@ -147,8 +162,9 @@ const dstGamePortAdapter: GamePortAdapter = {
           port: master.steamMasterPort,
           exposure: 'secondary',
           scopeId: 'master',
+          portPurpose: 'steam-master',
+          defaultForward: false,
         })
-        const caves = readCavesServerIniFields(installPath)
         if (caves) {
           pushPortIfValid(ports, seen, {
             id: 'dst:caves:game',
@@ -157,6 +173,9 @@ const dstGamePortAdapter: GamePortAdapter = {
             port: caves.serverPort,
             exposure: 'secondary',
             scopeId: 'caves',
+            portPurpose: 'game',
+            defaultForward: true,
+            requiresPortParity: true,
           })
           pushPortIfValid(ports, seen, {
             id: 'dst:caves:auth',
@@ -165,6 +184,8 @@ const dstGamePortAdapter: GamePortAdapter = {
             port: caves.steamAuthPort,
             exposure: 'secondary',
             scopeId: 'caves',
+            portPurpose: 'steam-auth',
+            defaultForward: false,
           })
           pushPortIfValid(ports, seen, {
             id: 'dst:caves:master',
@@ -173,6 +194,8 @@ const dstGamePortAdapter: GamePortAdapter = {
             port: caves.steamMasterPort,
             exposure: 'secondary',
             scopeId: 'caves',
+            portPurpose: 'steam-master',
+            defaultForward: false,
           })
         }
       }
@@ -189,6 +212,9 @@ const dstGamePortAdapter: GamePortAdapter = {
         port: instance.gamePort,
         exposure: 'primary',
         scopeId: 'master',
+        portPurpose: 'game',
+        defaultForward: true,
+        requiresPortParity: clusterMeta.shardEnabled,
       })
     }
 
@@ -200,6 +226,8 @@ const dstGamePortAdapter: GamePortAdapter = {
         port: clusterMeta.masterPort,
         exposure: 'internal',
         scopeId: 'master',
+        portPurpose: 'interconnect',
+        defaultForward: false,
       })
     }
 
@@ -236,6 +264,8 @@ const genericGamePortAdapter: GamePortAdapter = {
         protocol: 'udp',
         port: instance.gamePort,
         exposure: 'primary',
+        portPurpose: 'game',
+        defaultForward: true,
       })
     }
     if (instance.queryPort != null) {
@@ -245,6 +275,8 @@ const genericGamePortAdapter: GamePortAdapter = {
         protocol: 'udp',
         port: instance.queryPort,
         exposure: 'secondary',
+        portPurpose: 'query',
+        defaultForward: true,
       })
     }
     if (instance.rconPort != null) {
@@ -254,6 +286,8 @@ const genericGamePortAdapter: GamePortAdapter = {
         protocol: 'tcp',
         port: instance.rconPort,
         exposure: 'internal',
+        portPurpose: 'rcon',
+        defaultForward: false,
       })
     }
     return ports

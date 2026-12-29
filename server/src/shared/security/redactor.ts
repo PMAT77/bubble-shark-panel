@@ -14,10 +14,12 @@ const BEARER_RE = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi
 const SK_KEY_RE = /\b(?:sk|rk|pk)-[A-Za-z0-9_-]{12,}\b/g
 const AI_KEY_RE = /\bAIza[A-Za-z0-9_-]{20,}\b/g
 const BSP_PAT_RE = /\bbsp_pat_[A-Za-z0-9_-]{12,}\b/g
+const QUOTED_KV_SECRET_RE = /\b(token|password|passwd|secret|api[_-]?key|webServer\.password|auth\.token)\s*([=:])\s*(['"])([^'"\r\n]+)\3/gi
 const KV_SECRET_RE = /\b(token|password|passwd|secret|api[_-]?key)\s*([=:])\s*([^\s&'",;]+)/gi
 const NETWORK_SECRET_CLI_RE = /(--network-secret(?:=|\s+))([^\s'"`]+)/gi
 const NETWORK_SECRET_TOML_RE = /(\bnetwork_secret\s*=\s*['"]?)([^'"\r\n]+)(['"]?)/gi
 const AUTH_TOKEN_TOML_RE = /(\bauth\.token\s*=\s*['"]?)([^'"\r\n]+)(['"]?)/gi
+const WEBSERVER_PASS_TOML_RE = /(\bwebServer\.password\s*=\s*['"]?)([^'"\r\n]+)(['"]?)/gi
 const BSP_INVITE_CODE_RE = /\bBSP1-[A-Za-z0-9_-]{12,}(?:-[0-9A-Fa-f]{2})?\b/g
 const EASYTIER_URI_RE = /\beasytier:\/\/[^\s'"`]+/gi
 const URL_CREDENTIAL_RE = /(\/\/)[^/\s:@]+:[^/\s@]+@/g
@@ -108,6 +110,11 @@ export function redactSensitiveText(input: string, options: RedactOptions = {}):
     stats.secrets += 1
     return `${prefix}[凭据已隐藏]${suffix}`
   })
+  text = text.replace(WEBSERVER_PASS_TOML_RE, (full, prefix: string, val: string, suffix: string) => {
+    if (val === '[凭据已隐藏]') return full
+    stats.secrets += 1
+    return `${prefix}[凭据已隐藏]${suffix}`
+  })
   text = text.replace(BSP_INVITE_CODE_RE, () => {
     stats.secrets += 1
     return '[邀请码已隐藏]'
@@ -115,6 +122,11 @@ export function redactSensitiveText(input: string, options: RedactOptions = {}):
   text = text.replace(EASYTIER_URI_RE, () => {
     stats.secrets += 1
     return '[联机地址已隐藏]'
+  })
+  text = text.replace(QUOTED_KV_SECRET_RE, (full, key: string, sep: string, quote: string, val: string) => {
+    if (val === '[凭据已隐藏]' || val === '[已隐去]' || val === '[密钥已隐藏]' || val === '[令牌已隐藏]') return full
+    stats.secrets += 1
+    return `${key}${sep}${quote}[凭据已隐藏]${quote}`
   })
   text = text.replace(KV_SECRET_RE, (full, key: string, sep: string, val: string) => {
     if (val === '[凭据已隐藏]' || val === '[已隐去]' || val === '[密钥已隐藏]' || val === '[令牌已隐藏]') return full

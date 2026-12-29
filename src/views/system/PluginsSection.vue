@@ -8,6 +8,7 @@ import apiPlugin from '@/api/modules/plugin'
 import apiSystem from '@/api/modules/system'
 import { copyTextToClipboard } from '@/utils/copyToClipboard'
 import { getDesktopBridge } from '@/utils/desktop-bridge'
+import FrpWorkbench from '@/components/tunnel/FrpWorkbench.vue'
 import TunnelWorkbench from '@/components/tunnel/TunnelWorkbench.vue'
 import { DESKTOP_PATHS } from '@/views/desktop/desktop-routes'
 import { AUDIT_OUTCOME_META, formatAuditParams, formatAuditTime } from './auditDisplay'
@@ -39,12 +40,15 @@ const canOpenPluginsDir = computed(() => isDesktop.value && Boolean(desktopBridg
 const { auth: hasPermission } = useAppAuth()
 const router = useRouter()
 const tunnelModalVisible = ref(false)
+const activeTunnelSlot = ref<'tunnel' | 'tunnel-frp'>('tunnel')
 
-function openTunnelPanel() {
+function openTunnelPanel(uiSlot: 'tunnel' | 'tunnel-frp' = 'tunnel') {
+  const tab = uiSlot === 'tunnel-frp' ? 'frp' : 'easytier'
   if (isDesktop.value) {
-    void router.push(DESKTOP_PATHS.tunnel)
+    void router.push({ path: DESKTOP_PATHS.tunnel, query: { tab } })
     return
   }
+  activeTunnelSlot.value = uiSlot
   tunnelModalVisible.value = true
 }
 
@@ -516,12 +520,12 @@ onMounted(loadPlugins)
                     详情
                   </NButton>
                   <NButton
-                    v-if="entry.item.enabled && entry.item.uiSlot === 'tunnel' && hasPermission('tunnel:read')"
+                    v-if="entry.item.enabled && (entry.item.uiSlot === 'tunnel' || entry.item.uiSlot === 'tunnel-frp') && hasPermission('tunnel:read')"
                     size="tiny"
                     type="primary"
-                    @click="openTunnelPanel"
+                    @click="openTunnelPanel(entry.item.uiSlot)"
                   >
-                    联机面板
+                    {{ entry.item.uiSlot === 'tunnel-frp' ? '穿透面板' : '联机面板' }}
                   </NButton>
                   <NButton v-if="hasConfigOrActions(entry.item)" size="tiny" secondary @click="openConfig(entry.item)">
                     配置
@@ -870,8 +874,14 @@ onMounted(loadPlugins)
       :plugin-name="logsItem?.name"
     />
 
-    <NModal v-model:show="tunnelModalVisible" preset="card" title="异地组网（EasyTier）" style="width: 920px; max-width: 95vw;">
-      <TunnelWorkbench variant="web" />
+    <NModal
+      v-model:show="tunnelModalVisible"
+      preset="card"
+      :title="activeTunnelSlot === 'tunnel-frp' ? '内网穿透（FRP）' : '异地组网（EasyTier）'"
+      style="width: 960px; max-width: 95vw;"
+    >
+      <FrpWorkbench v-if="activeTunnelSlot === 'tunnel-frp'" variant="web" />
+      <TunnelWorkbench v-else variant="web" />
     </NModal>
   </div>
 </template>

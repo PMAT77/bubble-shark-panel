@@ -21,6 +21,10 @@ export const AUDIT_SENSITIVE_KEY_PATTERNS = [
   'invitecode',
   'sharecode',
   'passphrase',
+  'rawtoml',
+  'toml',
+  'authtoken',
+  'metadatas',
 ]
 
 /** 单个值的最长长度：审计是为了追责，不是为了留档原始请求体 */

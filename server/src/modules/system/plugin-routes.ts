@@ -18,6 +18,7 @@ import type { OperationAuditResult } from '../../../../shared/contracts/audit'
 import { operationAuditQuerySchema } from '../../../../shared/contracts/audit'
 import { businessError, success } from '../../shared/http/response'
 import { scanPlugins, setPluginEnabled } from '../../plugins/registry'
+import { stopManagedDaemonForPlugin } from '../../infra/managed-daemon/supervisor'
 import { mergePluginStore } from '../../plugins/store-merge'
 import {
   installPluginPackage,
@@ -93,6 +94,11 @@ export function registerPluginRoutes(app: FastifyInstance, getRuntime: () => Plu
      * 同步是幂等的，失败也不会抛——插件起不来不该让「停用」这个动作失败，
      * 否则管理员会遇到"想停停不掉"。
      */
+    if (!body.enabled) {
+      await stopManagedDaemonForPlugin(body.pluginId).catch((error) => {
+        app.log.warn({ error, pluginId: body.pluginId }, '停用插件后停止关联守护进程失败')
+      })
+    }
     try {
       getRuntime()?.sync()
     }

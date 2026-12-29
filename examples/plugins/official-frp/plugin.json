@@ -1,0 +1,23 @@
+{
+  "id": "official-frp",
+  "name": "内网穿透（FRP）",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "kind": "community",
+  "entry": "plugin.mjs",
+  "author": "BubbleSharkPanel",
+  "description": "基于标准开源 fatedier/frp，配合自建 BGP 或标准兼容服务端实现朋友零门槛公网直连。",
+  "uiSlot": "tunnel-frp",
+  "capabilities": [
+    "daemon:managed-binary",
+    "instances:read",
+    "instances:endpoints",
+    "host:firewall-status",
+    "http:route",
+    "storage:kv"
+  ],
+  "extApi": {
+    "enabled": true,
+    "description": "提供 FRP 连接配置、实例隧道映射、连接体检、自建 BGP 部署向导与标准 frpc.toml 白名单提取"
+  }
+}

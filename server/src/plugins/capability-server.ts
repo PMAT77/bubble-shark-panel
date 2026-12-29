@@ -18,9 +18,10 @@ import {
   sendSafeAnnouncement,
 } from '../domain/panel-capabilities'
 import {
-  type EasyTierCliSubcommand,
   getManagedDaemonStatus,
-  queryEasyTierCli,
+  OFFICIAL_PLUGIN_DAEMON_PROFILE,
+  queryManagedDaemon,
+  reloadManagedDaemon,
   startManagedDaemon,
   stopManagedDaemon,
 } from '../infra/managed-daemon/supervisor'
@@ -622,14 +623,17 @@ export async function startCapabilityServer(
 
   app.post('/capabilities/kv/set', async request => withAudit({
     providedToken: tokenOf(request),
-    body: (request.body ?? {}) as CapabilityRequest & { key?: string, value?: unknown },
-    auditParams: { key: (request.body as { key?: unknown } | undefined)?.key ?? '' },
+    body: (request.body ?? {}) as CapabilityRequest & { key?: string, value?: unknown, encrypt?: boolean },
+    auditParams: {
+      key: (request.body as { key?: unknown } | undefined)?.key ?? '',
+      encrypted: Boolean((request.body as { encrypt?: unknown } | undefined)?.encrypt),
+    },
     capability: 'storage:kv',
     action: 'kv:set',
     exec: (authenticatedPluginId) => {
-      const body = (request.body ?? {}) as CapabilityRequest & { key?: string, value?: unknown }
+      const body = (request.body ?? {}) as CapabilityRequest & { key?: string, value?: unknown, encrypt?: boolean }
       const key = typeof body.key === 'string' ? body.key.trim() : ''
-      const res = pluginKvSet(authenticatedPluginId, key, body.value)
+      const res = pluginKvSet(authenticatedPluginId, key, body.value, { encrypt: Boolean(body.encrypt) })
       return res.ok ? { ok: true, data: { key, saved: true } } : capabilityError(res.message)
     },
   }))
@@ -1075,6 +1079,72 @@ export async function startCapabilityServer(
     },
   }))
 
+  let capabilityListenPort = 0
+
+  async function collectManagedGameForwardablePorts(): Promise<{
+    allowedPorts: Set<string>
+    blockedPorts: Set<number>
+  }> {
+    const serverCfg = loadServerConfig()
+    const blockedPorts = new Set<number>([22, 3389])
+    if (serverCfg.port > 0) blockedPorts.add(serverCfg.port)
+    const publishedPort = Number.parseInt(process.env.BSP_PANEL_PUBLISHED_PORT ?? '', 10)
+    if (Number.isInteger(publishedPort) && publishedPort > 0 && publishedPort <= 65535) {
+      blockedPorts.add(publishedPort)
+    }
+    if (capabilityListenPort > 0) blockedPorts.add(capabilityListenPort)
+
+    const allowedPorts = new Set<string>()
+    const rows = await listGameInstances()
+    for (const inst of rows) {
+      const endpoints = resolveInstanceEndpoints({
+        id: inst.id,
+        gameCode: inst.gameCode,
+        installPath: (inst as { installPath?: string | null }).installPath ?? null,
+        gamePort: inst.gamePort ?? null,
+        queryPort: inst.queryPort ?? null,
+        rconPort: (inst as { rconPort?: number | null }).rconPort ?? null,
+      })
+      for (const ep of endpoints) {
+        if (ep.exposure === 'internal') continue
+        if (blockedPorts.has(ep.port)) continue
+        allowedPorts.add(`${ep.protocol}:${ep.port}`)
+      }
+    }
+    return { allowedPorts, blockedPorts }
+  }
+
+  function assertDaemonAccess(authenticatedPluginId: string, profileId: string): string | null {
+    if (!context.isOfficialTrusted?.(authenticatedPluginId)) {
+      return '仅官方受信任插件可调用受控原生守护进程'
+    }
+    const boundProfile = OFFICIAL_PLUGIN_DAEMON_PROFILE[authenticatedPluginId]
+    if (!boundProfile || boundProfile !== profileId) {
+      return `插件 ${authenticatedPluginId} 无权操作受控守护进程 ${profileId}`
+    }
+    return null
+  }
+
+  function buildDaemonAuditParams(profileId: string, cfg: Record<string, unknown>): Record<string, unknown> {
+    if (profileId === 'frpc') {
+      return {
+        profileId,
+        serverAddr: typeof cfg.serverAddr === 'string' ? cfg.serverAddr : '',
+        serverPort: typeof cfg.serverPort === 'number' ? cfg.serverPort : 7000,
+        protocol: typeof cfg.protocol === 'string' ? cfg.protocol : 'tcp',
+        tlsEnable: cfg.tlsEnable !== false,
+        proxyCount: Array.isArray(cfg.proxies) ? cfg.proxies.length : 0,
+      }
+    }
+    return {
+      profileId,
+      mode: cfg.noTun === false ? 'tun' : 'no-tun',
+      latencyFirst: Boolean(cfg.latencyFirst),
+      disableP2p: Boolean(cfg.disableP2p),
+      peerCount: Array.isArray(cfg.peers) ? cfg.peers.length : 0,
+    }
+  }
+
   app.post('/capabilities/daemon/status', async (request) => {
     const body = (request.body ?? {}) as CapabilityRequest & { profileId?: string }
     const profileId = typeof body.profileId === 'string' && body.profileId.trim() ? body.profileId.trim() : 'easytier'
@@ -1085,9 +1155,8 @@ export async function startCapabilityServer(
       capability: 'daemon:managed-binary',
       action: 'daemon:status',
       exec: async (authenticatedPluginId) => {
-        if (!context.isOfficialTrusted?.(authenticatedPluginId)) {
-          return capabilityError('仅官方受信任插件可调用受控原生守护进程', 'denied')
-        }
+        const deny = assertDaemonAccess(authenticatedPluginId, profileId)
+        if (deny) return capabilityError(deny, 'denied')
         return { ok: true, data: await getManagedDaemonStatus(profileId) }
       },
     })
@@ -1100,21 +1169,40 @@ export async function startCapabilityServer(
     return withAudit({
       providedToken: tokenOf(request),
       body,
-      auditParams: {
-        profileId,
-        mode: cfg.noTun === false ? 'tun' : 'no-tun',
-        latencyFirst: Boolean(cfg.latencyFirst),
-        disableP2p: Boolean(cfg.disableP2p),
-        peerCount: Array.isArray(cfg.peers) ? cfg.peers.length : 0,
-      },
+      auditParams: buildDaemonAuditParams(profileId, cfg),
       capability: 'daemon:managed-binary',
       action: 'daemon:start',
       exec: async (authenticatedPluginId) => {
-        if (!context.isOfficialTrusted?.(authenticatedPluginId)) {
-          return capabilityError('仅官方受信任插件可调用受控原生守护进程', 'denied')
-        }
-        const started = await startManagedDaemon(profileId, cfg)
+        const deny = assertDaemonAccess(authenticatedPluginId, profileId)
+        if (deny) return capabilityError(deny, 'denied')
+        const startOpts = profileId === 'frpc' ? await collectManagedGameForwardablePorts() : undefined
+        const started = await startManagedDaemon(profileId, cfg, startOpts)
         return started.ok ? { ok: true, data: started.status } : capabilityError(started.message)
+      },
+    })
+  })
+
+  app.post('/capabilities/daemon/reload', async (request) => {
+    const body = (request.body ?? {}) as CapabilityRequest & { profileId?: string, config?: Record<string, unknown> }
+    const profileId = typeof body.profileId === 'string' && body.profileId.trim() ? body.profileId.trim() : 'frpc'
+    const cfg = (body.config && typeof body.config === 'object') ? body.config : {}
+    return withAudit({
+      providedToken: tokenOf(request),
+      body,
+      auditParams: buildDaemonAuditParams(profileId, cfg),
+      capability: 'daemon:managed-binary',
+      action: 'daemon:reload',
+      exec: async (authenticatedPluginId) => {
+        const deny = assertDaemonAccess(authenticatedPluginId, profileId)
+        if (deny) return capabilityError(deny, 'denied')
+        const reloadOpts = profileId === 'frpc' ? await collectManagedGameForwardablePorts() : undefined
+        const reloaded = await reloadManagedDaemon(profileId, cfg, reloadOpts)
+        if (!reloaded.ok) {
+          return reloaded.requiresRestart
+            ? { ok: false, error: reloaded.message, data: { requiresRestart: true } }
+            : capabilityError(reloaded.message)
+        }
+        return { ok: true, data: reloaded.status }
       },
     })
   })
@@ -1129,9 +1217,8 @@ export async function startCapabilityServer(
       capability: 'daemon:managed-binary',
       action: 'daemon:stop',
       exec: async (authenticatedPluginId) => {
-        if (!context.isOfficialTrusted?.(authenticatedPluginId)) {
-          return capabilityError('仅官方受信任插件可调用受控原生守护进程', 'denied')
-        }
+        const deny = assertDaemonAccess(authenticatedPluginId, profileId)
+        if (deny) return capabilityError(deny, 'denied')
         const stopped = await stopManagedDaemon(profileId)
         return { ok: true, data: stopped.status }
       },
@@ -1149,10 +1236,9 @@ export async function startCapabilityServer(
       capability: 'daemon:managed-binary',
       action: 'daemon:query',
       exec: async (authenticatedPluginId) => {
-        if (!context.isOfficialTrusted?.(authenticatedPluginId)) {
-          return capabilityError('仅官方受信任插件可调用受控原生守护进程', 'denied')
-        }
-        const queried = await queryEasyTierCli(profileId, subcommand as EasyTierCliSubcommand)
+        const deny = assertDaemonAccess(authenticatedPluginId, profileId)
+        if (deny) return capabilityError(deny, 'denied')
+        const queried = await queryManagedDaemon(profileId, subcommand)
         return queried.ok ? { ok: true, data: queried.data } : capabilityError(queried.message)
       },
     })
@@ -1167,6 +1253,7 @@ export async function startCapabilityServer(
     await app.close()
     throw new Error('插件能力服务启动失败：拿不到监听端口')
   }
+  capabilityListenPort = address.port
   app.log.info({ port: address.port }, '插件能力服务已就绪')
 
   return {

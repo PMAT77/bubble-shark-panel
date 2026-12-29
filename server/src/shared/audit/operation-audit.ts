@@ -59,6 +59,8 @@ const READ_ONLY_POST_PATHS = new Set([
   '/app/ai/diagnose/local',
   '/app/ai/chat/stream',
   '/app/ai/providers/models',
+  '/api/v1/frp/parse-toml',
+  '/api/v1/frp/frps-wizard',
   '/mcp',
 ])
 /** 登录类接口请求时尚无 token，成功响应体里的 data.account 来自服务端校验结果，可用于回填操作者 */

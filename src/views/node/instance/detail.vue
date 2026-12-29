@@ -8,6 +8,7 @@ import apiMod from '@/api/modules/mod'
 import apiTunnel from '@/api/modules/tunnel'
 import apiWorld, { type InstanceWorldOverview } from '@/api/modules/world-config'
 import type { TunnelSharePayload } from '../../../../shared/contracts/tunnel'
+import FrpWorkbench from '@/components/tunnel/FrpWorkbench.vue'
 import InstanceTunnelCard from '@/components/tunnel/InstanceTunnelCard.vue'
 import CrashRecoveryCard from '@/components/instance/CrashRecoveryCard.vue'
 import TunnelShareModal from '@/components/tunnel/TunnelShareModal.vue'
@@ -132,15 +133,17 @@ let pageActive = true
 const isDesktopEmbedded = computed(() => isDesktopRouteName(route.name))
 const isDetailRouteActive = computed(() => isInstanceDetailRouteName(route.name))
 const tunnelWorkbenchVisible = ref(false)
+const activeTunnelChannel = ref<'easytier' | 'frp'>('easytier')
 const tunnelShareVisible = ref(false)
 const tunnelShareLoading = ref(false)
 const tunnelSharePayload = ref<TunnelSharePayload | null>(null)
 
-function handleOpenTunnelWorkbench() {
+function handleOpenTunnelWorkbench(channel: 'easytier' | 'frp' = 'easytier') {
   if (isDesktopEmbedded.value) {
-    void router.push(DESKTOP_PATHS.tunnel)
+    void router.push({ path: DESKTOP_PATHS.tunnel, query: { tab: channel } })
     return
   }
+  activeTunnelChannel.value = channel
   tunnelWorkbenchVisible.value = true
 }
 
@@ -697,8 +700,14 @@ onBeforeUnmount(() => {
       </NTabs>
     </div>
 
-    <NModal v-model:show="tunnelWorkbenchVisible" preset="card" title="异地组网" style="width: 920px; max-width: 95vw;">
-      <TunnelWorkbench variant="web" />
+    <NModal
+      v-model:show="tunnelWorkbenchVisible"
+      preset="card"
+      :title="activeTunnelChannel === 'frp' ? '内网穿透（FRP）' : '异地组网（EasyTier）'"
+      style="width: 960px; max-width: 95vw;"
+    >
+      <FrpWorkbench v-if="activeTunnelChannel === 'frp'" variant="web" />
+      <TunnelWorkbench v-else variant="web" />
     </NModal>
 
     <TunnelShareModal

@@ -24,6 +24,7 @@ import { useInstanceModState } from '@/composables/useInstanceModState'
 import { useTaskRowProgress, type TaskRowProgress } from '@/composables/useTaskRowProgress'
 import '@/composables/taskRowProgress.css'
 import ModConfigModal from '@/views/games/dst/mod/components/ModConfigModal.vue'
+import ModAutoUpdateModal from '@/views/games/dst/mod/components/ModAutoUpdateModal.vue'
 import LocalModImportModal from '@/views/games/dst/mod/components/LocalModImportModal.vue'
 import ModAccessStatusPanel from '@/views/games/dst/mod/components/ModAccessStatusPanel.vue'
 import { resolveModDownloadAction, resolveModDownloadItemLabel } from '@/views/games/dst/mod/modDownloadPresentation'
@@ -101,6 +102,7 @@ const batchMutationRunning = computed(() => batchMutation.value !== null)
 const batchUpdating = ref(false)
 const queueActionPending = ref(false)
 const configModalShow = ref(false)
+const autoUpdateModalShow = ref(false)
 const localImportShow = ref(false)
 const blacklistDrawerShow = ref(false)
 const blacklistedInstalledMods = computed(() => installedMods.value.filter(mod => mod.blacklisted))
@@ -613,9 +615,36 @@ function onModConfigSaved(riskTip: string | null) {
   void loadInstalledMods()
 }
 
+async function toggleModPinned(row: ModItemDto) {
+  const action = actionScope.capture()
+  if (!selectedInstanceId.value || row.installStatus !== 'ready' || batchBusyIds.value.has(row.workshopId)) return
+  const nextPinned = !row.pinned
+  try {
+    await apiMod.updateMod(selectedInstanceId.value, row.workshopId, { pinned: nextPinned })
+    if (!action.isCurrent()) return
+    installedMods.value = installedMods.value.map(item => (item.workshopId === row.workshopId ? { ...item, pinned: nextPinned } : item))
+    message.success(nextPinned ? `已钉版锁定「${row.name}」，自动更新将跳过它` : `已解除「${row.name}」的版本钉版`)
+  }
+  catch (error: unknown) {
+    if (!action.isCurrent() || isAuthUnauthorizedError(error)) return
+    message.error(getErrorMessage(error, '切换版本钉版失败，请稍后重试'))
+  }
+}
+
 async function updateInstalledMod(row: ModItemDto) {
   if (batchBusyIds.value.has(row.workshopId)) return
-  await installOrRetryMod({ workshopId: row.workshopId, name: row.name, previewImage: row.previewImage ?? undefined, force: true }, '更新 Mod 失败，请稍后重试')
+  const doUpdate = () => installOrRetryMod({ workshopId: row.workshopId, name: row.name, previewImage: row.previewImage ?? undefined, force: true }, '更新 Mod 失败，请稍后重试')
+  if (row.pinned) {
+    dialog.warning({
+      title: '更新已钉版 Mod',
+      content: `「${row.name}」已开启版本钉版锁定。确定仍要手动下载并覆盖为工坊最新版本吗？`,
+      positiveText: '仍要更新',
+      negativeText: '取消',
+      onPositiveClick: () => { void doUpdate() },
+    })
+    return
+  }
+  await doUpdate()
 }
 
 async function runBatchUpdate(workshopIds: string[], options?: { skippedCount?: number }) {
@@ -654,15 +683,34 @@ async function batchUpdateSelectedMods() {
     message.info('选中的 Mod 没有可更新的版本，先点「检查更新」确认')
     return
   }
+  const pinnedTargets = targets.filter(mod => mod.pinned)
+  if (pinnedTargets.length > 0) {
+    dialog.warning({
+      title: '包含已钉版 Mod',
+      content: `选中项中有 ${pinnedTargets.length} 个已钉版锁定 Mod（${pinnedTargets.map(m => m.name).slice(0, 3).join('、')}${pinnedTargets.length > 3 ? ' 等' : ''}）。确定一并手动更新吗？`,
+      positiveText: '确认更新',
+      negativeText: '取消',
+      onPositiveClick: () => { void runBatchUpdate(targets.map(mod => mod.workshopId), { skippedCount }) },
+    })
+    return
+  }
   await runBatchUpdate(targets.map(mod => mod.workshopId), { skippedCount })
 }
 
 async function updateAllOutdatedMods() {
   if (batchMutationRunning.value) return
-  const targets = updatableMods.value
+  const targets = updatableMods.value.filter(mod => !mod.pinned)
+  const skippedPinned = updatableMods.value.filter(mod => mod.pinned)
   if (targets.length === 0) {
+    if (skippedPinned.length > 0) {
+      message.info(`当前 ${skippedPinned.length} 个有新版本的 Mod 均已钉版锁定，如需更新请单独点「更新」`)
+      return
+    }
     message.info(subscribedSummary.value.outdated > 0 ? '有新版本的 Mod 正在下载中，等下载完成后再更新' : '当前没有需要更新的 Mod')
     return
+  }
+  if (skippedPinned.length > 0) {
+    message.info(`已自动跳过 ${skippedPinned.length} 个钉版锁定 Mod`)
   }
   await runBatchUpdate(targets.map(mod => mod.workshopId))
 }
@@ -1222,6 +1270,8 @@ onBeforeUnmount(() => {
               @configure-mod="openModConfig"
               @open-local-import="localImportShow = true"
               @unsubscribe-mod="row => openUnsubscribeConfirm(row.workshopId, row.name)"
+              @toggle-pin="toggleModPinned"
+              @open-auto-update="autoUpdateModalShow = true"
               @detail="goToModDetail"
               @sort-keydown="onModSortKeydown"
             />
@@ -1280,6 +1330,11 @@ onBeforeUnmount(() => {
         :workshop-id="configTarget?.workshopId ?? ''"
         :mod-name="configTarget?.name ?? ''"
         @saved="onModConfigSaved"
+      />
+      <ModAutoUpdateModal
+        v-model:show="autoUpdateModalShow"
+        :instance-id="selectedInstanceId"
+        @updated="loadInstalledMods()"
       />
       <LocalModImportModal
         :key="'import-' + selectedInstanceId"

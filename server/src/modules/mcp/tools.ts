@@ -27,6 +27,9 @@ import { runLocalRulesDiagnosis } from '../ai/local-rules-engine'
 import { AiReadonlyToolRunner } from '../ai/readonly-tools'
 import { formatModBlacklistError, getBlacklistedWorkshopEntry } from '../mod/mod-blacklist-service'
 import { syncInstanceModFilesFromDb } from '../mod/mod-file-sync-service'
+import { checkInstanceModUpdates } from '../mod/mod-update-service'
+import { runInstanceModAutoUpdate } from '../mod/mod-auto-update-service'
+import { listInstanceMods } from '../../shared/db/index'
 import { executePlayerKick, queryInstanceOnlineRoster } from '../player/index'
 import { DB_BACKUP_INSTANCE_ID } from '../system/db-snapshot-service'
 import type { AuthorizedContext } from '../system/auth'
@@ -118,6 +121,17 @@ const kickPlayerArg = z.object({
   instanceId: z.string().trim().min(1),
   kuId: z.string().trim().min(1).max(128),
   worldId: z.string().trim().min(1).max(64).optional(),
+})
+
+const checkModUpdatesArg = z.object({
+  instanceId: z.string().trim().min(1),
+  force: z.boolean().optional(),
+})
+
+const triggerModUpdateArg = z.object({
+  instanceId: z.string().trim().min(1),
+  workshopIds: z.array(z.string().trim().regex(/^\d{1,16}$/)).max(128).optional(),
+  restartWhenEmpty: z.boolean().optional(),
 })
 
 function hasRequiredPermission(auth: AuthorizedContext, required: string | readonly string[]): boolean {
@@ -721,6 +735,86 @@ const MCP_TOOLS: readonly McpToolDef[] = [
         logger: app.log,
       })
       return res.ok ? formatJsonResult(res) : failResult(res.message)
+    },
+  },
+  {
+    name: 'check_instance_mod_updates',
+    description: '只读检查指定 DST 实例已订阅 Mod 是否有工坊新版本，并返回钉版状态。',
+    profile: 'readonly',
+    isWrite: false,
+    requiredPermission: 'mod:read',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        instanceId: { type: 'string', description: '实例 ID' },
+        force: { type: 'boolean', description: '是否强制忽略缓存向 Steam 重查（默认 false）' },
+      },
+      required: ['instanceId'],
+    },
+    execute: async ({ allowedInstanceIds, args }) => {
+      const parsed = checkModUpdatesArg.safeParse(args ?? {})
+      if (!parsed.success) return failResult('参数无效')
+      if (!assertInstanceAllowed(parsed.data.instanceId, allowedInstanceIds)) {
+        return deniedResult('没有该实例的访问权限')
+      }
+      const instance = await getGameInstanceById(parsed.data.instanceId)
+      if (!instance) return failResult('实例不存在')
+      const installPath = resolveInstanceInstallPath(instance)
+      if (!installPath) return failResult('实例安装目录未就绪')
+      const outcome = await checkInstanceModUpdates({
+        instanceId: instance.id,
+        installPath,
+        force: parsed.data.force === true,
+      })
+      const mods = await listInstanceMods(instance.id)
+      const pinnedById = new Map(mods.map(mod => [mod.workshopId, Boolean(mod.pinned)]))
+      return formatJsonResult({
+        instanceId: outcome.instanceId,
+        checkedAt: outcome.checkedAt,
+        upstreamOk: outcome.upstreamOk,
+        message: outcome.message,
+        summary: outcome.summary,
+        items: outcome.items.map(item => ({
+          ...item,
+          pinned: pinnedById.get(item.workshopId) ?? false,
+        })),
+      }, installPath)
+    },
+  },
+  {
+    name: 'trigger_instance_mod_update',
+    description: '安全触发一次指定 DST 实例的 Mod 检查与下载更新（自动跳过钉版与黑名单，运行中仅在确认无人时重启生效；仅 safe-ops 档位可用）。',
+    profile: 'safe-ops',
+    isWrite: true,
+    requiredPermission: 'mod:install',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        instanceId: { type: 'string', description: '实例 ID' },
+        workshopIds: { type: 'array', items: { type: 'string' }, description: '可选仅更新指定工坊 ID 列表' },
+        restartWhenEmpty: { type: 'boolean', description: '下载完成后无人时是否自动重启生效（默认 true）' },
+      },
+      required: ['instanceId'],
+    },
+    execute: async ({ app, allowedInstanceIds, args }) => {
+      const parsed = triggerModUpdateArg.safeParse(args ?? {})
+      if (!parsed.success) return failResult('参数无效')
+      if (!assertInstanceAllowed(parsed.data.instanceId, allowedInstanceIds)) {
+        return deniedResult('没有该实例的访问权限')
+      }
+      const res = await runInstanceModAutoUpdate(app, parsed.data.instanceId, {
+        trigger: 'mcp',
+        forceCheck: true,
+        workshopIds: parsed.data.workshopIds,
+        restartWhenEmpty: parsed.data.restartWhenEmpty,
+      })
+      return formatJsonResult({
+        outcome: res.outcome,
+        message: res.message,
+        updatedWorkshopIds: res.updatedWorkshopIds,
+        skippedPinnedIds: res.skippedPinnedIds,
+        status: res.state.status,
+      })
     },
   },
 ]

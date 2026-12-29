@@ -76,6 +76,8 @@ export interface ModItemDto {
   /** Steam 评价 0–5 星；无数据时为 null */
   rating: number | null
   enabled: boolean
+  /** 版本钉版锁定：开启后不参与自动更新，手动更新时需二次确认 */
+  pinned?: boolean
   loadOrder: number
   version: string | null
   contentSource?: 'steam' | 'local' | 'migration'
@@ -120,6 +122,7 @@ export interface ModInstallPayload {
 
 export interface ModUpdatePayload {
   enabled?: boolean
+  pinned?: boolean
   name?: string
   version?: string
   dependencyIds?: string[]
@@ -526,6 +529,7 @@ export const modInstallPayloadSchema = z.object({
 
 export const modUpdatePayloadSchema = z.object({
   enabled: z.boolean().optional(),
+  pinned: z.boolean().optional(),
   name: optionalTextSchema,
   version: optionalTextSchema,
   dependencyIds: z.array(workshopIdSchema).max(128).optional(),

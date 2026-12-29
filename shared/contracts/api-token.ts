@@ -28,6 +28,7 @@ export const MCP_SAFE_OPS_SCOPES: readonly PermissionKey[] = [
   'maintenance:write',
   'backup:create',
   'mod:toggle',
+  'mod:install',
   'player:kick',
 ]
 

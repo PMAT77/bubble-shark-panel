@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { ZodType } from 'zod'
 import { instanceResourceConfigSchema, instanceStartupSnapshotSchema } from '../../../../shared/contracts/instance-resources'
 import { crashRecoveryConfigSchema, crashRecoveryStateSchema, type CrashRecoveryConfig, type CrashRecoveryState } from '../../../../shared/contracts/crash-recovery'
+import { modAutoUpdateConfigSchema, modAutoUpdateStateSchema, type ModAutoUpdateConfig, type ModAutoUpdateState } from '../../../../shared/contracts/mod-auto-update'
 import { resolveInstanceUpdateState } from '../../../../shared/instance-update-state'
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import {
@@ -100,6 +101,8 @@ function mapDbGameInstance(row: {
   autoStart: number | null
   crashRecoveryConfig: string | null
   crashRecoveryState: string | null
+  modAutoUpdateConfig: string | null
+  modAutoUpdateState: string | null
   createdAt: string
   updatedAt: string
 }): DbGameInstance {
@@ -131,6 +134,8 @@ function mapDbGameInstance(row: {
     autoStart: Number(row.autoStart ?? 0) === 1,
     crashRecoveryConfig: parseStoredJson(row.crashRecoveryConfig, crashRecoveryConfigSchema),
     crashRecoveryState: parseStoredJson(row.crashRecoveryState, crashRecoveryStateSchema),
+    modAutoUpdateConfig: parseStoredJson(row.modAutoUpdateConfig, modAutoUpdateConfigSchema),
+    modAutoUpdateState: parseStoredJson(row.modAutoUpdateState, modAutoUpdateStateSchema),
     updateState: resolveInstanceUpdateState({ ...row, updateAvailable: Number(row.updateAvailable ?? 0) === 1 }),
   }
 }
@@ -172,6 +177,8 @@ function gameInstanceSelectFields() {
     autoStart: gameInstances.autoStart,
     crashRecoveryConfig: gameInstances.crashRecoveryConfig,
     crashRecoveryState: gameInstances.crashRecoveryState,
+    modAutoUpdateConfig: gameInstances.modAutoUpdateConfig,
+    modAutoUpdateState: gameInstances.modAutoUpdateState,
     createdAt: gameInstances.createdAt,
     updatedAt: gameInstances.updatedAt,
   }
@@ -263,6 +270,7 @@ function mapDbInstanceMod(row: {
   name: string
   previewImage: string | null
   enabled: number
+  pinned: number
   loadOrder: number
   version: string | null
   contentSource: string
@@ -285,6 +293,7 @@ function mapDbInstanceMod(row: {
   return {
     ...row,
     enabled: Number(row.enabled) === 1,
+    pinned: Number(row.pinned ?? 0) === 1,
     loadOrder: Number(row.loadOrder),
     installStatus,
     contentSource: row.contentSource === 'local' || row.contentSource === 'migration' ? row.contentSource : 'steam',
@@ -310,6 +319,7 @@ export async function listInstanceMods(instanceId: string): Promise<DbInstanceMo
       name: instanceMods.name,
       previewImage: instanceMods.previewImage,
       enabled: instanceMods.enabled,
+      pinned: instanceMods.pinned,
       loadOrder: instanceMods.loadOrder,
       version: instanceMods.version,
       contentSource: instanceMods.contentSource,
@@ -342,6 +352,7 @@ export async function getInstanceModByWorkshopId(instanceId: string, workshopId:
       name: instanceMods.name,
       previewImage: instanceMods.previewImage,
       enabled: instanceMods.enabled,
+      pinned: instanceMods.pinned,
       loadOrder: instanceMods.loadOrder,
       version: instanceMods.version,
       contentSource: instanceMods.contentSource,
@@ -374,6 +385,7 @@ export async function upsertInstanceMod(input: {
   name: string
   previewImage?: string | null
   enabled: boolean
+  pinned?: boolean
   loadOrder: number
   version?: string | null
   contentSource?: 'steam' | 'local' | 'migration'
@@ -430,6 +442,7 @@ export async function upsertInstanceMod(input: {
       name: input.name,
       previewImage: previewImage ?? null,
       enabled: input.enabled ? 1 : 0,
+      ...(typeof input.pinned === 'boolean' ? { pinned: input.pinned ? 1 : 0 } : {}),
       loadOrder: Math.max(0, Math.trunc(input.loadOrder)),
       version: input.version?.trim() || null,
       ...(input.contentSource ? { contentSource: input.contentSource } : {}),
@@ -452,6 +465,7 @@ export async function upsertInstanceMod(input: {
         name: input.name,
         ...(typeof previewImage !== 'undefined' ? { previewImage } : {}),
         enabled: input.enabled ? 1 : 0,
+        ...(typeof input.pinned === 'boolean' ? { pinned: input.pinned ? 1 : 0 } : {}),
         loadOrder: Math.max(0, Math.trunc(input.loadOrder)),
         version: input.version?.trim() || null,
       ...(input.contentSource ? { contentSource: input.contentSource } : {}),
@@ -482,6 +496,7 @@ export async function updateInstanceModByWorkshopId(
     name?: string
     previewImage?: string | null
     enabled?: boolean
+    pinned?: boolean
     loadOrder?: number
     version?: string | null
     contentSource?: 'steam' | 'local' | 'migration'
@@ -502,6 +517,7 @@ export async function updateInstanceModByWorkshopId(
     name?: string
     previewImage?: string | null
     enabled?: number
+    pinned?: number
     loadOrder?: number
     version?: string | null
     contentSource?: 'steam' | 'local' | 'migration'
@@ -527,6 +543,9 @@ export async function updateInstanceModByWorkshopId(
   }
   if (typeof patch.enabled !== 'undefined') {
     payload.enabled = patch.enabled ? 1 : 0
+  }
+  if (typeof patch.pinned !== 'undefined') {
+    payload.pinned = patch.pinned ? 1 : 0
   }
   if (typeof patch.loadOrder !== 'undefined') {
     payload.loadOrder = Math.max(0, Math.trunc(patch.loadOrder))
@@ -655,6 +674,36 @@ export async function updateInstanceCrashRecoveryState(
     .update(gameInstances)
     .set({
       crashRecoveryState: state === null ? null : JSON.stringify(crashRecoveryStateSchema.parse(state)),
+      updatedAt: nowIso(),
+    })
+    .where(eq(gameInstances.id, id))
+  return getGameInstanceById(id)
+}
+
+export async function updateInstanceModAutoUpdateConfig(
+  id: string,
+  config: ModAutoUpdateConfig | null,
+): Promise<DbGameInstance | undefined> {
+  const { drizzleDb } = ensureDb()
+  await drizzleDb
+    .update(gameInstances)
+    .set({
+      modAutoUpdateConfig: config === null ? null : JSON.stringify(modAutoUpdateConfigSchema.parse(config)),
+      updatedAt: nowIso(),
+    })
+    .where(eq(gameInstances.id, id))
+  return getGameInstanceById(id)
+}
+
+export async function updateInstanceModAutoUpdateState(
+  id: string,
+  state: ModAutoUpdateState | null,
+): Promise<DbGameInstance | undefined> {
+  const { drizzleDb } = ensureDb()
+  await drizzleDb
+    .update(gameInstances)
+    .set({
+      modAutoUpdateState: state === null ? null : JSON.stringify(modAutoUpdateStateSchema.parse(state)),
       updatedAt: nowIso(),
     })
     .where(eq(gameInstances.id, id))
@@ -920,7 +969,7 @@ export function replaceInstanceModRecords(instanceId: string, mods: DbInstanceMo
     for (const mod of mods) {
       run(drizzleDb.insert(instanceMods).values({
         ...mod, id: `${instanceId}:${mod.workshopId}`, instanceId,
-        enabled: mod.enabled ? 1 : 0, loadedCopyStale: mod.loadedCopyStale ? 1 : 0,
+        enabled: mod.enabled ? 1 : 0, pinned: mod.pinned ? 1 : 0, loadedCopyStale: mod.loadedCopyStale ? 1 : 0,
         contentSource: mod.contentSource ?? 'steam',
       }))
     }

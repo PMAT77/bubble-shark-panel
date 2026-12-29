@@ -222,6 +222,7 @@ function toDto(
     previewImage: mod.previewImage,
     rating: ratingMap.get(mod.workshopId) ?? null,
     enabled: mod.enabled,
+    pinned: Boolean(mod.pinned),
     loadOrder: mod.loadOrder,
     version: mod.version,
     contentSource: mod.contentSource,

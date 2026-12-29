@@ -69,6 +69,8 @@ const emit = defineEmits<{
   configureMod: [mod: ModItemDto]
   openLocalImport: []
   unsubscribeMod: [mod: ModItemDto]
+  togglePin: [mod: ModItemDto]
+  openAutoUpdate: []
   detail: [workshopId: string]
   sortKeydown: [event: KeyboardEvent, mod: ModItemDto]
 }>()
@@ -150,11 +152,13 @@ function actionsProps(row: ModItemDto) {
     updatable: props.isModUpdatable(row),
     redownloadable: props.canRedownloadMod(row),
     blacklisted: row.blacklisted,
+    pinned: row.pinned,
     onRetry: () => emit('retryMod', row),
     onUpdate: () => emit('updateMod', row),
     onConfigure: () => emit('configureMod', row),
     onImport: () => emit('openLocalImport'),
     onUnsubscribe: () => emit('unsubscribeMod', row),
+    onTogglePin: () => emit('togglePin', row),
     onDetail: () => emit('detail', row.workshopId),
   }
 }
@@ -185,6 +189,7 @@ const columns: DataTableColumns<ModItemDto> = [
       h('div', { class: 'min-w-0 space-y-1' }, [
         h('span', { class: 'block break-words font-medium' }, row.name),
         ...(!isModNameIdentified(row) ? [h(NTag, { size: 'tiny', bordered: false, type: 'warning' }, { default: () => '未识别名称' })] : []),
+        ...(row.pinned ? [h(NTag, { size: 'tiny', bordered: false, type: 'info', title: '已锁定当前版本，自动更新时跳过' }, { default: () => '已钉版' })] : []),
         ...(row.blacklisted ? [h(NTag, { size: 'tiny', bordered: false, type: 'error', title: row.blacklistReason ? `禁用原因：${row.blacklistReason}` : '全局黑名单已禁用' }, { default: () => row.blacklistReason ? `全局禁用：${row.blacklistReason}` : '全局禁用' })] : []),
         h('span', { class: 'block text-xs text-muted-foreground font-mono' }, `ID ${row.workshopId}`),
         ...(row.rating != null ? [renderModRating(row.rating)] : []),
@@ -202,6 +207,9 @@ const columns: DataTableColumns<ModItemDto> = [
     <div class="flex flex-wrap items-center gap-2">
       <NButton size="small" :loading="checkingUpdates" :disabled="!hasSelectedInstance || installedMods.length === 0 || batchLocked" @click="emit('checkUpdates')">
         检查更新
+      </NButton>
+      <NButton v-if="hasSelectedInstance" size="small" secondary :disabled="batchLocked" @click="emit('openAutoUpdate')">
+        自动更新设置
       </NButton>
       <NButton
         v-if="hasPermission('mod:install') && updatableCount > 0"
@@ -364,6 +372,7 @@ const columns: DataTableColumns<ModItemDto> = [
             <div class="min-w-0 flex-1">
               <h2 class="break-words text-sm font-medium">{{ mod.name }}</h2>
               <NTag v-if="!isModNameIdentified(mod)" size="tiny" :bordered="false" type="warning">未识别名称</NTag>
+              <NTag v-if="mod.pinned" size="tiny" :bordered="false" type="info">已钉版</NTag>
               <NTag v-if="mod.blacklisted" size="tiny" :bordered="false" type="error" :title="mod.blacklistReason || '全局黑名单已禁用'">
                 {{ mod.blacklistReason ? `全局禁用：${mod.blacklistReason}` : '全局禁用' }}
               </NTag>

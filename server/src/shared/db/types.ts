@@ -1,6 +1,7 @@
 import type { NotifyChannelType } from '../../../../shared/contracts/notify'
 import type { InstanceResourceConfig, InstanceStartupSnapshot } from '../../../../shared/contracts/instance-resources'
 import type { CrashRecoveryConfig, CrashRecoveryState } from '../../../../shared/contracts/crash-recovery'
+import type { ModAutoUpdateConfig, ModAutoUpdateState } from '../../../../shared/contracts/mod-auto-update'
 
 export interface SessionTokenBundle {
   accessToken: string
@@ -145,6 +146,8 @@ export interface DbGameInstance {
   autoStart: boolean
   crashRecoveryConfig?: CrashRecoveryConfig | null
   crashRecoveryState?: CrashRecoveryState | null
+  modAutoUpdateConfig?: ModAutoUpdateConfig | null
+  modAutoUpdateState?: ModAutoUpdateState | null
   createdAt: string
   updatedAt: string
 }
@@ -207,6 +210,8 @@ export interface UpdateGameInstanceRuntimeInput {
   updateCheckedAt?: string | null
   crashRecoveryConfig?: CrashRecoveryConfig | null
   crashRecoveryState?: CrashRecoveryState | null
+  modAutoUpdateConfig?: ModAutoUpdateConfig | null
+  modAutoUpdateState?: ModAutoUpdateState | null
 }
 
 export interface DbInstanceMod {
@@ -217,6 +222,7 @@ export interface DbInstanceMod {
   name: string
   previewImage: string | null
   enabled: boolean
+  pinned?: boolean
   loadOrder: number
   version: string | null
   contentSource?: 'steam' | 'local' | 'migration'

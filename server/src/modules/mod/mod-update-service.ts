@@ -344,12 +344,21 @@ export async function checkInstanceModUpdates(input: ModUpdateCheckInput): Promi
   return withInstanceContentActivity(input.instanceId, () => checkInstanceModUpdatesUnlocked(input))
 }
 
+let modUpdateInitialTimer: NodeJS.Timeout | null = null
+let modUpdatePeriodicTimer: NodeJS.Timeout | null = null
+let modUpdateCheckInFlight = false
+
 /** 后台定时检查：与游戏服务端更新检查同节奏，让列表里的版本徽标平时就是新鲜的 */
 export function scheduleModUpdateChecks(app: FastifyInstance) {
   if (readBrandEnv('BSP_UNIT_TEST') === '1') {
     return
   }
+  if (modUpdateInitialTimer || modUpdatePeriodicTimer) {
+    return
+  }
   const run = async () => {
+    if (modUpdateCheckInFlight) return
+    modUpdateCheckInFlight = true
     try {
       const instances = await listGameInstances({ nodeId: LOCAL_NODE_ID })
       for (const instance of instances) {
@@ -369,7 +378,26 @@ export function scheduleModUpdateChecks(app: FastifyInstance) {
     catch (error) {
       app.log.warn({ err: error }, '定时检查 Mod 更新失败')
     }
+    finally {
+      modUpdateCheckInFlight = false
+    }
   }
-  setTimeout(() => void run(), PERIODIC_FIRST_DELAY_MS)
-  setInterval(() => void run(), PERIODIC_MOD_UPDATE_CHECK_MS)
+  modUpdateInitialTimer = setTimeout(() => {
+    modUpdateInitialTimer = null
+    void run()
+  }, PERIODIC_FIRST_DELAY_MS)
+  modUpdateInitialTimer.unref?.()
+  modUpdatePeriodicTimer = setInterval(() => void run(), PERIODIC_MOD_UPDATE_CHECK_MS)
+  modUpdatePeriodicTimer.unref?.()
+}
+
+export function stopModUpdateChecks(): void {
+  if (modUpdateInitialTimer) {
+    clearTimeout(modUpdateInitialTimer)
+    modUpdateInitialTimer = null
+  }
+  if (modUpdatePeriodicTimer) {
+    clearInterval(modUpdatePeriodicTimer)
+    modUpdatePeriodicTimer = null
+  }
 }

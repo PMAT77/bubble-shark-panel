@@ -69,6 +69,10 @@ export const gameInstances = sqliteTable('game_instances', {
   crashRecoveryConfig: text('crash_recovery_config'),
   /** 分片崩溃自动恢复运行态与最近记录（JSON） */
   crashRecoveryState: text('crash_recovery_state'),
+  /** 模组无人自动更新配置（JSON，null 表示默认关闭） */
+  modAutoUpdateConfig: text('mod_auto_update_config'),
+  /** 模组无人自动更新运行态与暂缓记录（JSON） */
+  modAutoUpdateState: text('mod_auto_update_state'),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 })
@@ -79,6 +83,8 @@ export const instanceMods = sqliteTable('instance_mods', {
   workshopId: text('workshop_id').notNull(),
   name: text('name').notNull(),
   enabled: integer('enabled').notNull().default(0),
+  /** 版本钉版锁定：1 = 跳过自动更新，手动更新二次确认 */
+  pinned: integer('pinned').notNull().default(0),
   loadOrder: integer('load_order').notNull().default(0),
   version: text('version'),
   contentSource: text('content_source').notNull().default('steam'),

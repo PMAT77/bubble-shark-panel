@@ -12,11 +12,15 @@ const props = defineProps<{
   updatable: boolean
   redownloadable: boolean
   blacklisted?: boolean
+  pinned?: boolean
 }>()
-const emit = defineEmits<{ retry: [], update: [], configure: [], import: [], unsubscribe: [], detail: [] }>()
+const emit = defineEmits<{ retry: [], update: [], configure: [], import: [], unsubscribe: [], detail: [], togglePin: [] }>()
 const { auth: hasPermission } = useAppAuth()
 const options = computed(() => {
   const items: DropdownOption[] = [{ key: 'detail', label: '查看详情', disabled: props.disabled }]
+  if (hasPermission('mod:toggle') && props.status === 'ready') {
+    items.push({ key: 'toggle-pin', label: props.pinned ? '解除版本钉版' : '钉版锁定（跳过自动更新）', disabled: props.disabled })
+  }
   if (hasPermission('mod:install')) {
     if (props.redownloadable && !props.blacklisted) items.push({ key: 'update', label: '重新下载', disabled: props.disabled || props.pending })
     if (props.status !== 'ready' && !props.blacklisted) items.push({ key: 'import', label: '从本地导入', disabled: props.disabled || props.pending })
@@ -26,8 +30,9 @@ const options = computed(() => {
   }
   return items
 })
-function select(key: 'detail' | 'update' | 'import' | 'unsubscribe') {
+function select(key: 'detail' | 'toggle-pin' | 'update' | 'import' | 'unsubscribe') {
   if (key === 'detail') emit('detail')
+  else if (key === 'toggle-pin') emit('togglePin')
   else if (key === 'update') emit('update')
   else if (key === 'import') emit('import')
   else emit('unsubscribe')

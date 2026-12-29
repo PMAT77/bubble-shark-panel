@@ -36,6 +36,12 @@ import type {
   GlobalModBlacklistMutationResult,
   GlobalModBlacklistUpdatePayload,
 } from '../../../shared/contracts/mod'
+import type {
+  ModAutoUpdatePayload,
+  ModAutoUpdateRunRequest,
+  ModAutoUpdateState,
+  ModAutoUpdateUpdateRequest,
+} from '../../../shared/contracts/mod-auto-update'
 import api from '../index'
 
 export type {
@@ -230,6 +236,21 @@ export default {
     api.post(`app/instances/${instanceId}/mods/download-queue/cancel`, {}) as Promise<{ data: ModDownloadQueueDto }>,
   deleteMod: (instanceId: string, modId: string) =>
     api.delete(`app/instances/${instanceId}/mods/${modId}`) as Promise<{ data: ModDeleteResult }>,
+  getModAutoUpdate: (instanceId: string) =>
+    api.get(`app/instances/${instanceId}/mods/auto-update`) as Promise<{ data: ModAutoUpdatePayload }>,
+  saveModAutoUpdate: (instanceId: string, payload: ModAutoUpdateUpdateRequest) =>
+    api.put(`app/instances/${instanceId}/mods/auto-update`, payload) as Promise<{ data: ModAutoUpdatePayload }>,
+  runModAutoUpdate: (instanceId: string, payload?: ModAutoUpdateRunRequest) =>
+    api.post(`app/instances/${instanceId}/mods/auto-update/run`, payload ?? {}) as Promise<{
+      data: {
+        instanceId: string
+        outcome: string
+        message: string
+        updatedWorkshopIds: string[]
+        skippedPinnedIds: string[]
+        state: ModAutoUpdateState
+      }
+    }>,
   getGlobalModBlacklist: () =>
     api.get('app/mod-blacklist') as Promise<{ data: GlobalModBlacklistListDto }>,
   addGlobalModBlacklist: (payload: GlobalModBlacklistAddPayload) =>

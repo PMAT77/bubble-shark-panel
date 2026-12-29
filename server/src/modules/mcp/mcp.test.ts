@@ -313,7 +313,9 @@ describe('PAT 与内置 MCP 服务', () => {
 
     const opsToolsRes = await mcpPost(opsToken, { jsonrpc: '2.0', id: 4, method: 'tools/list' })
     const opsToolNames = (JSON.parse(opsToolsRes.body) as { result: { tools: Array<{ name: string }> } }).result.tools.map(t => t.name)
-    assert.equal(opsToolNames.length, 20)
+    assert.equal(opsToolNames.length, 22)
+    assert.equal(opsToolNames.includes('check_instance_mod_updates'), true)
+    assert.equal(opsToolNames.includes('trigger_instance_mod_update'), true)
     for (const forbidden of ['delete_instance', 'delete_backup', 'restore_backup', 'reset_world', 'rollback_world', 'exec_lua', 'write_file']) {
       assert.equal(opsToolNames.includes(forbidden), false, `毁灭性工具 ${forbidden} 不得注册`)
     }

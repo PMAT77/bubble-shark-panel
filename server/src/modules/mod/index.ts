@@ -25,6 +25,10 @@ import {
   steamModDetailQuerySchema,
   steamModListQuerySchema,
 } from '../../../../shared/contracts/mod'
+import {
+  modAutoUpdateRunRequestSchema,
+  modAutoUpdateUpdateRequestSchema,
+} from '../../../../shared/contracts/mod-auto-update'
 import { resolveInstanceInstallPath } from '../../infra/game-adapter/dst/cluster-service'
 import { DST_APP_ID } from '../../infra/game-adapter/dst/constants'
 import { readModDependencyMap, writeModDependencyMap } from '../../infra/game-adapter/dst/mod-service'
@@ -57,7 +61,15 @@ import { syncInstanceModFilesFromDb } from './mod-file-sync-service'
 import { registerModIdentityRoutes } from './mod-identity-routes'
 import { registerModImportRoutes } from './mod-import-routes'
 import { reconcileInstanceModReadiness } from './mod-readiness-service'
-import { checkInstanceModUpdates, scheduleModUpdateChecks } from './mod-update-service'
+import { checkInstanceModUpdates, scheduleModUpdateChecks, stopModUpdateChecks } from './mod-update-service'
+import {
+  resolveModAutoUpdateConfig,
+  resolveModAutoUpdateState,
+  runInstanceModAutoUpdate,
+  saveModAutoUpdateConfig,
+  startModAutoUpdateScheduler,
+  stopModAutoUpdateScheduler,
+} from './mod-auto-update-service'
 import {
   authorizeModInstance,
   buildLightweightModDto,
@@ -90,6 +102,7 @@ export function registerModModule(app: FastifyInstance) {
   app.addHook('onReady', async () => {
     scheduleWarmSteamWorkshopModCache()
     scheduleModUpdateChecks(app)
+    startModAutoUpdateScheduler(app)
     const instances = await listGameInstances({ nodeId: LOCAL_NODE_ID })
     for (const instance of instances) {
       if (instance.gameCode !== DST_APP_ID || needsInstanceContentRecovery(instance.id)) {
@@ -120,6 +133,78 @@ export function registerModModule(app: FastifyInstance) {
           app.log.warn({ instanceId: instance.id, err: error }, 'Mod 状态校准时发生异常')
         })
     }
+  })
+
+  app.addHook('onClose', async () => {
+    stopModUpdateChecks()
+    stopModAutoUpdateScheduler()
+  })
+
+  app.get('/app/instances/:instanceId/mods/auto-update', async (request) => {
+    const authorized = await authorizeModInstance(request, 'mod:read')
+    if (authorized.error) return authorized.error
+    const parsedParams = modInstanceParamsSchema.safeParse(request.params)
+    if (!parsedParams.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
+    const resolved = await resolveLocalDstInstance(parsedParams.data.instanceId, request, {
+      ensureClusterDirectory: false,
+      messages: MOD_INSTANCE_MESSAGES,
+    })
+    if (!resolved.ok) return resolved.error
+    return success({
+      instanceId: resolved.instance.id,
+      config: resolveModAutoUpdateConfig(resolved.instance),
+      state: resolveModAutoUpdateState(resolved.instance),
+    }, request)
+  })
+
+  app.put('/app/instances/:instanceId/mods/auto-update', async (request) => {
+    const authorized = await authorizeModInstance(request, 'mod:install')
+    if (authorized.error) return authorized.error
+    const parsedParams = modInstanceParamsSchema.safeParse(request.params)
+    const parsedBody = modAutoUpdateUpdateRequestSchema.safeParse(request.body ?? {})
+    if (!parsedParams.success || !parsedBody.success) {
+      return businessError('模组自动更新配置参数无效', request, ErrorCode.INVALID_PARAMS)
+    }
+    const resolved = await resolveLocalDstInstance(parsedParams.data.instanceId, request, {
+      ensureClusterDirectory: false,
+      messages: MOD_INSTANCE_MESSAGES,
+    })
+    if (!resolved.ok) return resolved.error
+    const saved = await saveModAutoUpdateConfig(resolved.instance.id, parsedBody.data)
+    if (!saved) return businessError('实例不存在', request, ErrorCode.NOT_FOUND)
+    return success({
+      instanceId: resolved.instance.id,
+      config: saved.config,
+      state: saved.state,
+    }, request)
+  })
+
+  app.post('/app/instances/:instanceId/mods/auto-update/run', async (request) => {
+    const authorized = await authorizeModInstance(request, 'mod:install')
+    if (authorized.error) return authorized.error
+    const parsedParams = modInstanceParamsSchema.safeParse(request.params)
+    const parsedBody = modAutoUpdateRunRequestSchema.safeParse(request.body ?? {})
+    if (!parsedParams.success || !parsedBody.success) {
+      return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
+    }
+    const resolved = await resolveLocalDstInstance(parsedParams.data.instanceId, request, {
+      ensureClusterDirectory: false,
+      messages: MOD_INSTANCE_MESSAGES,
+    })
+    if (!resolved.ok) return resolved.error
+    const result = await runInstanceModAutoUpdate(app, resolved.instance.id, {
+      trigger: 'manual',
+      forceCheck: parsedBody.data.forceCheck ?? true,
+      restartWhenEmpty: parsedBody.data.restartWhenEmpty,
+    })
+    return success({
+      instanceId: resolved.instance.id,
+      outcome: result.outcome,
+      message: result.message,
+      updatedWorkshopIds: result.updatedWorkshopIds,
+      skippedPinnedIds: result.skippedPinnedIds,
+      state: result.state,
+    }, request)
   })
 
   app.get('/app/instances/:instanceId/mods', async (request): Promise<ApiSuccessResponse<ModListDto> | ApiErrorResponse> => {
@@ -326,6 +411,7 @@ export function registerModModule(app: FastifyInstance) {
     }
     const updated = await updateInstanceModByWorkshopId(instanceId, modId, {
       enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+      pinned: typeof body.pinned === 'boolean' ? body.pinned : undefined,
       name: typeof body.name === 'string' ? body.name.trim() || mod.name : undefined,
       version: typeof body.version === 'string' ? body.version.trim() || null : undefined,
     })

@@ -465,7 +465,7 @@ const MCP_TOOLS: readonly McpToolDef[] = [
         return deniedResult('没有该实例的访问权限')
       }
       const all = await listScheduleTasks(parsed.data.instanceId)
-      const allowGlobal = auth.pat?.instanceScope !== 'selected'
+      const allowGlobal = auth.pat?.instanceScope !== 'selected' && hasRequiredPermission(auth, 'settings:write')
       const items = all.filter(task => (allowGlobal && task.instanceId === DB_BACKUP_INSTANCE_ID) || allowedInstanceIds.has(task.instanceId))
       return formatJsonResult({ schedules: items })
     },

@@ -259,7 +259,7 @@ const baseKindOptions: SelectOption[] = [
 ]
 
 const kindOptions = computed<SelectOption[]>(() =>
-  props.hideDbSnapshots || isInstanceLocked.value
+  props.hideDbSnapshots || isInstanceLocked.value || !hasPermission('settings:write')
     ? baseKindOptions.filter(opt => opt.value !== 'db_snapshot')
     : baseKindOptions,
 )
@@ -461,10 +461,11 @@ const columns = computed<DataTableColumns<ScheduleTaskItem>>(() => {
       key: 'enabled',
       width: 90,
       render: (row) => {
+        const canMutateRow = hasPermission('schedule:write') && (row.kind !== 'db_snapshot' || hasPermission('settings:write'))
         return h(NSwitch, {
           value: row.enabled,
           size: 'small',
-          disabled: row.lastRunStatus === 'running' || !hasPermission('schedule:write'),
+          disabled: row.lastRunStatus === 'running' || !canMutateRow,
           onUpdateValue: (value: boolean) => toggleEnabled(row, value),
         })
       },
@@ -514,9 +515,8 @@ const columns = computed<DataTableColumns<ScheduleTaskItem>>(() => {
          * 任务归属的实例看不到时，这些按钮本来也不该出现。
          */
         const actions: ReturnType<typeof h>[] = []
-        // 三个按钮同属一个权限点：后端 run-now / update / delete 都是 schedule:write
-        // （最初这里写成 schedule:run，那个点位并不存在——类型收紧后才会编译报错）
-        if (hasPermission('schedule:write')) {
+        const canMutateRow = hasPermission('schedule:write') && (row.kind !== 'db_snapshot' || hasPermission('settings:write'))
+        if (canMutateRow) {
           actions.push(h(NButton, { size: 'small', secondary: true, disabled: !row.enabled || row.lastRunStatus === 'running', onClick: () => runNow(row) }, { default: () => '立即执行' }))
           actions.push(h(NButton, { size: 'small', secondary: true, disabled: row.lastRunStatus === 'running', onClick: () => openEditDialog(row) }, { default: () => '编辑' }))
           actions.push(h(NButton, { size: 'small', secondary: true, type: 'error', disabled: row.lastRunStatus === 'running', onClick: () => removeTask(row) }, { default: () => '删除' }))

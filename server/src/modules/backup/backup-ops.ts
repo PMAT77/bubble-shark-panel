@@ -2,7 +2,12 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { deleteBackupRecord, getBackupById, listBackups } from '../../shared/db/index'
 import { loadServerConfig } from '../../shared/config'
+import { DB_BACKUP_INSTANCE_ID } from '../system/db-snapshot-service'
 import { createInstanceBackup } from './backup-service'
+
+function isPanelDatabaseBackupRecord(record: { instanceId: string, kind: string }): boolean {
+  return record.instanceId === DB_BACKUP_INSTANCE_ID || record.kind === 'database'
+}
 
 /**
  * 备份操作的共用实现。
@@ -33,7 +38,10 @@ export interface BackupOverviewItem {
 }
 
 export async function listBackupsForConsumer(instanceId?: string): Promise<BackupOverviewItem[]> {
-  const records = await listBackups(instanceId)
+  if (instanceId === DB_BACKUP_INSTANCE_ID) {
+    return []
+  }
+  const records = (await listBackups(instanceId)).filter(record => !isPanelDatabaseBackupRecord(record))
   return records.map(record => ({
     id: record.id,
     instanceId: record.instanceId,
@@ -83,7 +91,7 @@ export async function deleteBackupForConsumer(backupId: string): Promise<{
   fileRemoved?: boolean
 }> {
   const record = await getBackupById(backupId)
-  if (!record) {
+  if (!record || isPanelDatabaseBackupRecord(record)) {
     return { ok: false, message: '备份记录不存在' }
   }
   const inside = isInsideBackupsRoot(record.filePath)

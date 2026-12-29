@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify'
 import fs from 'node:fs'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import {
   createBackupRecord,
   deleteBackupRecord,
@@ -86,6 +87,41 @@ export async function createDatabaseSnapshot(
     const message = error instanceof Error ? error.message : 'VACUUM INTO 失败'
     app.log.error({ error: message }, '数据库快照创建失败')
     return { ok: false, message: `数据库快照创建失败: ${message}` }
+  }
+
+  // 纵深防线：离线快照仅操作独立副本文件（绝不触碰运行库），清空会话与登录限流表，
+  // 恢复快照后面板本身会重启并使登录失效，备份文件里无需保留任何会话记录。
+  let snapshotDb: DatabaseSync | undefined
+  try {
+    snapshotDb = new DatabaseSync(targetPath)
+    snapshotDb.exec('DELETE FROM auth_sessions')
+    snapshotDb.exec('DELETE FROM auth_rate_limits')
+    snapshotDb.exec('VACUUM')
+  }
+  catch (error) {
+    const message = error instanceof Error ? error.message : '快照脱敏清理失败'
+    try {
+      snapshotDb?.close()
+    }
+    catch {
+      // ignore
+    }
+    try {
+      fs.rmSync(targetPath, { force: true })
+    }
+    catch {
+      // ignore
+    }
+    app.log.error({ error: message }, '数据库快照脱敏失败，已中止并清理临时文件')
+    return { ok: false, message: `数据库快照脱敏失败: ${message}` }
+  }
+  finally {
+    try {
+      snapshotDb?.close()
+    }
+    catch {
+      // ignore
+    }
   }
 
   let sizeBytes = 0

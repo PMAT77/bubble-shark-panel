@@ -68,11 +68,8 @@ async function authorize(
  * 计划任务的实例归属校验。
  *
  * 计划任务分两种归属：绑定某个实例的（重启/备份/定时更新），以及**面板全局**的
- * 数据库快照——后者用哨兵实例 id 存在同一个表里，不属于任何实例，因此跳过实例授权，
- * 只要求 `schedule:write` 权限点。
- *
- * 三种调用形态都要过这里：create 用请求体里的实例 id；update / delete / run-now
- * 用**任务自身**的实例 id（先查任务再校验——只凭 taskId 执行是原先的越权缺口）。
+ * 数据库快照——后者涉及全站数据库备份，必须同时要求系统管理员权限 `settings:write`（且禁用 PAT），
+ * 防止仅管单实例的子账号或低权限角色操纵面板整库快照任务。
  */
 async function authorizeTaskInstance(
   request: FastifyRequest,
@@ -80,10 +77,15 @@ async function authorizeTaskInstance(
   permission: PermissionKey = 'schedule:write',
 ): Promise<ApiErrorResponse | undefined> {
   if (instanceId === DB_BACKUP_INSTANCE_ID) {
-    return requirePermission(request, permission)
+    return requirePermission(request, { permissions: [permission, 'settings:write'], allowPat: false })
   }
   const authorized = await authorizeInstance(request, instanceId, permission)
   return authorized.error
+}
+
+async function canReadPanelDbSchedules(request: FastifyRequest): Promise<boolean> {
+  const err = await requirePermission(request, { permissions: 'settings:write', allowPat: false })
+  return !err
 }
 
 /**
@@ -101,11 +103,12 @@ export function registerScheduleModule(app: FastifyInstance) {
       return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     }
     const tasks = await listScheduleTasks(body.data.instanceId)
-    // 数据库快照任务不属于任何实例（哨兵 id），不参与实例范围过滤
+    // 数据库快照任务属于面板系统级全局资源，仅具备 settings:write 的管理员可见
+    const canViewPanelDb = await canReadPanelDbSchedules(request)
     const visible = new Set(scope.instanceIds)
     return success(
       tasks
-        .filter(task => task.instanceId === DB_BACKUP_INSTANCE_ID || visible.has(task.instanceId))
+        .filter(task => (task.instanceId === DB_BACKUP_INSTANCE_ID ? canViewPanelDb : visible.has(task.instanceId)))
         .map(toTaskItem),
       request,
     )
@@ -124,8 +127,12 @@ export function registerScheduleModule(app: FastifyInstance) {
 
     let instanceId = body.data.instanceId
     if (kind === 'db_snapshot') {
-      // 数据库快照是面板全局任务，统一哨兵实例 id（与 backups 表数据库快照一致）
+      // 数据库快照是面板系统级全局任务，仅允许具备 settings:write 的非 PAT 会话创建
       instanceId = DB_BACKUP_INSTANCE_ID
+      const authorized = await authorizeTaskInstance(request, instanceId)
+      if (authorized) {
+        return authorized
+      }
       if (await countEnabledTasksByKind('db_snapshot') > 0) {
         return businessError('已存在启用中的数据库快照任务，请先停用后再创建', request)
       }

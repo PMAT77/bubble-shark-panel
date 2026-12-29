@@ -35,7 +35,7 @@ import { loadServerConfig } from '../../shared/config'
 import { sendFileDownload } from '../../shared/http/file-download'
 import { businessError, success } from '../../shared/http/response'
 import { httpStatusForAuthError } from '../../shared/http/v1-response'
-import { authorizeInstance, requirePermission, resolveAuthorizedContext, resolveInstanceScope, verifyAuthorized } from '../system/auth'
+import { authorizeInstance, requirePermission, resolveAuthorizedContext, resolveInstanceScope } from '../system/auth'
 import { DB_BACKUP_INSTANCE_ID, formatTimestampForFile } from '../system/db-snapshot-service'
 import { resolveMigrationsFolder } from '../system/db-restore-service'
 import { verifyPanelDatabaseFile } from '../system/db-snapshot-verify'
@@ -89,26 +89,50 @@ async function authorize(
   return { operatorAccount: auth.context.user.account }
 }
 
+function isPanelDatabaseBackup(record: Pick<DbBackup, 'instanceId' | 'kind'>): boolean {
+  return record.instanceId === DB_BACKUP_INSTANCE_ID || record.kind === 'database'
+}
+
 /**
  * 备份资源的实例归属校验。
  *
- * 面板数据库快照（哨兵实例 id）是面板全局资源、不属于任何实例，因此跳过实例授权，
- * 只要求权限点——它本来就该由拥有面板管理权限的人操作。
- *
- * download / delete / restore 都是**先按 backupId 查到记录、再用记录里的 instanceId
- * 校验**：这三个接口原先只看"有没有 ops:manage"，等于任何持有该权限的账号都能下载、
- * 删除、恢复别人实例的存档。
+ * 面板数据库快照（哨兵实例 id / kind=database）包含全站账号、配置与密钥，
+ * 严禁与实例级 `backup:*` 权限混用，必须要求系统管理员级 `settings:write` 且禁用 PAT。
  */
 async function authorizeBackupInstance(
   request: FastifyRequest,
-  instanceId: string,
+  record: Pick<DbBackup, 'instanceId' | 'kind'>,
   permission: PermissionKey,
 ): Promise<ApiErrorResponse | undefined> {
-  if (instanceId === DB_BACKUP_INSTANCE_ID) {
-    return requirePermission(request, permission)
+  if (isPanelDatabaseBackup(record)) {
+    return requirePermission(request, { permissions: 'settings:write', allowPat: false })
   }
-  const authorized = await authorizeInstance(request, instanceId, permission)
+  const authorized = await authorizeInstance(request, record.instanceId, permission)
   return authorized.error
+}
+
+/**
+ * 在按 backupId 查库前做前置权限闸门：
+ * 既没有实例级动作权限也没有系统级 `settings:write` 的调用者直接 403，
+ * 避免无权账号凭 404/403 差异枚举任意 backupId。
+ */
+async function requireAnyBackupActionPermission(
+  request: FastifyRequest,
+  instancePermission: PermissionKey,
+): Promise<ApiErrorResponse | undefined> {
+  const auth = await resolveAuthorizedContext(request)
+  if (auth.error || !auth.context) {
+    return auth.error ?? businessError('登录状态失效，请重新登录', request)
+  }
+  const hasInstancePerm = await requirePermission(request, instancePermission)
+  if (!hasInstancePerm) {
+    return undefined
+  }
+  const hasSystemPerm = await requirePermission(request, { permissions: 'settings:write', allowPat: false })
+  if (!hasSystemPerm) {
+    return undefined
+  }
+  return hasInstancePerm
 }
 
 /**
@@ -181,9 +205,9 @@ export function registerBackupModule(app: FastifyInstance) {
   })
 
   app.post('/app/instance/backup/download', async (request, reply): Promise<void | FastifyReply> => {
-    const authError = await verifyAuthorized(request)
-    if (authError) {
-      reply.status(httpStatusForAuthError(authError)).send(authError)
+    const preAuthError = await requireAnyBackupActionPermission(request, 'backup:download')
+    if (preAuthError) {
+      reply.status(httpStatusForAuthError(preAuthError)).send(preAuthError)
       return
     }
     const body = backupIdRequestSchema.safeParse(request.body)
@@ -196,7 +220,7 @@ export function registerBackupModule(app: FastifyInstance) {
       reply.status(404).send(businessError('备份记录不存在', request, ErrorCode.BACKUP_NOT_FOUND))
       return
     }
-    const authorized = await authorizeBackupInstance(request, record.instanceId, 'backup:read')
+    const authorized = await authorizeBackupInstance(request, record, 'backup:download')
     if (authorized) {
       reply.status(httpStatusForAuthError(authorized)).send(authorized)
       return
@@ -219,9 +243,9 @@ export function registerBackupModule(app: FastifyInstance) {
   })
 
   app.post('/app/instance/backup/delete', async (request): Promise<ApiSuccessResponse<BackupMutationResult> | ApiErrorResponse> => {
-    const authError = await verifyAuthorized(request)
-    if (authError) {
-      return authError
+    const preAuthError = await requireAnyBackupActionPermission(request, 'backup:delete')
+    if (preAuthError) {
+      return preAuthError
     }
     const body = backupIdRequestSchema.safeParse(request.body)
     if (!body.success) {
@@ -231,7 +255,7 @@ export function registerBackupModule(app: FastifyInstance) {
     if (!record) {
       return businessError('备份记录不存在', request, ErrorCode.BACKUP_NOT_FOUND)
     }
-    const authorized = await authorizeBackupInstance(request, record.instanceId, 'backup:delete')
+    const authorized = await authorizeBackupInstance(request, record, 'backup:delete')
     if (authorized) {
       return authorized
     }
@@ -250,7 +274,7 @@ export function registerBackupModule(app: FastifyInstance) {
   })
 
   app.post('/app/instance/backup/restore', async (request): Promise<ApiSuccessResponse<BackupRestoreResult> | ApiErrorResponse> => {
-    const authError = await verifyAuthorized(request)
+    const authError = await requirePermission(request, 'backup:restore')
     if (authError) {
       return authError
     }
@@ -262,7 +286,10 @@ export function registerBackupModule(app: FastifyInstance) {
     if (!record) {
       return businessError('备份记录不存在', request, ErrorCode.BACKUP_NOT_FOUND)
     }
-    const authorized = await authorizeBackupInstance(request, record.instanceId, 'backup:restore')
+    if (isPanelDatabaseBackup(record)) {
+      return businessError('面板数据库快照请通过「面板数据恢复」专用入口执行', request, ErrorCode.FORBIDDEN)
+    }
+    const authorized = await authorizeBackupInstance(request, record, 'backup:restore')
     if (authorized) {
       return authorized
     }
@@ -427,11 +454,12 @@ export function registerBackupModule(app: FastifyInstance) {
    */
   app.post('/app/system/db/backup/import', { bodyLimit: maxUploadBytes }, async (request, reply): Promise<void> => {
     const payload = request.body as Readable | undefined
-    // 面板数据库快照是全局资源（不属于任何实例），只需权限点；必须先鉴权再落盘
-    const auth = await authorize(request, 'backup:import')
-    if (auth.error) {
+    // 面板数据库快照属于全站高敏资源，仅限系统管理员级权限（settings:write）且禁用 PAT；必须先鉴权再落盘
+    const auth = await resolveAuthorizedContext(request, { permissions: 'settings:write', allowPat: false })
+    if (auth.error || !auth.context) {
       payload?.resume?.()
-      reply.status(httpStatusForAuthError(auth.error)).send(auth.error)
+      const err = auth.error ?? businessError('登录状态失效，请重新登录', request)
+      reply.status(httpStatusForAuthError(err)).send(err)
       return
     }
     const received: ReceiveUploadResult = payload
@@ -481,7 +509,7 @@ export function registerBackupModule(app: FastifyInstance) {
       note: `导入自 ${sourceName}`,
       kind: 'database',
       status: 'completed',
-      createdBy: auth.operatorAccount,
+      createdBy: auth.context.user.account,
     })
     app.log.info({ backupId: record.id, sourceName, sizeBytes }, '外部面板数据库快照已导入')
     return reply.send(success({ isSuccess: true, backupId: record.id }, request))

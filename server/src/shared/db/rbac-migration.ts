@@ -41,6 +41,7 @@ import {
  */
 
 const RBAC_MIGRATION_KEY = 'migration.rbac_initialized'
+const BACKUP_DOWNLOAD_BACKFILL_KEY = 'migration.backup_download_backfilled'
 
 /** 内置游客角色的稳定 key */
 export const GUEST_ROLE_KEY = 'guest'
@@ -101,6 +102,7 @@ const LEGACY_PERMISSION_MAP: Record<string, string[]> = {
   [OPS_READ_PERMISSION]: ['backup:read', 'schedule:read'],
   [OPS_MANAGE_PERMISSION]: [
     'backup:read',
+    'backup:download',
     'backup:create',
     'backup:delete',
     'backup:restore',
@@ -215,6 +217,69 @@ export async function syncSystemAdminRolePermissions() {
     kind: 'user',
     permissions: ALL_PERMISSIONS,
   })
+}
+
+/**
+ * 一次性平滑迁移：新增 `backup:download` 权限点后，为存量已持有 `backup:create` 的
+ * 非游客自定义角色自动补齐 `backup:download` 并重新物化 `user_permissions`。
+ * 游客与纯只读角色绝不补齐，确保其无法下载含集群令牌的游戏存档。
+ */
+export async function backfillBackupDownloadPermission(): Promise<number> {
+  const { drizzleDb } = ensureDb()
+  const flag = await drizzleDb
+    .select({ value: systemSettings.value })
+    .from(systemSettings)
+    .where(eq(systemSettings.key, BACKUP_DOWNLOAD_BACKFILL_KEY))
+    .limit(1)
+  if (flag[0]?.value === '1') {
+    return 0
+  }
+
+  const now = nowIso()
+  const customRoles = await drizzleDb
+    .select({ id: roles.id, kind: roles.kind, isBuiltin: roles.isBuiltin })
+    .from(roles)
+  let updatedRoles = 0
+
+  for (const role of customRoles) {
+    if (role.kind === 'guest' || role.isBuiltin === 1) {
+      continue
+    }
+    const existing = await drizzleDb
+      .select({ permission: rolePermissions.permission })
+      .from(rolePermissions)
+      .where(eq(rolePermissions.roleId, role.id))
+    const permSet = new Set(existing.map(row => row.permission))
+    if (!permSet.has('backup:create') || permSet.has('backup:download')) {
+      continue
+    }
+
+    await drizzleDb
+      .insert(rolePermissions)
+      .values({ roleId: role.id, permission: 'backup:download', createdAt: now })
+      .onConflictDoNothing()
+
+    const members = await drizzleDb
+      .select({ userId: userRoles.userId })
+      .from(userRoles)
+      .where(eq(userRoles.roleId, role.id))
+    for (const member of members) {
+      await drizzleDb
+        .insert(userPermissions)
+        .values({ userId: member.userId, permission: 'backup:download', createdAt: now })
+        .onConflictDoNothing()
+    }
+    updatedRoles += 1
+  }
+
+  await drizzleDb
+    .insert(systemSettings)
+    .values({ key: BACKUP_DOWNLOAD_BACKFILL_KEY, value: '1', updatedAt: now })
+    .onConflictDoUpdate({
+      target: systemSettings.key,
+      set: { value: '1', updatedAt: now },
+    })
+  return updatedRoles
 }
 
 async function syncBuiltinRole(input: {

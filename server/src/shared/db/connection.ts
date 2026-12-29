@@ -287,9 +287,27 @@ async function runRbacMigration(): Promise<RbacMigrationOutcome> {
  * 与 RBAC 迁移分开：迁移只跑一次，而内置角色由代码定义，每次启动同步存量部署。
  */
 async function runBuiltinRolePermissionSync() {
-  const { syncGuestRolePermissions, syncSystemAdminRolePermissions } = await import('./rbac-migration')
+  const {
+    backfillBackupDownloadPermission,
+    syncGuestRolePermissions,
+    syncSystemAdminRolePermissions,
+  } = await import('./rbac-migration')
   await syncGuestRolePermissions()
   await syncSystemAdminRolePermissions()
+  await backfillBackupDownloadPermission()
+}
+
+function purgeLegacyPlaintextSessionsOnBoot(database: DatabaseSync) {
+  const authSessionsExists = database.prepare(`
+    SELECT 1 AS ok
+    FROM sqlite_master
+    WHERE type = 'table' AND name = 'auth_sessions'
+    LIMIT 1
+  `).get() as { ok: number } | undefined
+  if (!authSessionsExists) {
+    return
+  }
+  database.exec('DELETE FROM auth_sessions WHERE token_hash IS NULL')
 }
 
 async function runPostMigration0008ModFileSync() {
@@ -583,6 +601,7 @@ export async function initDatabase(
     }
   })
   await applyMigrations(path.resolve(migrationsFolder))
+  purgeLegacyPlaintextSessionsOnBoot(sqliteDb)
   if (options.seedDevelopmentUsers !== false) {
     await seedDefaultUsers(options.extraSeedUsers)
   }

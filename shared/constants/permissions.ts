@@ -407,7 +407,15 @@ export const PERMISSION_SPECS = [
     group: '备份',
     action: 'read',
     scope: 'instance',
-    summary: '查看存档备份列表与面板数据库快照',
+    summary: '查看已授权实例的存档备份列表',
+  },
+  {
+    key: 'backup:download',
+    label: '下载备份',
+    group: '备份',
+    action: 'write',
+    scope: 'instance',
+    summary: '下载已授权实例的存档备份包（含房间配置与集群令牌）',
   },
   {
     key: 'backup:create',
@@ -415,7 +423,7 @@ export const PERMISSION_SPECS = [
     group: '备份',
     action: 'write',
     scope: 'instance',
-    summary: '手动创建存档备份或面板数据库快照',
+    summary: '手动创建已授权实例的存档备份',
   },
   {
     key: 'backup:delete',
@@ -423,7 +431,7 @@ export const PERMISSION_SPECS = [
     group: '备份',
     action: 'write',
     scope: 'instance',
-    summary: '删除存档备份或面板数据库快照',
+    summary: '删除已授权实例的存档备份',
   },
   {
     key: 'backup:restore',
@@ -431,7 +439,7 @@ export const PERMISSION_SPECS = [
     group: '备份',
     action: 'write',
     scope: 'instance',
-    summary: '从存档备份恢复，或把面板数据库快照恢复回面板',
+    summary: '从已授权实例的存档备份恢复世界数据',
   },
   {
     key: 'backup:import',
@@ -439,7 +447,7 @@ export const PERMISSION_SPECS = [
     group: '备份',
     action: 'write',
     scope: 'instance',
-    summary: '导入外部存档包或外部面板数据库快照',
+    summary: '导入外部存档压缩包到已授权实例',
   },
 
   // ── 计划任务 ────────────────────────────────────────────────────────────

@@ -148,8 +148,8 @@ export async function createSession(token: string, userId: string) {
   const { drizzleDb } = ensureDb()
   const now = nowIso()
   await drizzleDb.insert(authSessions).values({
-    token,
-    tokenHash: null,
+    token: randomUUID(),
+    tokenHash: hashSessionToken(token),
     refreshTokenHash: null,
     userId,
     createdAt: now,
@@ -231,7 +231,6 @@ export async function revokeSession(token: string) {
     .where(
       and(
         or(
-          eq(authSessions.token, token),
           eq(authSessions.tokenHash, tokenHash),
           eq(authSessions.refreshTokenHash, tokenHash),
         ),
@@ -283,6 +282,15 @@ export async function deleteExpiredAuthSessions(now = new Date()): Promise<void>
   )
 }
 
+/**
+ * 清理缺少 token_hash 的历史遗留明文会话行。
+ * 鉴权已彻底禁止按主键 token 列直接登录；启动时清掉旧行可避免数据库快照或磁盘中残留明文凭证。
+ */
+export async function purgeLegacyPlaintextAuthSessions(): Promise<void> {
+  const { drizzleDb } = ensureDb()
+  await drizzleDb.delete(authSessions).where(isNull(authSessions.tokenHash))
+}
+
 export async function findUserByToken(token: string): Promise<DbUserRow | undefined> {
   const { drizzleDb } = ensureDb()
   const tokenHash = hashSessionToken(token)
@@ -304,10 +312,7 @@ export async function findUserByToken(token: string): Promise<DbUserRow | undefi
     .innerJoin(users, eq(authSessions.userId, users.id))
     .where(
       and(
-        or(
-          eq(authSessions.tokenHash, tokenHash),
-          eq(authSessions.token, token),
-        ),
+        eq(authSessions.tokenHash, tokenHash),
         isNull(authSessions.revokedAt),
         eq(users.status, 1),
       ),

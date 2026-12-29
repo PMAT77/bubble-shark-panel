@@ -134,8 +134,10 @@ const instanceOptions = computed<SelectOption[]>(() => {
   }))
 })
 
+const canManageDbSnapshots = computed(() => !props.hideDbSnapshots && hasPermission('settings:write'))
+
 function loadDbBackups() {
-  if (props.hideDbSnapshots) {
+  if (!canManageDbSnapshots.value) {
     dbRows.value = []
     return
   }
@@ -163,7 +165,7 @@ function triggerLoad() {
     rows.value = backupResponse.data ?? []
     instances.value = instanceResponse.data ?? []
   })
-  if (!props.hideDbSnapshots) {
+  if (canManageDbSnapshots.value) {
     loadDbBackups()
   }
 }
@@ -542,8 +544,8 @@ const columns = computed<DataTableColumns<BackupItem>>(() => {
       width: 190,
       render: (row) => {
         const buttons = []
-        // 下载是只读动作，服务端按 backup:read 把关（权限点清单里没有 backup:download）
-        if (row.status === 'completed' && hasPermission('backup:read')) {
+        // 下载含房间配置与集群令牌，服务端按 backup:download（敏感写权限）把关
+        if (row.status === 'completed' && hasPermission('backup:download')) {
           // 一次只下一个包：并发下载会互相抢磁盘与带宽，也更容易触发浏览器的多文件下载拦截
           buttons.push(h(NButton, {
             size: 'small',
@@ -629,8 +631,7 @@ const dbColumns = computed<DataTableColumns<BackupItem>>(() => [
     width: 190,
     render: (row) => {
       const buttons = []
-      // 下载是只读动作，服务端按 backup:read 把关（权限点清单里没有 backup:download）
-      if (row.status === 'completed' && hasPermission('backup:read')) {
+      if (row.status === 'completed' && hasPermission('settings:write')) {
         buttons.push(h(NButton, {
           size: 'small',
           quaternary: true,
@@ -640,7 +641,7 @@ const dbColumns = computed<DataTableColumns<BackupItem>>(() => [
           onClick: () => handleDownload(row),
         }, { default: () => '下载' }))
       }
-      if (row.status === 'completed' && hasPermission('backup:restore')) {
+      if (row.status === 'completed' && hasPermission('settings:write')) {
         buttons.push(h(NTooltip, { trigger: 'hover' }, {
           trigger: () => h(NButton, {
             size: 'small',
@@ -651,7 +652,7 @@ const dbColumns = computed<DataTableColumns<BackupItem>>(() => [
           default: () => '用该快照替换面板数据（面板会重启，当前登录会失效）',
         }))
       }
-      if (hasPermission('backup:delete')) {
+      if (hasPermission('settings:write')) {
         buttons.push(h(NButton, {
           size: 'small',
           quaternary: true,
@@ -794,7 +795,7 @@ onActivated(() => {
       </template>
     </NDataTable>
 
-    <section v-if="!hideDbSnapshots" class="db-snapshot-section">
+    <section v-if="canManageDbSnapshots" class="db-snapshot-section">
       <div>
         <h2 class="m-0 text-lg font-semibold">
           面板数据库快照
@@ -803,10 +804,10 @@ onActivated(() => {
           包含面板账号与设置，不含游戏存档。
         </p>
         <div class="mt-3 flex flex-wrap items-center gap-2">
-          <NButton type="warning" strong secondary @click="handleCreateDbBackup" v-if="hasPermission('backup:create')">
+          <NButton type="warning" strong secondary @click="handleCreateDbBackup" v-if="hasPermission('settings:write')">
             创建面板数据库快照
           </NButton>
-          <NButton :loading="importingSnapshot" @click="openSnapshotPicker" v-if="hasPermission('backup:import')">
+          <NButton :loading="importingSnapshot" @click="openSnapshotPicker" v-if="hasPermission('settings:write')">
             导入快照
           </NButton>
           <span v-if="importingSnapshot" class="text-xs text-muted-foreground">已上传 {{ uploadPercent }}%</span>

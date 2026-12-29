@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { ReadStream } from 'node:fs'
 import { getBackupById, getGameInstanceById } from '../../shared/db/index'
+import { DB_BACKUP_INSTANCE_ID } from '../../modules/system/db-snapshot-service'
 import {
   createBackupForConsumer,
   deleteBackupForConsumer,
@@ -30,7 +31,7 @@ export async function openBackupReadStream(
   backupId: string,
 ): Promise<{ ok: true, data: BackupReadStreamResult } | { ok: false, code: 'NOT_FOUND' | 'INVALID_PATH' | 'FILE_MISSING', message: string }> {
   const record = await getBackupById(backupId)
-  if (!record) {
+  if (!record || record.instanceId === DB_BACKUP_INSTANCE_ID || record.kind === 'database') {
     return { ok: false, code: 'NOT_FOUND', message: '备份记录不存在' }
   }
   if (!isInsideBackupsRoot(record.filePath)) {

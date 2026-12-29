@@ -3,6 +3,7 @@ import process from 'node:process'
 import type { FastifyInstance } from 'fastify'
 import type { ApiErrorResponse, ApiSuccessResponse } from '../../../../shared/contracts/api'
 import { instanceActionBodySchema } from '../../../../shared/contracts/instance'
+import { crashRecoveryUpdateRequestSchema } from '../../../../shared/contracts/crash-recovery'
 import { shardStartPayloadSchema } from '../../../../shared/contracts/shard'
 import { getGameInstanceById, listGameInstances, updateGameInstanceRuntime } from '../../shared/db/index'
 import { businessError, success } from '../../shared/http/response'
@@ -15,7 +16,15 @@ import {
   sendInstanceContainerCommand,
   stopInstanceContainer,
 } from './container-lifecycle'
-import { startInstanceExitWatch } from './exit-watch'
+import { startInstanceExitWatch, stopInstanceExitWatch } from './exit-watch'
+import {
+  clearInstanceManualStopAndReset,
+  markInstanceManualStop,
+  resolveCrashRecoveryConfig,
+  resolveCrashRecoveryState,
+  saveCrashRecoveryConfig,
+  stopCrashRecoveryService,
+} from './crash-recovery-service'
 import { registerInstanceInstallLogRoutes } from './install-log-routes'
 import { cancelInstallJob, isInstallJobActive, reconcileOrphanedSteamcmdOnPanelReady } from './install-service'
 import { registerInstanceCrudRoutes } from './instance-crud-routes'
@@ -55,11 +64,42 @@ function registerInstanceRouteHandlers(app: FastifyInstance) {
   registerInstanceInstallLogRoutes(app)
   registerInstanceCrudRoutes(app)
 
+  app.get('/app/instance/:instanceId/crash-recovery', async (request) => {
+    const instanceId = String((request.params as { instanceId?: string }).instanceId ?? '').trim()
+    if (!instanceId) return businessError('实例 ID 不能为空', request, ErrorCode.INVALID_PARAMS)
+    const authorized = await authorizeInstance(request, instanceId, 'instance:read')
+    if (authorized.error) return authorized.error
+    const current = await getGameInstanceById(instanceId)
+    if (!current) return businessError('实例不存在', request, ErrorCode.NOT_FOUND)
+    return success({
+      instanceId: current.id,
+      config: resolveCrashRecoveryConfig(current),
+      state: resolveCrashRecoveryState(current),
+    }, request)
+  })
+
+  app.put('/app/instance/:instanceId/crash-recovery', async (request) => {
+    const instanceId = String((request.params as { instanceId?: string }).instanceId ?? '').trim()
+    if (!instanceId) return businessError('实例 ID 不能为空', request, ErrorCode.INVALID_PARAMS)
+    const authorized = await authorizeInstance(request, instanceId, 'instance:lifecycle')
+    if (authorized.error) return authorized.error
+    const parsed = crashRecoveryUpdateRequestSchema.safeParse(request.body ?? {})
+    if (!parsed.success) return businessError('崩溃自动恢复配置参数无效', request, ErrorCode.INVALID_PARAMS)
+    const saved = await saveCrashRecoveryConfig(instanceId, parsed.data)
+    if (!saved) return businessError('实例不存在', request, ErrorCode.NOT_FOUND)
+    return success({
+      instanceId,
+      config: saved.config,
+      state: saved.state,
+    }, request)
+  })
+
   app.post('/app/instance/start', async (request): Promise<ApiSuccessResponse<{ isSuccess: boolean, taskId?: string }> | ApiErrorResponse> => {
     const body = instanceActionBodySchema.safeParse(request.body ?? {})
     if (!body.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     const authorized = await authorizeInstance(request, body.data.id, 'instance:lifecycle')
     if (authorized.error) return authorized.error
+    await clearInstanceManualStopAndReset(body.data.id)
     try {
       return await handleInstanceStart(app, request)
     }
@@ -75,6 +115,7 @@ function registerInstanceRouteHandlers(app: FastifyInstance) {
     if (!body.success) return businessError('请求参数无效', request, ErrorCode.INVALID_PARAMS)
     const authorized = await authorizeInstance(request, body.data.instanceId, 'instance:lifecycle')
     if (authorized.error) return authorized.error
+    await clearInstanceManualStopAndReset(body.data.instanceId)
     request.body = { ...body.data, id: body.data.instanceId }
     return handleInstanceStart(app, request, { target: body.data.shard })
   })
@@ -86,6 +127,7 @@ function registerInstanceRouteHandlers(app: FastifyInstance) {
     if (!id) return businessError('实例 ID 不能为空', request)
     const authorized = await authorizeInstance(request, id, 'instance:lifecycle')
     if (authorized.error) return authorized.error
+    await markInstanceManualStop(id)
     await cancelScheduledUpdate(id)
     const current = await getGameInstanceById(id)
     if (!current) return businessError('实例不存在', request, ErrorCode.NOT_FOUND)
@@ -116,6 +158,7 @@ function registerInstanceRouteHandlers(app: FastifyInstance) {
     const id = body.data.id
     const authorized = await authorizeInstance(request, id, 'instance:lifecycle')
     if (authorized.error) return authorized.error
+    await clearInstanceManualStopAndReset(id)
     const { restartInstanceCore } = await import('./restart-instance-core.ts')
     return restartInstanceCore(app, request, id, {
       autoAllocatePorts: body.data.autoAllocatePorts === true,
@@ -125,7 +168,11 @@ function registerInstanceRouteHandlers(app: FastifyInstance) {
   // 崩溃感知轮询：DB=running 但运行时无进程时标记异常退出并发布事件（单元测试环境不启动）
   startInstanceExitWatch(app)
   startMemoryProtectionWatch(app)
-  app.addHook('onClose', async () => { stopMemoryProtectionWatch() })
+  app.addHook('onClose', async () => {
+    stopInstanceExitWatch()
+    stopMemoryProtectionWatch()
+    stopCrashRecoveryService()
+  })
   if (process.env.BSP_UNIT_TEST !== '1') {
     let recovering = false
     const recover = async () => {

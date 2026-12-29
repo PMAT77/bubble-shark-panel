@@ -267,6 +267,13 @@
       "when": 1798354328321,
       "tag": "0037_supreme_dreadnoughts",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "6",
+      "when": 1798546964025,
+      "tag": "0038_medical_vengeance",
+      "breakpoints": true
     }
   ]
 }

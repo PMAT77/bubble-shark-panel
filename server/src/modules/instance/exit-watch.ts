@@ -8,6 +8,7 @@ import { inspectInstanceShardRuntime, isInstanceStopping, resolveInstanceContain
 import { getStartupSnapshot, startupIsActive } from './startup-state'
 import { reconcileCavesRuntime } from './runtime-reconciliation'
 import { reconcileManagedWorldRuntime } from './world-runtime-reconciliation'
+import { handleShardUnexpectedExit, maybeResetCrashRecoveryAfterStableRun } from './crash-recovery-service'
 
 const WATCH_INTERVAL_MS = 60_000
 /** 刚启动的实例不参与异常退出判定（容器注册/DB 同步存在短暂窗口） */
@@ -47,7 +48,9 @@ export async function reconcileUnexpectedExits(app: FastifyInstance): Promise<nu
     }
     let actuallyRunning: boolean
     if (instance.lastStartupReport?.worlds) {
-      if (await reconcileManagedWorldRuntime(app, instance)) detected++
+      const worldChanged = await reconcileManagedWorldRuntime(app, instance)
+      if (worldChanged) detected++
+      else if (worldChanged === false) await maybeResetCrashRecoveryAfterStableRun(instance)
       continue
     }
     try {
@@ -65,7 +68,9 @@ export async function reconcileUnexpectedExits(app: FastifyInstance): Promise<nu
       continue
     }
     if (actuallyRunning) {
-      if (await reconcileCavesRuntime(app, instance)) detected++
+      const caveChanged = await reconcileCavesRuntime(app, instance)
+      if (caveChanged) detected++
+      else if (caveChanged === false) await maybeResetCrashRecoveryAfterStableRun(instance)
       continue
     }
 
@@ -93,6 +98,13 @@ export async function reconcileUnexpectedExits(app: FastifyInstance): Promise<nu
       message: `实例「${refreshed?.name ?? instance.name}」进程异常退出`,
       severity: 'critical',
       at: exitAt,
+    })
+    void handleShardUnexpectedExit(app, {
+      instanceId: instance.id,
+      target: 'all',
+      targetLabel: '主世界',
+      reason: `主世界异常退出（${exitAt.replace('T', ' ').slice(0, 19)}）`,
+      crashKey: `master:${instance.runtimeStartedAt ?? instance.containerId ?? exitAt}`,
     })
     app.log.warn({ instanceId: instance.id }, '实例进程异常退出，已标记并发布事件')
   }

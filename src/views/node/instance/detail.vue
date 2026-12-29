@@ -9,6 +9,7 @@ import apiTunnel from '@/api/modules/tunnel'
 import apiWorld, { type InstanceWorldOverview } from '@/api/modules/world-config'
 import type { TunnelSharePayload } from '../../../../shared/contracts/tunnel'
 import InstanceTunnelCard from '@/components/tunnel/InstanceTunnelCard.vue'
+import CrashRecoveryCard from '@/components/instance/CrashRecoveryCard.vue'
 import TunnelShareModal from '@/components/tunnel/TunnelShareModal.vue'
 import TunnelWorkbench from '@/components/tunnel/TunnelWorkbench.vue'
 import { apiErrorMessage } from '@/utils/apiErrorMessage'
@@ -679,6 +680,10 @@ onBeforeUnmount(() => {
               :loading="worldOverviewLoading"
               :expected-world-count="cluster?.shardEnabled ? 2 : 1"
               @refreshed="() => loadDetail({ silent: true })"
+            />
+            <CrashRecoveryCard
+              v-if="instanceSupportsDstRoom(instance) && hasPermission('instance:read')"
+              :instance-id="instance.id"
             />
             <dl class="text-xs text-muted-foreground"><dt class="inline">实例 ID：</dt><dd class="inline break-all font-mono">{{ instance.id }}</dd></dl>
           </div>

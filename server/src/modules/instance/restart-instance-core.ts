@@ -15,6 +15,7 @@ import {
 import { getStartupSnapshot, startupIsActive } from './startup-state'
 import { instanceStartSource } from './start-source'
 import { isScheduledUpdateActive } from './scheduled-update'
+import { resumeCrashRecoveryAfterManagedAction, suspendCrashRecoveryForManagedAction } from './crash-recovery-service'
 
 export interface RestartInstanceCoreOptions {
   autoAllocatePorts?: boolean
@@ -60,44 +61,50 @@ export async function restartInstanceCore(
   if (current.status === 'pending_install' || current.status === 'installing' || isInstallJobActive(id)) {
     return businessError('实例正在安装中，请稍后再试', request)
   }
-  if (current.status === 'running' || current.containerId || startupIsActive(getStartupSnapshot(id, current.lastStartupReport))) {
-    try {
-      await stopInstanceContainer(id)
+  suspendCrashRecoveryForManagedAction(id)
+  try {
+    if (current.status === 'running' || current.containerId || startupIsActive(getStartupSnapshot(id, current.lastStartupReport))) {
+      try {
+        await stopInstanceContainer(id)
+      }
+      catch (error) {
+        const message = error instanceof Error ? error.message : '重启时停止实例失败'
+        const { updateGameInstanceRuntime } = await import('../../shared/db/index')
+        await updateGameInstanceRuntime(id, {
+          status: 'error',
+          lastError: message,
+          lastErrorPhase: 'runtime',
+        })
+        return businessError(message, request)
+      }
     }
-    catch (error) {
-      const message = error instanceof Error ? error.message : '重启时停止实例失败'
-      const { updateGameInstanceRuntime } = await import('../../shared/db/index')
-      await updateGameInstanceRuntime(id, {
-        status: 'error',
-        lastError: message,
-        lastErrorPhase: 'runtime',
-      })
-      return businessError(message, request)
+    const response = await instanceStartSource.run(options?.source ?? 'manual', () => app.inject({
+      method: 'POST',
+      url: '/app/instance/start',
+      headers: {
+        token: normalizeRequestToken(request.headers.token),
+      },
+      payload: {
+        id,
+        autoAllocatePorts: options?.autoAllocatePorts === true,
+      },
+    }))
+    if (response.statusCode >= 400) {
+      return businessError('实例重启失败', request)
     }
+    const payload = JSON.parse(response.body) as ApiSuccessResponse<{ isSuccess: boolean, taskId?: string }> | ApiErrorResponse
+    if ('error' in payload && payload.error) {
+      return businessError(
+        payload.error,
+        request,
+        payload.code ?? ErrorCode.BUSINESS_RULE_VIOLATION,
+        payload.data ?? {},
+      )
+    }
+    const taskId = payload.data?.taskId
+    return success({ isSuccess: true, ...(typeof taskId === 'string' ? { taskId } : {}) }, request)
   }
-  const response = await instanceStartSource.run(options?.source ?? 'manual', () => app.inject({
-    method: 'POST',
-    url: '/app/instance/start',
-    headers: {
-      token: normalizeRequestToken(request.headers.token),
-    },
-    payload: {
-      id,
-      autoAllocatePorts: options?.autoAllocatePorts === true,
-    },
-  }))
-  if (response.statusCode >= 400) {
-    return businessError('实例重启失败', request)
+  finally {
+    resumeCrashRecoveryAfterManagedAction(id)
   }
-  const payload = JSON.parse(response.body) as ApiSuccessResponse<{ isSuccess: boolean, taskId?: string }> | ApiErrorResponse
-  if ('error' in payload && payload.error) {
-    return businessError(
-      payload.error,
-      request,
-      payload.code ?? ErrorCode.BUSINESS_RULE_VIOLATION,
-      payload.data ?? {},
-    )
-  }
-  const taskId = payload.data?.taskId
-  return success({ isSuccess: true, ...(typeof taskId === 'string' ? { taskId } : {}) }, request)
 }

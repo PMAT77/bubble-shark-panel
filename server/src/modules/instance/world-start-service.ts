@@ -167,3 +167,101 @@ export async function runPreparedWorldStart(app: FastifyInstance, instance: DbGa
       lastError: message, runtimeWarning: message, lastErrorPhase: 'runtime', whereStartupTaskId: task.snapshot.taskId })
   }
 }
+
+/**
+ * 单独拉起多世界实例中一个已清理完成的非主从世界（用于崩溃自动恢复，绝不影响其他健康运行中的世界）。
+ */
+export async function startSingleManagedWorld(
+  app: FastifyInstance,
+  instance: DbGameInstance,
+  worldId: string,
+): Promise<{ ok: boolean, message?: string }> {
+  try {
+    if (!instance.installPath || !instance.lastStartupReport?.worlds) {
+      return { ok: false, message: '缺少多世界运行快照，无法单独拉起从世界' }
+    }
+    const worlds = readStartupWorlds(instance)
+    const targetWorld = worlds.find(world => world.id === worldId && world.enabled)
+    if (!targetWorld || targetWorld.role === 'master') {
+      return { ok: false, message: '仅支持对已启用的从世界执行单独拉起' }
+    }
+    const primary = worlds.find(world => world.role === 'master')
+    if (!primary) return { ok: false, message: '未找到主世界定义' }
+
+    const runtime = getContainerRuntime()
+    const report = structuredClone(instance.lastStartupReport)
+    const primaryState = report.worlds?.[primary.id]
+    const targetState = report.worlds?.[worldId]
+    if (!primaryState || !targetState) {
+      return { ok: false, message: '多世界运行态不完整' }
+    }
+    if (targetState.protectionStop) {
+      return { ok: false, message: '该世界已触发内存保护停机，必须手动重启' }
+    }
+    const primaryRef = await findRecordedWorldRef(runtime, instance.id, primary.id, primaryState)
+    const primaryInspect = primaryRef ? await runtime.inspect(primaryRef) : null
+    if (!primaryInspect?.running || primaryInspect.restarting) {
+      return { ok: false, message: '主世界未在运行，无法单独拉起从世界' }
+    }
+    const existingRef = await findRecordedWorldRef(runtime, instance.id, worldId, targetState)
+    if (existingRef) {
+      const inspected = await runtime.inspect(existingRef)
+      if (inspected.running && !inspected.restarting) {
+        return { ok: true, message: `${targetWorld.displayName}已在运行` }
+      }
+      return { ok: false, message: `${targetWorld.displayName}旧运行资源尚未清理完成` }
+    }
+
+    const { runtimeMode, gameDstImage, instancesRoot } = getServerContainerConfig()
+    let containerGameRoot = instance.installPath
+    let hostBinds: string[] | undefined
+    if (runtimeMode === 'docker') {
+      const bind = await resolveInstanceContainerBind(createDockerClient(), instance.installPath, instancesRoot)
+      if (bind.error) return { ok: false, message: bind.error }
+      containerGameRoot = bind.containerGameRoot
+      hostBinds = bind.hostBinds
+    }
+    const networkName = await runtime.ensureShardNetwork(instance.id)
+    const settings = resolveWorldStartupSettings(targetWorld, report.settings)
+    const spec = buildDstWorldContainerSpec({
+      instanceId: instance.id,
+      hostInstallPath: instance.installPath,
+      image: gameDstImage,
+      containerGameRoot,
+      worldId: targetWorld.id,
+    })
+    if (!spec) return { ok: false, message: '游戏文件不完整，无法重建从世界' }
+    spec.hostBinds = hostBinds
+    spec.networkName = networkName
+    spec.resourceLimits = settings.resourceLimits
+
+    const ref = await runtime.createShardContainer(spec)
+    await runtime.start(ref)
+    const inspected = await runtime.inspect(ref).catch(() => ({ ...ref, running: true, probeFailed: false }))
+    if (inspected.runtimeIdentity) ref.runtimeIdentity = inspected.runtimeIdentity
+
+    const now = new Date().toISOString()
+    targetState.state = 'ready'
+    targetState.startedAt = now
+    targetState.readyAt = now
+    targetState.cleanupCompleted = false
+    targetState.diagnosis = null
+    targetState.runtimeRef = { ...ref }
+    report.status = 'ready'
+    report.phase = 'ready'
+    report.diagnosis = null
+    report.updatedAt = now
+    await updateGameInstanceRuntime(instance.id, {
+      lastStartupReport: report,
+      runtimeWarning: null,
+      lastError: null,
+      runtimeFailureKind: null,
+      whereStatus: 'running',
+    })
+    app.log.info({ instanceId: instance.id, worldId }, '已单独拉起崩溃从世界')
+    return { ok: true, message: `${targetWorld.displayName}已重新拉起` }
+  }
+  catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : '单独拉起从世界失败' }
+  }
+}

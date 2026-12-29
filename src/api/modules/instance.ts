@@ -39,6 +39,10 @@ import type {
   OfflinePackageInspectResult,
 } from '../../../shared/contracts/instance'
 import type {
+  CrashRecoveryPayload,
+  CrashRecoveryUpdateRequest,
+} from '../../../shared/contracts/crash-recovery'
+import type {
   InstanceMaintenanceAnnounceStateDto,
   InstanceMaintenanceDraftDto,
   InstanceMaintenancePushLogDto,
@@ -126,6 +130,8 @@ export default {
   }) as Promise<{ data: { taskId?: string } }>,
   deleteInstance: (id: string, options?: { suppressErrorToast?: boolean }) => api.post('app/instance/delete', { id }, options),
   setInstanceAutoStart: (data: { id: string, autoStart: boolean }) => api.post('app/instance/auto-start', data) as Promise<{ data: { isSuccess: boolean, autoStart: boolean } }>,
+  getInstanceCrashRecovery: (instanceId: string) => api.get(`app/instance/${instanceId}/crash-recovery`) as Promise<{ data: CrashRecoveryPayload }>,
+  saveInstanceCrashRecovery: (instanceId: string, data: CrashRecoveryUpdateRequest) => api.put(`app/instance/${instanceId}/crash-recovery`, data) as Promise<{ data: CrashRecoveryPayload }>,
   getInstanceConnectInfo: (instanceId: string) => api.get('app/instance/connect-info', {
     params: { instanceId },
   }) as Promise<{ data: InstanceConnectInfo }>,

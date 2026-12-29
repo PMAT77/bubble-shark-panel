@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { ZodType } from 'zod'
 import { instanceResourceConfigSchema, instanceStartupSnapshotSchema } from '../../../../shared/contracts/instance-resources'
+import { crashRecoveryConfigSchema, crashRecoveryStateSchema, type CrashRecoveryConfig, type CrashRecoveryState } from '../../../../shared/contracts/crash-recovery'
 import { resolveInstanceUpdateState } from '../../../../shared/instance-update-state'
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import {
@@ -97,6 +98,8 @@ function mapDbGameInstance(row: {
   remoteBuildId: string | null
   updateCheckedAt: string | null
   autoStart: number | null
+  crashRecoveryConfig: string | null
+  crashRecoveryState: string | null
   createdAt: string
   updatedAt: string
 }): DbGameInstance {
@@ -126,6 +129,8 @@ function mapDbGameInstance(row: {
     updateCheckedAt: row.updateCheckedAt ?? null,
     updateCheckError: row.updateCheckError ?? null,
     autoStart: Number(row.autoStart ?? 0) === 1,
+    crashRecoveryConfig: parseStoredJson(row.crashRecoveryConfig, crashRecoveryConfigSchema),
+    crashRecoveryState: parseStoredJson(row.crashRecoveryState, crashRecoveryStateSchema),
     updateState: resolveInstanceUpdateState({ ...row, updateAvailable: Number(row.updateAvailable ?? 0) === 1 }),
   }
 }
@@ -165,6 +170,8 @@ function gameInstanceSelectFields() {
     remoteBuildId: gameInstances.remoteBuildId,
     updateCheckedAt: gameInstances.updateCheckedAt,
     autoStart: gameInstances.autoStart,
+    crashRecoveryConfig: gameInstances.crashRecoveryConfig,
+    crashRecoveryState: gameInstances.crashRecoveryState,
     createdAt: gameInstances.createdAt,
     updatedAt: gameInstances.updatedAt,
   }
@@ -624,6 +631,36 @@ export async function updateGameInstanceAutoStart(id: string, autoStart: boolean
   return getGameInstanceById(id)
 }
 
+export async function updateInstanceCrashRecoveryConfig(
+  id: string,
+  config: CrashRecoveryConfig | null,
+): Promise<DbGameInstance | undefined> {
+  const { drizzleDb } = ensureDb()
+  await drizzleDb
+    .update(gameInstances)
+    .set({
+      crashRecoveryConfig: config === null ? null : JSON.stringify(crashRecoveryConfigSchema.parse(config)),
+      updatedAt: nowIso(),
+    })
+    .where(eq(gameInstances.id, id))
+  return getGameInstanceById(id)
+}
+
+export async function updateInstanceCrashRecoveryState(
+  id: string,
+  state: CrashRecoveryState | null,
+): Promise<DbGameInstance | undefined> {
+  const { drizzleDb } = ensureDb()
+  await drizzleDb
+    .update(gameInstances)
+    .set({
+      crashRecoveryState: state === null ? null : JSON.stringify(crashRecoveryStateSchema.parse(state)),
+      updatedAt: nowIso(),
+    })
+    .where(eq(gameInstances.id, id))
+  return getGameInstanceById(id)
+}
+
 export async function updateGameInstanceRuntime(
   id: string,
   input: UpdateGameInstanceRuntimeInput,
@@ -654,6 +691,8 @@ export async function updateGameInstanceRuntime(
     localBuildId?: string | null
     remoteBuildId?: string | null
     updateCheckedAt?: string | null
+    crashRecoveryConfig?: string | null
+    crashRecoveryState?: string | null
     updatedAt: string
   } = {
     updatedAt: nowIso(),
@@ -734,6 +773,16 @@ export async function updateGameInstanceRuntime(
   }
   if (typeof input.updateCheckedAt !== 'undefined') {
     setPayload.updateCheckedAt = input.updateCheckedAt?.trim() || null
+  }
+  if (input.crashRecoveryConfig !== undefined) {
+    setPayload.crashRecoveryConfig = input.crashRecoveryConfig === null
+      ? null
+      : JSON.stringify(crashRecoveryConfigSchema.parse(input.crashRecoveryConfig))
+  }
+  if (input.crashRecoveryState !== undefined) {
+    setPayload.crashRecoveryState = input.crashRecoveryState === null
+      ? null
+      : JSON.stringify(crashRecoveryStateSchema.parse(input.crashRecoveryState))
   }
   const statusCondition = input.whereStatus
     ? and(

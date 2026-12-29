@@ -14,6 +14,7 @@ import { buildRuntimeFailureWarning, classifyRuntimeFailure } from './runtime-fa
 import { createReconciliationCache } from './reconciliation-cache'
 import { emitPanelEvent } from '../notify/events'
 import { reconcileManagedWorldRuntime } from './world-runtime-reconciliation'
+import { handleShardUnexpectedExit } from './crash-recovery-service'
 const LOCAL_NODE_ID = 'local-node'
 
 /** 与后台退出监控共用；未知返回 null，洞穴失败已处理返回 true。 */
@@ -28,6 +29,13 @@ export async function reconcileCavesRuntime(app: FastifyInstance, instance: DbGa
   if (!failure && probe.snapshot?.running && !probe.snapshot.restarting) return false
   if (failure) await stopFailedCaves(app, instance, failure.code, failure.message, failure.evidenceVersion)
   else await stopFailedCaves(app, instance, 'shard_exited', '洞穴分片异常退出，请手动启动洞穴')
+  void handleShardUnexpectedExit(app, {
+    instanceId: instance.id,
+    target: 'caves',
+    targetLabel: '洞穴分片',
+    reason: failure?.message ?? '洞穴分片异常退出',
+    crashKey: `caves:${cave.startedAt ?? instance.runtimeStartedAt ?? instance.id}`,
+  })
   return true
 }
 /** 运行期告警要落库的实例字段：文案 + 归因（归因供前端决定是否给出扩容引导） */
@@ -250,6 +258,13 @@ async function reconcileStaleRunningInstances(app: FastifyInstance, health: { co
     emitPanelEvent({ type: 'instance_exited_unexpectedly', subjectId: instance.id, subjectName: instance.name, severity: 'critical',
       at: new Date().toISOString(), occurrenceKey: `master:${instance.runtimeStartedAt ?? instance.containerId ?? instance.id}`,
       message: `实例「${instance.name}」主世界异常退出${cavesStillRunning ? '，已停止失去依赖的洞穴' : ''}；请手动启动` })
+    void handleShardUnexpectedExit(app, {
+      instanceId: instance.id,
+      target: 'all',
+      targetLabel: '主世界',
+      reason: '主世界异常退出',
+      crashKey: `master:${instance.runtimeStartedAt ?? instance.containerId ?? instance.id}`,
+    })
     app.log.info({ instanceId: instance.id }, '实例运行时不存在，已同步状态为已停止')
   }
   return reconciled

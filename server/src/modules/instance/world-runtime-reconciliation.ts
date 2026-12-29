@@ -8,6 +8,7 @@ import { findRecordedWorldRef } from './world-runtime-state'
 import { cleanupWorldRuntime } from './world-runtime-cleanup'
 import { ensureInstanceContainerLogFollow, findManagedWorldRuntimeFatalFailure, instanceRuntimeGeneration, isCurrentCavesStartGeneration, isInstanceStopping, isMemoryProtectionInFlight, protectExitedShardOom, runtimeMemoryEpoch, stopInstanceContainer } from './container-lifecycle'
 import { emitPanelEvent } from '../notify/events'
+import { handleShardUnexpectedExit } from './crash-recovery-service'
 
 const reconciling = new Set<string>()
 
@@ -77,6 +78,13 @@ export async function reconcileManagedWorldRuntime(app: FastifyInstance, instanc
       changed = true
       emitPanelEvent({ type: 'instance_exited_unexpectedly', subjectId: instance.id, subjectName: instance.name, severity: 'critical',
         at: new Date().toISOString(), occurrenceKey: `world:${report.taskId}:${id}`, message })
+      void handleShardUnexpectedExit(app, {
+        instanceId: instance.id,
+        target: world.role === 'master' ? 'all' : id,
+        targetLabel: world.displayName,
+        reason: message,
+        crashKey: `world:${report.taskId}:${id}:${world.startedAt ?? ''}`,
+      })
       if (world.role === 'master') return true
     }
     if (!stale()) await ensureInstanceContainerLogFollow(instance.id)

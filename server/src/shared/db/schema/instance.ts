@@ -65,6 +65,10 @@ export const gameInstances = sqliteTable('game_instances', {
   updateCheckedAt: text('update_checked_at'),
   /** 是否随面板启动自动开启（主要用于 embedded 单容器模式） */
   autoStart: integer('auto_start').notNull().default(0),
+  /** 分片崩溃自动恢复配置（JSON，null 表示默认关闭） */
+  crashRecoveryConfig: text('crash_recovery_config'),
+  /** 分片崩溃自动恢复运行态与最近记录（JSON） */
+  crashRecoveryState: text('crash_recovery_state'),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 })

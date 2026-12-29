@@ -1,5 +1,6 @@
 import type { NotifyChannelType } from '../../../../shared/contracts/notify'
 import type { InstanceResourceConfig, InstanceStartupSnapshot } from '../../../../shared/contracts/instance-resources'
+import type { CrashRecoveryConfig, CrashRecoveryState } from '../../../../shared/contracts/crash-recovery'
 
 export interface SessionTokenBundle {
   accessToken: string
@@ -142,6 +143,8 @@ export interface DbGameInstance {
   remoteBuildId: string | null
   updateCheckedAt: string | null
   autoStart: boolean
+  crashRecoveryConfig?: CrashRecoveryConfig | null
+  crashRecoveryState?: CrashRecoveryState | null
   createdAt: string
   updatedAt: string
 }
@@ -202,6 +205,8 @@ export interface UpdateGameInstanceRuntimeInput {
   localBuildId?: string | null
   remoteBuildId?: string | null
   updateCheckedAt?: string | null
+  crashRecoveryConfig?: CrashRecoveryConfig | null
+  crashRecoveryState?: CrashRecoveryState | null
 }
 
 export interface DbInstanceMod {

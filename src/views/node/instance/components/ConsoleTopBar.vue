@@ -5,13 +5,17 @@ import { routeToOpsBackups } from '@/navigation/game-routes'
 import { NButton, NModal, NSpace, NTag, NTooltip } from 'naive-ui'
 import { computed, ref, watch } from 'vue'
 import AiBrandIcon from '@/components/ai/AiBrandIcon.vue'
+import {
+  type ConnectCopyMode,
+  getConnectModeMeta,
+  getNextConnectMode,
+  resolveConnectCommand,
+} from '../connectCommand'
 import ConsoleConnectCard from './ConsoleConnectCard.vue'
 
 defineOptions({
   name: 'ConsoleTopBar',
 })
-
-type ConnectCopyMode = 'public' | 'local' | 'lan'
 
 const props = defineProps<{
   instanceId: string
@@ -55,22 +59,14 @@ watch(() => props.connectInfo, (info) => {
   }
 }, { immediate: true })
 
-const connectLabel = computed(() =>
-  connectMode.value === 'local' ? '本机' : connectMode.value === 'lan' ? '局域网' : '公网',
+const connectLabel = computed(() => getConnectModeMeta(connectMode.value).shortLabel)
+
+const activeConnectCommand = computed(() =>
+  resolveConnectCommand(props.connectInfo, connectMode.value, { allowLocalPortFallback: false }),
 )
 
-const activeConnectCommand = computed(() => {
-  const info = props.connectInfo
-  if (!info) return ''
-  if (connectMode.value === 'local') return info.localCommand
-  if (connectMode.value === 'lan') return info.lanCommand ?? ''
-  return info.command
-})
-
 function cycleConnectMode() {
-  const order: ConnectCopyMode[] = ['public', 'local', 'lan']
-  const idx = order.indexOf(connectMode.value)
-  connectMode.value = order[(idx + 1) % order.length]!
+  connectMode.value = getNextConnectMode(connectMode.value)
 }
 
 async function copyConnectCommand() {
@@ -84,7 +80,7 @@ async function copyConnectCommand() {
     faToast.error('复制失败，请点「详情」手动复制')
     return
   }
-  faToast.success(`${connectLabel.value}直连命令已复制`)
+  faToast.success(`${getConnectModeMeta(connectMode.value).copyLabel}命令已复制`)
 }
 
 function goSnapshots() {

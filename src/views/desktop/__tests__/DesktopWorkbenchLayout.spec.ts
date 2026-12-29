@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { NAlert, NModal } from 'naive-ui'
+import { NAlert, NDropdown, NModal } from 'naive-ui'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, inject, onActivated, onDeactivated, onMounted, reactive } from 'vue'
 import DesktopWorkbenchLayout from '../DesktopWorkbenchLayout.vue'
@@ -11,11 +11,15 @@ const {
   replaceMock,
   mockRoute,
   getInstanceListMock,
+  getInstanceConnectInfoMock,
   deleteInstanceMock,
   getRoomSummariesMock,
   getDesktopNetworkSettingsMock,
   updateDesktopPreferencesMock,
   importLocalSaveDirectoryMock,
+  getTunnelStatusMock,
+  getTunnelInstanceInfoMock,
+  copyTextToClipboardMock,
 } = vi.hoisted(() => ({
   pushMock: vi.fn(),
   replaceMock: vi.fn(),
@@ -26,11 +30,15 @@ const {
     query: {} as Record<string, string>,
   },
   getInstanceListMock: vi.fn(),
+  getInstanceConnectInfoMock: vi.fn(),
   deleteInstanceMock: vi.fn(),
   getRoomSummariesMock: vi.fn(),
   getDesktopNetworkSettingsMock: vi.fn(),
   updateDesktopPreferencesMock: vi.fn(),
   importLocalSaveDirectoryMock: vi.fn(),
+  getTunnelStatusMock: vi.fn(),
+  getTunnelInstanceInfoMock: vi.fn(),
+  copyTextToClipboardMock: vi.fn(),
 }))
 
 const reactiveRoute = reactive(mockRoute)
@@ -59,13 +67,24 @@ vi.mock('@/composables/useScheduleRunNotifier', () => ({
 vi.mock('@/api/modules/instance', () => ({
   default: {
     getInstanceList: getInstanceListMock,
-    getInstanceConnectInfo: vi.fn().mockResolvedValue({ data: { command: 'c_connect("127.0.0.1", 10999)' } }),
+    getInstanceConnectInfo: getInstanceConnectInfoMock,
     getInstanceWorldState: vi.fn().mockResolvedValue({ data: { available: false, cycles: null, season: null } }),
     startInstance: vi.fn(),
     stopInstance: vi.fn(),
     updateInstance: vi.fn(),
     deleteInstance: deleteInstanceMock,
   },
+}))
+
+vi.mock('@/api/modules/tunnel', () => ({
+  default: {
+    getTunnelStatus: getTunnelStatusMock,
+    getTunnelInstanceInfo: getTunnelInstanceInfoMock,
+  },
+}))
+
+vi.mock('@/utils/copyToClipboard', () => ({
+  copyTextToClipboard: copyTextToClipboardMock,
 }))
 
 vi.mock('@/api/modules/dst-summary', () => ({
@@ -179,6 +198,33 @@ describe('DesktopWorkbenchLayout.vue', () => {
     reactiveRoute.query = {}
 
     getInstanceListMock.mockResolvedValue({ data: sampleInstances })
+    getInstanceConnectInfoMock.mockResolvedValue({
+      data: {
+        running: true,
+        command: 'c_connect("203.0.113.10", 10999)',
+        localCommand: 'c_connect("127.0.0.1", 10999)',
+        lanCommand: 'c_connect("192.168.1.8", 10999)',
+        host: '203.0.113.10',
+        port: 10999,
+        udpPorts: [10999, 11000],
+        roomName: '主世界档',
+        networkMode: 'public',
+        networkModeLabel: '公网（Klei 列表）',
+        hasPassword: false,
+        hostSourceLabel: '出站 IP 探测',
+        isPlaceholder: false,
+        preferredMode: 'local',
+        hints: [],
+        consoleShards: { masterRunning: true, cavesConfigured: false, cavesRunning: false },
+      },
+    })
+    getTunnelStatusMock.mockResolvedValue({
+      data: { pluginEnabled: false, running: false, role: null },
+    })
+    getTunnelInstanceInfoMock.mockResolvedValue({
+      data: { pluginEnabled: false, tunnelRunning: false, directCommand: null, virtualIp: null },
+    })
+    copyTextToClipboardMock.mockResolvedValue(true)
     getRoomSummariesMock.mockResolvedValue({ data: { items: [], collectedAt: '2026-01-01T00:00:00.000Z' } })
     getDesktopNetworkSettingsMock.mockResolvedValue({
       data: { lanAccessEnabled: false, port: 8888, host: '127.0.0.1', lanAddresses: [], hasCustomPassword: false },
@@ -476,6 +522,69 @@ describe('DesktopWorkbenchLayout.vue', () => {
 
     resolveImport()
     await flushPromises()
+    wrapper.unmount()
+  })
+
+  it('defaults direct-connect copy to preferredMode, allows switching between local/lan/public/tunnel, and opens connect detail modal', async () => {
+    getInstanceListMock.mockResolvedValue({
+      data: [
+        { ...sampleInstances[0], status: 'running', runtimeReadyAt: '2026-01-01T00:01:00.000Z' },
+        sampleInstances[1],
+      ],
+    })
+    getTunnelStatusMock.mockResolvedValue({
+      data: { pluginEnabled: true, running: true, role: 'host' },
+    })
+    getTunnelInstanceInfoMock.mockResolvedValue({
+      data: {
+        pluginEnabled: true,
+        tunnelRunning: true,
+        directCommand: 'c_connect("10.144.42.1", 10999)',
+        virtualIp: '10.144.42.1',
+      },
+    })
+
+    const wrapper = mount(DesktopWorkbenchLayout, {
+      global: { stubs: { FaIcon: true, RouterView: true } },
+    })
+    await flushPromises()
+
+    const copyBtn = () => wrapper.findAll('header button').find(btn => btn.text().includes('复制直连'))
+    expect(copyBtn()?.text().trim()).toBe('复制直连 · 本机')
+
+    await copyBtn()!.trigger('click')
+    await flushPromises()
+    expect(copyTextToClipboardMock).toHaveBeenLastCalledWith('c_connect("127.0.0.1", 10999)')
+
+    const connectDropdown = wrapper.findAllComponents(NDropdown).find(dd =>
+      (dd.props('options') as Array<{ key?: string }>).some(opt => opt.key === 'local'),
+    )
+    expect(connectDropdown).toBeDefined()
+
+    // 切到局域网并自动复制
+    connectDropdown!.vm.$emit('select', 'lan')
+    await flushPromises()
+    expect(copyTextToClipboardMock).toHaveBeenLastCalledWith('c_connect("192.168.1.8", 10999)')
+    expect(copyBtn()?.text().trim()).toBe('复制直连 · 局域网')
+
+    // 切到公网并自动复制
+    connectDropdown!.vm.$emit('select', 'public')
+    await flushPromises()
+    expect(copyTextToClipboardMock).toHaveBeenLastCalledWith('c_connect("203.0.113.10", 10999)')
+    expect(copyBtn()?.text().trim()).toBe('复制直连 · 公网')
+
+    // 切到异地组网并自动复制
+    connectDropdown!.vm.$emit('select', 'tunnel')
+    await flushPromises()
+    expect(copyTextToClipboardMock).toHaveBeenLastCalledWith('c_connect("10.144.42.1", 10999)')
+    expect(copyBtn()?.text().trim()).toBe('复制直连 · 组网')
+
+    // 打开连接详情弹窗
+    connectDropdown!.vm.$emit('select', 'detail')
+    await flushPromises()
+    const detailModal = wrapper.findAllComponents(NModal).find(m => m.props('title') === '连接与加入详情')
+    expect(detailModal?.props('show')).toBe(true)
+
     wrapper.unmount()
   })
 })

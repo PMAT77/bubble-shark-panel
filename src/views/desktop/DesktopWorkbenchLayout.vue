@@ -3,6 +3,7 @@ import { useElementSize } from '@vueuse/core'
 import {
   NAlert,
   NButton,
+  NButtonGroup,
   NDropdown,
   NInput,
   NModal,
@@ -12,7 +13,7 @@ import {
   useMessage,
 } from 'naive-ui'
 import type { DropdownOption } from 'naive-ui'
-import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
+import { computed, h, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import apiBackup from '@/api/modules/backup'
 import apiCluster from '@/api/modules/cluster'
 import apiDstSummary, { type DstRoomSummaryDto } from '@/api/modules/dst-summary'
@@ -23,9 +24,20 @@ import { useScheduleRunNotifier } from '@/composables/useScheduleRunNotifier'
 import { resolveRouterViewKey } from '@/router/view-key'
 import { copyTextToClipboard } from '@/utils/copyToClipboard'
 import { getDesktopBridge } from '@/utils/desktop-bridge'
+import ConsoleConnectCard from '@/views/node/instance/components/ConsoleConnectCard.vue'
+import {
+  type ConnectCopyMode,
+  extractConnectEndpoint,
+  getAvailableConnectModes,
+  getConnectModeMeta,
+  resolveActiveConnectMode,
+  resolveConnectCommand,
+  resolveConnectEmptyHint,
+} from '@/views/node/instance/connectCommand'
 import { dstSeasonLabel } from '@/views/node/instance/instanceCommandShortcuts'
 import { getCurrentStartupFailure, isPrimaryWorldReady } from '@/views/node/instance/startupPresentation'
 import type { DesktopReleaseNotesState, LocalKleiSaveCandidate } from '../../../shared/contracts/desktop-ipc'
+import type { InstanceTunnelInfo } from '../../../shared/contracts/tunnel'
 import DesktopReleaseNotesModal from './DesktopReleaseNotesModal.vue'
 import AiFloatingWidget from '@/components/ai/AiFloatingWidget.vue'
 import {
@@ -58,6 +70,10 @@ const instances = ref<InstanceItem[]>([])
 const roomSummaryMap = ref<Record<string, DstRoomSummaryDto>>({})
 const networkSettings = ref<DesktopNetworkSettings | null>(null)
 const connectMap = ref<Record<string, InstanceConnectInfo>>({})
+const tunnelInfoMap = ref<Record<string, InstanceTunnelInfo>>({})
+const connectModeMap = ref<Record<string, ConnectCopyMode>>({})
+const showConnectDetailModal = ref(false)
+const connectDetailLoading = ref(false)
 const tunnelEnabled = ref(false)
 const tunnelRunning = ref(false)
 const tunnelRole = ref<'host' | 'guest' | null>(null)
@@ -312,16 +328,6 @@ async function fetchWorkbenchData(silent = false) {
     }
 
     const current = activeInstance.value
-    if (current && current.status === 'running') {
-      const infoRes = await apiInstance.getInstanceConnectInfo(current.id).catch(() => null)
-      if (infoRes?.data) {
-        connectMap.value = { ...connectMap.value, [current.id]: infoRes.data }
-      }
-      void refreshActiveWorldState(current)
-    }
-    else {
-      worldStateLabel.value = ''
-    }
     if (hasPermission('tunnel:read')) {
       const tunnelRes = await apiTunnel.getTunnelStatus().catch(() => null)
       tunnelEnabled.value = Boolean(tunnelRes?.data?.pluginEnabled)
@@ -332,6 +338,13 @@ async function fetchWorkbenchData(silent = false) {
       tunnelEnabled.value = false
       tunnelRunning.value = false
       tunnelRole.value = null
+    }
+    if (current && current.status === 'running') {
+      await loadInstanceConnectContext(current.id)
+      void refreshActiveWorldState(current)
+    }
+    else {
+      worldStateLabel.value = ''
     }
   }
   finally {
@@ -398,9 +411,12 @@ onBeforeUnmount(() => {
 
 watch(
   () => [activeInstanceId.value, activeInstance.value?.status, activeInstance.value?.runtimeReadyAt] as const,
-  ([id]) => {
+  ([id, status]) => {
     if (id) {
       void persistLastActiveInstanceId(id)
+    }
+    if (id && status === 'running' && !connectMap.value[id]) {
+      void loadInstanceConnectContext(id)
     }
     void refreshActiveWorldState(activeInstance.value)
   },
@@ -464,17 +480,152 @@ const activePrimaryActionLabel = computed(() => {
   return activeStartupFailure.value && activeStartupFailure.value.kind !== 'token_invalid' ? '重试启动' : '启动世界'
 })
 
-async function handleCopyConnectCode() {
+const activeConnectInfo = computed(() =>
+  activeInstance.value ? connectMap.value[activeInstance.value.id] ?? null : null,
+)
+
+const activeTunnelInfo = computed(() =>
+  activeInstance.value ? tunnelInfoMap.value[activeInstance.value.id] ?? null : null,
+)
+
+const activeTunnelCommand = computed(() =>
+  activeTunnelInfo.value?.tunnelRunning
+    ? (activeTunnelInfo.value.directCommand || null)
+    : null,
+)
+
+const activeConnectMode = computed<ConnectCopyMode>(() => {
+  const item = activeInstance.value
+  if (!item) return 'local'
+  return resolveActiveConnectMode(
+    activeConnectInfo.value,
+    connectModeMap.value[item.id] ?? null,
+    {
+      gamePort: item.gamePort,
+      tunnelCommand: activeTunnelCommand.value,
+    },
+  )
+})
+
+const activeConnectButtonLabel = computed(() => {
+  const item = activeInstance.value
+  if (!item || item.status !== 'running') return '复制直连代码'
+  return `复制直连 · ${getConnectModeMeta(activeConnectMode.value).shortLabel}`
+})
+
+async function loadInstanceConnectContext(instanceId: string) {
+  const [infoRes, tunnelInfoRes] = await Promise.all([
+    apiInstance.getInstanceConnectInfo(instanceId).catch(() => null),
+    hasPermission('tunnel:read') && tunnelEnabled.value && tunnelRunning.value
+      ? apiTunnel.getTunnelInstanceInfo?.(instanceId).catch(() => null)
+      : Promise.resolve(null),
+  ])
+  if (infoRes?.data) {
+    connectMap.value = { ...connectMap.value, [instanceId]: infoRes.data }
+  }
+  if (tunnelInfoRes?.data) {
+    tunnelInfoMap.value = { ...tunnelInfoMap.value, [instanceId]: tunnelInfoRes.data }
+  }
+}
+
+const connectDropdownOptions = computed<DropdownOption[]>(() => {
+  const item = activeInstance.value
+  if (!item) return []
+  const info = activeConnectInfo.value
+  const tunnelCommand = activeTunnelCommand.value
+  const selectedMode = activeConnectMode.value
+  const modeOptions: DropdownOption[] = getAvailableConnectModes(tunnelCommand).map((mode) => {
+    const meta = getConnectModeMeta(mode)
+    const command = resolveConnectCommand(info, mode, {
+      gamePort: item.gamePort,
+      tunnelCommand,
+    })
+    const endpoint = extractConnectEndpoint(command)
+    const isSelected = mode === selectedMode
+    return {
+      key: mode,
+      disabled: !command,
+      label: () => h(
+        'div',
+        { class: 'flex min-w-[216px] items-center justify-between gap-4 py-0.5' },
+        [
+          h('span', { class: 'inline-flex items-center gap-1.5 whitespace-nowrap' }, [
+            h(
+              'span',
+              {
+                class: isSelected
+                  ? 'inline-block w-3 text-center font-semibold text-[#F5B36B]'
+                  : 'inline-block w-3 text-center opacity-0',
+              },
+              '✓',
+            ),
+            h('span', { class: isSelected ? 'font-medium text-[#FAF4EE]' : undefined }, meta.title),
+          ]),
+          h(
+            'span',
+            { class: 'max-w-[148px] truncate font-mono text-[11px] opacity-65' },
+            endpoint || resolveConnectEmptyHint(info, mode),
+          ),
+        ],
+      ),
+    }
+  })
+
+  return [
+    ...modeOptions,
+    { key: 'connect-divider', type: 'divider' },
+    { key: 'detail', label: '查看连接详情…' },
+  ]
+})
+
+async function handleCopyConnectCode(targetMode?: ConnectCopyMode) {
   const item = activeInstance.value
   if (!item) return
-  const info = connectMap.value[item.id] ?? (await apiInstance.getInstanceConnectInfo(item.id).catch(() => null))?.data
-  const text = info?.command || info?.localCommand || (item.gamePort ? `c_connect("127.0.0.1", ${item.gamePort})` : '')
+  if (!connectMap.value[item.id]) {
+    await loadInstanceConnectContext(item.id)
+  }
+  const info = connectMap.value[item.id] ?? null
+  const tunnelCommand = activeTunnelCommand.value
+  const mode = targetMode ?? resolveActiveConnectMode(
+    info,
+    connectModeMap.value[item.id] ?? null,
+    {
+      gamePort: item.gamePort,
+      tunnelCommand,
+    },
+  )
+  if (targetMode) {
+    connectModeMap.value = { ...connectModeMap.value, [item.id]: mode }
+  }
+  const text = resolveConnectCommand(info, mode, {
+    gamePort: item.gamePort,
+    tunnelCommand,
+  })
   if (!text) {
     message.warning('世界启动就绪后可复制直连代码')
     return
   }
   if (await copyTextToClipboard(text)) {
-    message.success('已复制控制台直连代码')
+    message.success(`已复制${getConnectModeMeta(mode).copyLabel}命令`)
+  }
+}
+
+async function handleConnectDropdownSelect(key: string) {
+  const item = activeInstance.value
+  if (!item) return
+  if (key === 'detail') {
+    showConnectDetailModal.value = true
+    connectDetailLoading.value = true
+    try {
+      await loadInstanceConnectContext(item.id)
+    }
+    finally {
+      connectDetailLoading.value = false
+    }
+    return
+  }
+  if (key === 'local' || key === 'lan' || key === 'public' || key === 'tunnel') {
+    await handleCopyConnectCode(key)
   }
 }
 
@@ -878,9 +1029,30 @@ async function handleConfirmDeleteInstance() {
             >
               邀请好友
             </NButton>
-            <NButton size="small" :disabled="activeInstance.status !== 'running'" @click="handleCopyConnectCode">
-              复制直连代码
-            </NButton>
+            <NButtonGroup size="small" class="shrink-0">
+              <NButton
+                class="whitespace-nowrap"
+                :disabled="activeInstance.status !== 'running'"
+                @click="handleCopyConnectCode()"
+              >
+                {{ activeConnectButtonLabel }}
+              </NButton>
+              <NDropdown
+                trigger="click"
+                placement="bottom-end"
+                :disabled="activeInstance.status !== 'running'"
+                :options="connectDropdownOptions"
+                @select="k => handleConnectDropdownSelect(String(k))"
+              >
+                <NButton
+                  class="!px-1.5"
+                  :disabled="activeInstance.status !== 'running'"
+                  aria-label="切换直连命令类型"
+                >
+                  <FaIcon name="i-lucide:chevron-down" class="size-3.5" />
+                </NButton>
+              </NDropdown>
+            </NButtonGroup>
             <NButton v-if="bridge && activeInstance.installPath" size="small" @click="handleOpenInstallDir">
               打开目录
             </NButton>
@@ -1019,6 +1191,21 @@ async function handleConfirmDeleteInstance() {
           </NButton>
         </div>
       </div>
+    </NModal>
+
+    <!-- 连接与加入详情弹窗 -->
+    <NModal
+      v-model:show="showConnectDetailModal"
+      preset="card"
+      title="连接与加入详情"
+      style="width: 560px; max-width: 94vw;"
+    >
+      <ConsoleConnectCard
+        :connect-info="activeConnectInfo"
+        :loading="connectDetailLoading"
+        :tunnel-command="activeTunnelCommand"
+        :tunnel-virtual-ip="activeTunnelInfo?.virtualIp ?? null"
+      />
     </NModal>
 
     <!-- 删除世界二次确认弹窗 -->

@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { NAlert, NInput, NModal, NSelect } from 'naive-ui'
+import { NAlert, NDropdown, NInput, NModal, NSelect } from 'naive-ui'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import WorldGallery from '../WorldGallery.vue'
 import WorldEmptyIllustration from '../components/WorldEmptyIllustration.vue'
@@ -13,6 +13,7 @@ const {
   stopInstanceMock,
   getInstanceConnectInfoMock,
   importLocalSaveDirectoryMock,
+  copyTextToClipboardMock,
 } = vi.hoisted(() => ({
   pushMock: vi.fn(),
   replaceMock: vi.fn(),
@@ -21,6 +22,7 @@ const {
   stopInstanceMock: vi.fn(),
   getInstanceConnectInfoMock: vi.fn(),
   importLocalSaveDirectoryMock: vi.fn(),
+  copyTextToClipboardMock: vi.fn(),
 }))
 
 vi.mock('vue-router', () => ({
@@ -53,6 +55,10 @@ vi.mock('@/api/modules/backup', () => ({
   },
 }))
 
+vi.mock('@/utils/copyToClipboard', () => ({
+  copyTextToClipboard: copyTextToClipboardMock,
+}))
+
 vi.mock('naive-ui', async (importOriginal) => {
   const actual = await importOriginal<typeof import('naive-ui')>()
   return {
@@ -69,6 +75,7 @@ vi.mock('naive-ui', async (importOriginal) => {
 describe('WorldGallery.vue', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    copyTextToClipboardMock.mockResolvedValue(true)
     localStorage.clear()
     sessionStorage.clear()
     window.bspDesktop = {
@@ -428,5 +435,60 @@ describe('WorldGallery.vue', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('篝火测试服')
+  })
+
+  it('copies preferredMode direct command by default and lets users switch local/lan/public in gallery cards', async () => {
+    getInstanceListMock.mockResolvedValue({
+      data: [
+        { id: 'inst-1', name: '篝火测试服', status: 'running', runtimeReadyAt: '2026-01-01T00:01:00.000Z', gamePort: 10999 },
+      ],
+    })
+    getInstanceConnectInfoMock.mockResolvedValue({
+      data: {
+        running: true,
+        command: 'c_connect("203.0.113.10", 10999)',
+        localCommand: 'c_connect("127.0.0.1", 10999)',
+        lanCommand: 'c_connect("192.168.1.8", 10999)',
+        host: '203.0.113.10',
+        port: 10999,
+        udpPorts: [10999],
+        roomName: '篝火测试服',
+        networkMode: 'public',
+        networkModeLabel: '公开大厅',
+        hasPassword: false,
+        hostSourceLabel: '出站 IP 探测',
+        isPlaceholder: false,
+        preferredMode: 'local',
+        hints: [],
+        consoleShards: { masterRunning: true, cavesConfigured: false, cavesRunning: false },
+      },
+    })
+
+    const wrapper = mount(WorldGallery, { global: { stubs: { FaIcon: true } } })
+    await flushPromises()
+
+    const copyBtn = () => wrapper.findAll('button').find(b => b.text().includes('直连'))
+    expect(copyBtn()?.text().trim()).toBe('复制本机直连')
+
+    await copyBtn()!.trigger('click')
+    await flushPromises()
+    expect(copyTextToClipboardMock).toHaveBeenLastCalledWith('c_connect("127.0.0.1", 10999)')
+
+    const connectDropdown = wrapper.findAllComponents(NDropdown).find(dd =>
+      (dd.props('options') as Array<{ key?: string }>).some(opt => opt.key === 'local'),
+    )
+    expect(connectDropdown).toBeDefined()
+
+    connectDropdown!.vm.$emit('select', 'lan')
+    await flushPromises()
+    expect(copyTextToClipboardMock).toHaveBeenLastCalledWith('c_connect("192.168.1.8", 10999)')
+    expect(copyBtn()?.text().trim()).toBe('复制局域网直连')
+
+    connectDropdown!.vm.$emit('select', 'public')
+    await flushPromises()
+    expect(copyTextToClipboardMock).toHaveBeenLastCalledWith('c_connect("203.0.113.10", 10999)')
+    expect(copyBtn()?.text().trim()).toBe('复制公网直连')
+
+    wrapper.unmount()
   })
 })

@@ -2,12 +2,16 @@
 import type { InstanceConnectInfo } from '@/api/modules/instance'
 import { copyTextToClipboard } from '@/utils/copyToClipboard'
 import { NButton, NCard, NDescriptions, NDescriptionsItem, NSpin, NTooltip } from 'naive-ui'
+import {
+  type ConnectCopyMode,
+  getConnectModeMeta,
+  getNextConnectMode,
+  resolveConnectCommand,
+} from '../connectCommand'
 
 defineOptions({
   name: 'ConsoleConnectCard',
 })
-
-type ConnectCopyMode = 'public' | 'local' | 'lan' | 'tunnel'
 
 const props = defineProps<{
   connectInfo: InstanceConnectInfo | null
@@ -19,12 +23,6 @@ const props = defineProps<{
 const connectDisplayMode = ref<ConnectCopyMode>('public')
 // 只在首次拿到 connectInfo 时套用面板推荐档位，避免轮询覆盖用户的手动切换
 let connectModeApplied = false
-
-const availableConnectModes = computed<ConnectCopyMode[]>(() =>
-  props.tunnelCommand?.trim()
-    ? ['public', 'local', 'lan', 'tunnel']
-    : ['public', 'local', 'lan'],
-)
 
 watch(() => props.connectInfo, (info) => {
   if (!info) {
@@ -42,34 +40,40 @@ const connectDisplayBlock = computed(() => {
   if (!info) {
     return null
   }
-  if (connectDisplayMode.value === 'local') {
+  const mode = connectDisplayMode.value
+  const meta = getConnectModeMeta(mode)
+  const command = resolveConnectCommand(info, mode, {
+    tunnelCommand: props.tunnelCommand,
+    allowLocalPortFallback: false,
+  })
+  if (mode === 'local') {
     return {
-      title: '本机进服',
-      command: info.localCommand,
+      title: meta.title,
+      command,
       hint: '游戏和面板在同一台电脑上时用这一档。',
     }
   }
-  if (connectDisplayMode.value === 'lan') {
+  if (mode === 'lan') {
     return {
-      title: '局域网进服',
-      command: info.lanCommand ?? '',
-      hint: info.lanCommand
+      title: meta.title,
+      command,
+      hint: command
         ? '同一 WiFi 或内网的其他电脑用这一档。'
         : '没能自动识别内网地址，请在服务器上查看本机 IP 后手动填写。',
     }
   }
-  if (connectDisplayMode.value === 'tunnel') {
+  if (mode === 'tunnel') {
     return {
-      title: '异地组网',
-      command: props.tunnelCommand ?? '',
+      title: meta.title,
+      command,
       hint: props.tunnelVirtualIp
         ? `EasyTier 虚拟内网（${props.tunnelVirtualIp}），好友加入同一房间码后使用。`
         : 'EasyTier 异地组网运行中，好友加入同一房间码后使用。',
     }
   }
   return {
-    title: '公网 / 对外',
-    command: info.command,
+    title: meta.title,
+    command,
     hint: '云服务器，或已做端口映射的独立主机用这一档。',
   }
 })
@@ -80,10 +84,8 @@ const canCopyConnectDisplay = computed(() => {
 })
 
 const connectModeToggleTitle = computed(() => {
-  const modes = availableConnectModes.value
-  const idx = modes.indexOf(connectDisplayMode.value)
-  const next = modes[(idx + 1) % modes.length]
-  const nextLabel = next === 'local' ? '本机' : next === 'lan' ? '局域网' : next === 'tunnel' ? '异地组网' : '公网'
+  const next = getNextConnectMode(connectDisplayMode.value, props.tunnelCommand)
+  const nextLabel = next === 'tunnel' ? '异地组网' : getConnectModeMeta(next).shortLabel
   return `切换为${nextLabel}直连命令`
 })
 
@@ -96,9 +98,7 @@ const udpPortsLabel = computed(() => {
 })
 
 function cycleConnectDisplayMode() {
-  const modes = availableConnectModes.value
-  const idx = modes.indexOf(connectDisplayMode.value)
-  connectDisplayMode.value = modes[(idx + 1) % modes.length]!
+  connectDisplayMode.value = getNextConnectMode(connectDisplayMode.value, props.tunnelCommand)
 }
 
 async function copyConnectCommand(mode: ConnectCopyMode) {
@@ -107,14 +107,11 @@ async function copyConnectCommand(mode: ConnectCopyMode) {
     faToast.warning('暂无直连命令')
     return
   }
-  const command = mode === 'tunnel'
-    ? props.tunnelCommand
-    : mode === 'local'
-      ? info?.localCommand
-      : mode === 'lan'
-        ? info?.lanCommand
-        : info?.command
-  if (!command?.trim()) {
+  const command = resolveConnectCommand(info, mode, {
+    tunnelCommand: props.tunnelCommand,
+    allowLocalPortFallback: false,
+  })
+  if (!command) {
     faToast.warning('暂无直连命令')
     return
   }
@@ -123,8 +120,7 @@ async function copyConnectCommand(mode: ConnectCopyMode) {
     faToast.error('复制失败，请手动选中命令文本复制')
     return
   }
-  const label = mode === 'tunnel' ? '异地组网直连' : mode === 'local' ? '本机直连' : mode === 'lan' ? '局域网直连' : '公网直连'
-  faToast.success(`${label}命令已复制`)
+  faToast.success(`${getConnectModeMeta(mode).copyLabel}命令已复制`)
 }
 </script>
 

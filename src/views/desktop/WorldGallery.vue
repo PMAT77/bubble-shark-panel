@@ -2,6 +2,7 @@
 import {
   NAlert,
   NButton,
+  NButtonGroup,
   NCard,
   NDropdown,
   NInput,
@@ -11,12 +12,22 @@ import {
   NTag,
   useMessage,
 } from 'naive-ui'
-import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
+import type { DropdownOption } from 'naive-ui'
+import { computed, h, inject, onBeforeUnmount, onMounted, ref } from 'vue'
 import apiBackup from '@/api/modules/backup'
 import apiCluster from '@/api/modules/cluster'
 import apiInstance, { type InstanceConnectInfo, type InstanceItem } from '@/api/modules/instance'
 import { copyTextToClipboard } from '@/utils/copyToClipboard'
 import { getDesktopBridge } from '@/utils/desktop-bridge'
+import {
+  type ConnectCopyMode,
+  extractConnectEndpoint,
+  getAvailableConnectModes,
+  getConnectModeMeta,
+  resolveActiveConnectMode,
+  resolveConnectCommand,
+  resolveConnectEmptyHint,
+} from '@/views/node/instance/connectCommand'
 import type { LocalKleiSaveCandidate } from '../../../shared/contracts/desktop-ipc'
 import { DESKTOP_WORKBENCH_REFRESH_KEY, persistLastActiveInstanceId } from './desktop-preferences'
 import { DESKTOP_PATHS, desktopWorldLocation } from './desktop-routes'
@@ -41,6 +52,7 @@ const refreshWorkbench = inject(DESKTOP_WORKBENCH_REFRESH_KEY, null)
 const loading = ref(true)
 const instances = ref<InstanceItem[]>([])
 const connectMap = ref<Record<string, InstanceConnectInfo>>({})
+const connectModeMap = ref<Record<string, ConnectCopyMode>>({})
 const actionBusyId = ref<string | null>(null)
 const keyword = ref('')
 const dismissedStartupFailureSignatures = ref<Record<string, string>>({})
@@ -169,16 +181,88 @@ async function handleToggleRun(item: InstanceItem) {
   }
 }
 
-async function handleCopyConnect(item: InstanceItem) {
-  const info = connectMap.value[item.id]
-  const text = info?.command || info?.localCommand || (item.gamePort ? `c_connect("127.0.0.1", ${item.gamePort})` : '')
+function getActiveConnectMode(item: InstanceItem): ConnectCopyMode {
+  return resolveActiveConnectMode(
+    connectMap.value[item.id] ?? null,
+    connectModeMap.value[item.id] ?? null,
+    { gamePort: item.gamePort },
+  )
+}
+
+function getConnectButtonLabel(item: InstanceItem): string {
+  if (item.status !== 'running') return '复制直连'
+  return `复制${getConnectModeMeta(getActiveConnectMode(item)).shortLabel}直连`
+}
+
+function getConnectOptions(item: InstanceItem): DropdownOption[] {
+  const info = connectMap.value[item.id] ?? null
+  const selectedMode = getActiveConnectMode(item)
+  return getAvailableConnectModes().map((mode) => {
+    const meta = getConnectModeMeta(mode)
+    const command = resolveConnectCommand(info, mode, { gamePort: item.gamePort })
+    const endpoint = extractConnectEndpoint(command)
+    const isSelected = mode === selectedMode
+    return {
+      key: mode,
+      disabled: !command,
+      label: () => h(
+        'div',
+        { class: 'flex min-w-[208px] items-center justify-between gap-4 py-0.5' },
+        [
+          h('span', { class: 'inline-flex items-center gap-1.5 whitespace-nowrap' }, [
+            h(
+              'span',
+              {
+                class: isSelected
+                  ? 'inline-block w-3 text-center font-semibold text-[#F5B36B]'
+                  : 'inline-block w-3 text-center opacity-0',
+              },
+              '✓',
+            ),
+            h('span', { class: isSelected ? 'font-medium text-[#FAF4EE]' : undefined }, meta.title),
+          ]),
+          h(
+            'span',
+            { class: 'max-w-[140px] truncate font-mono text-[11px] opacity-65' },
+            endpoint || resolveConnectEmptyHint(info, mode),
+          ),
+        ],
+      ),
+    }
+  })
+}
+
+async function handleCopyConnect(item: InstanceItem, targetMode?: ConnectCopyMode) {
+  let info: InstanceConnectInfo | null = connectMap.value[item.id] ?? null
+  if (!info && item.status === 'running') {
+    const res = await apiInstance.getInstanceConnectInfo(item.id).catch(() => null)
+    if (res?.data) {
+      info = res.data
+      connectMap.value = { ...connectMap.value, [item.id]: res.data }
+    }
+  }
+  const mode = targetMode ?? resolveActiveConnectMode(
+    info,
+    connectModeMap.value[item.id] ?? null,
+    { gamePort: item.gamePort },
+  )
+  if (targetMode) {
+    connectModeMap.value = { ...connectModeMap.value, [item.id]: mode }
+  }
+  const text = resolveConnectCommand(info, mode, { gamePort: item.gamePort })
   if (!text) {
     message.warning('世界启动就绪后可复制直连代码')
     return
   }
   const ok = await copyTextToClipboard(text)
   if (ok) {
-    message.success('已复制控制台直连代码')
+    message.success(`已复制${getConnectModeMeta(mode).copyLabel}命令`)
+  }
+}
+
+async function handleConnectSelect(key: string, item: InstanceItem) {
+  if (key === 'local' || key === 'lan' || key === 'public') {
+    await handleCopyConnect(item, key)
   }
 }
 
@@ -481,9 +565,26 @@ async function handleFixFirewall() {
           >
             {{ primaryActionLabel(item) }}
           </NButton>
-          <NButton size="small" :disabled="item.status !== 'running'" @click="handleCopyConnect(item)">
-            复制直连
-          </NButton>
+          <NButtonGroup size="small" class="shrink-0">
+            <NButton class="whitespace-nowrap" :disabled="item.status !== 'running'" @click="handleCopyConnect(item)">
+              {{ getConnectButtonLabel(item) }}
+            </NButton>
+            <NDropdown
+              trigger="click"
+              placement="bottom-end"
+              :disabled="item.status !== 'running'"
+              :options="getConnectOptions(item)"
+              @select="k => handleConnectSelect(String(k), item)"
+            >
+              <NButton
+                class="!px-1.5"
+                :disabled="item.status !== 'running'"
+                aria-label="切换直连命令类型"
+              >
+                <FaIcon name="i-lucide:chevron-down" class="size-3.5" />
+              </NButton>
+            </NDropdown>
+          </NButtonGroup>
           <NDropdown trigger="click" :options="getMoreOptions(item)" @select="k => handleMoreSelect(String(k), item)">
             <NButton size="small" quaternary>
               更多

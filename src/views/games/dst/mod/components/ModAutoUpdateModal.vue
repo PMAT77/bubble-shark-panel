@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ModAutoUpdateConfig, ModAutoUpdatePayload, ModAutoUpdateState } from '../../../../../shared/contracts/mod-auto-update'
+import type { ModAutoUpdateConfig, ModAutoUpdatePayload, ModAutoUpdateState } from '@/api/modules/mod'
 import apiMod from '@/api/modules/mod'
 import { NButton, NInputNumber, NModal, NSpace, NSwitch, NTag } from 'naive-ui'
 import { computed, ref, watch } from 'vue'

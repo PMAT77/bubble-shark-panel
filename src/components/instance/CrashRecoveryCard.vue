@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { CrashRecoveryConfig, CrashRecoveryPayload, CrashRecoveryState } from '../../../../shared/contracts/crash-recovery'
+import type { CrashRecoveryConfig, CrashRecoveryPayload, CrashRecoveryState } from '@/api/modules/instance'
 import apiInstance from '@/api/modules/instance'
 import { NButton, NCard, NInputNumber, NModal, NSpace, NSwitch, NTag } from 'naive-ui'
 import { computed, onMounted, ref, watch } from 'vue'

@@ -37,6 +37,7 @@ import type {
   GlobalModBlacklistUpdatePayload,
 } from '../../../shared/contracts/mod'
 import type {
+  ModAutoUpdateConfig,
   ModAutoUpdatePayload,
   ModAutoUpdateRunRequest,
   ModAutoUpdateState,
@@ -44,8 +45,19 @@ import type {
 } from '../../../shared/contracts/mod-auto-update'
 import type {
   ModVersionHistoryDto,
+  ModVersionItemDto,
   ModVersionRollbackResultDto,
 } from '../../../shared/contracts/mod-version'
+export type {
+  ModAutoUpdateConfig,
+  ModAutoUpdatePayload,
+  ModAutoUpdateRunRequest,
+  ModAutoUpdateState,
+  ModAutoUpdateUpdateRequest,
+  ModVersionHistoryDto,
+  ModVersionItemDto,
+  ModVersionRollbackResultDto,
+}
 import api from '../index'
 
 export type {

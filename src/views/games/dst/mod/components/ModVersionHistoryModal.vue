@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ModVersionHistoryDto, ModVersionItemDto } from '../../../../../shared/contracts/mod-version'
+import type { ModVersionHistoryDto, ModVersionItemDto } from '@/api/modules/mod'
 import apiMod from '@/api/modules/mod'
 import { NButton, NEmpty, NModal, NTag, useDialog } from 'naive-ui'
 import { computed, ref, watch } from 'vue'

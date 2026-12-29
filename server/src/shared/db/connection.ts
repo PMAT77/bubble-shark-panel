@@ -252,6 +252,10 @@ async function applyMigrations(migrationsFolder: string) {
   ensureColumn(sqliteDb, 'game_instances', 'remote_build_id', 'text')
   ensureColumn(sqliteDb, 'game_instances', 'update_checked_at', 'text')
   ensureColumn(sqliteDb, 'game_instances', 'auto_start', 'integer DEFAULT 0 NOT NULL')
+  ensureColumn(sqliteDb, 'game_instances', 'crash_recovery_config', 'text')
+  ensureColumn(sqliteDb, 'game_instances', 'crash_recovery_state', 'text')
+  ensureColumn(sqliteDb, 'game_instances', 'mod_auto_update_config', 'text')
+  ensureColumn(sqliteDb, 'game_instances', 'mod_auto_update_state', 'text')
   // instance_mods 建表在 0000 迁移；旧库若从未建过该表则跳过补列，避免 ALTER 崩初始化
   const instanceModsTableExists = sqliteDb.prepare(`
     SELECT 1 AS ok
@@ -261,6 +265,7 @@ async function applyMigrations(migrationsFolder: string) {
   `).get() as { ok: number } | undefined
   if (instanceModsTableExists) {
     ensureColumn(sqliteDb, 'instance_mods', 'config', 'text')
+    ensureColumn(sqliteDb, 'instance_mods', 'pinned', 'integer DEFAULT 0 NOT NULL')
   }
   // 恢复必须先于任何 Mod readiness / 文件同步（包括历史迁移的一次性同步）。
   const { recoverInstanceContentOperations } = await import('../instance-content/state')

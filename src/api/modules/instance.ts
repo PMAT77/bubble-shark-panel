@@ -39,9 +39,17 @@ import type {
   OfflinePackageInspectResult,
 } from '../../../shared/contracts/instance'
 import type {
+  CrashRecoveryConfig,
   CrashRecoveryPayload,
+  CrashRecoveryState,
   CrashRecoveryUpdateRequest,
 } from '../../../shared/contracts/crash-recovery'
+export type {
+  CrashRecoveryConfig,
+  CrashRecoveryPayload,
+  CrashRecoveryState,
+  CrashRecoveryUpdateRequest,
+}
 import type {
   InstanceMaintenanceAnnounceStateDto,
   InstanceMaintenanceDraftDto,

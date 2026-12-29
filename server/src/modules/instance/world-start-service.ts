@@ -247,7 +247,7 @@ export async function startSingleManagedWorld(
     targetState.cleanupCompleted = false
     targetState.diagnosis = null
     targetState.runtimeRef = { ...ref }
-    report.status = 'ready'
+    report.status = 'success'
     report.phase = 'ready'
     report.diagnosis = null
     report.updatedAt = now

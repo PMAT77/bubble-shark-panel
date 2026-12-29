@@ -257,7 +257,7 @@ async function defaultWaitStartup(instanceId: string, taskId: string): Promise<{
   if (!snapshot) {
     return { ok: true }
   }
-  if (snapshot.status === 'ready') {
+  if (snapshot.status === 'success') {
     return { ok: true }
   }
   return {
